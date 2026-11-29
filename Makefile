@@ -37,20 +37,34 @@ else
   INSTALL := sudo apt install -y "$$(realpath $(call newest,deb/*.deb))" && (openlang &)
 endif
 
-.PHONY: help build open run install check test conventions
+.PHONY: help build dev open run install check test conventions ui
+
+# The UI's packages, installed again only when the lockfile changes.
+UI_DEPS := ui/node_modules/.package-lock.json
 
 help:
 	@echo "make build          build OpenLang ($(BUNDLES) in $(BUNDLE))"
+	@echo "make dev            run OpenLang with the UI reloading on every save"
 	@echo "make open           open the last build"
 	@echo "make run            build, then open"
 	@echo "make install        build, then install it on this computer and open it"
-	@echo "make check          format check, lint, UI syntax"
+	@echo "make check          format check, lint, UI types and lint"
 	@echo "make test           all tests (speaks real audio on macOS, needs network once)"
 	@echo "                    ARGS=... passes more arguments to cargo test"
 	@echo "make conventions    branch name and commit subjects since BASE (CONTRIBUTING.md)"
 	@echo "                    TITLE=... also checks a pull request title"
 
-build:
+$(UI_DEPS): ui/package-lock.json
+	cd ui && npm ci
+
+# The app crate embeds ui/dist when it compiles, so cargo needs it built first.
+ui: $(UI_DEPS)
+	cd ui && npm run build
+
+dev: $(UI_DEPS)
+	cd app && $(TOOLS) npx --yes @tauri-apps/cli@2 dev
+
+build: $(UI_DEPS)
 	cd app && $(TOOLS) npx --yes @tauri-apps/cli@2 build $(if $(TRIPLE),--target $(TRIPLE))
 	@for b in $(BUNDLES); do ls -d $(BUNDLE)/$$b; done
 
@@ -62,12 +76,12 @@ run: build open
 install: build
 	$(INSTALL)
 
-check:
+check: ui
 	$(TOOLS) cargo fmt --all --check
 	$(TOOLS) cargo clippy -q --workspace --all-targets -- -D warnings
-	for f in ui/*/*.js; do node --check --input-type=module < "$$f" || exit 1; done
+	cd ui && npm run typecheck && npm run lint
 
-test:
+test: ui
 	$(TOOLS) cargo test --workspace $(ARGS)
 
 # CONTRIBUTING.md describes these rules. TITLE and BRANCH reach the shell through the

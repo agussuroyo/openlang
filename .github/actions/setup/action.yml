@@ -8,6 +8,13 @@ runs:
       with:
         components: clippy, rustfmt
 
+    # The UI is built with Vite before the app crate compiles.
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 22
+        cache: npm
+        cache-dependency-path: ui/package-lock.json
+
     - name: Linux libraries
       if: runner.os == 'Linux'
       shell: bash
