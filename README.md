@@ -53,7 +53,7 @@ Settings has five areas:
 
 ## Build
 
-You need Rust, Node (for the Tauri CLI), `make`, and `cmake` (for Whisper).
+You need Rust, Node 22 or newer (for the UI build and the Tauri CLI), `make`, and `cmake` (for Whisper).
 
 - **macOS 26+**, Apple Silicon or Intel: Xcode.
 - **Linux**: `libasound2-dev libdbus-1-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev
@@ -68,9 +68,10 @@ You need Rust, Node (for the Tauri CLI), `make`, and `cmake` (for Whisper).
 |---|---|
 | `make` | Lists the commands |
 | `make build` | `.app` and `.dmg`, `.exe` (NSIS), or `.deb` and `.AppImage` |
+| `make dev` | Runs OpenLang with the UI reloading on every save |
 | `make run` | Builds, then opens it |
 | `make install` | Builds, then installs to /Applications, runs the Windows installer, or uses apt |
-| `make check` | Format check, clippy, UI syntax |
+| `make check` | Format check, clippy, UI types and lint |
 | `make test` | All tests; `ARGS=...` passes more arguments to `cargo test` |
 
 CI runs these same targets on macOS (Apple Silicon and Intel), Linux (x64 and ARM) and Windows
@@ -91,9 +92,10 @@ ad-hoc rebuild.
 | `crates/contract` | The test suite every provider must pass |
 | `vendor/fxtranslate` | Bergamot engine, patched (see `OPENLANG.md` there) |
 | `app` | Tauri shell. `app/src/modules.rs` is the only list of modules |
-| `ui` | Plain HTML, CSS and JS, no bundler |
+| `ui` | React, TypeScript and Tailwind, built by Vite into `ui/dist` |
 
-To leave a module out, build without its feature, for example
+The app crate embeds `ui/dist` when it compiles, so run `make ui` once before calling `cargo` on
+`app` directly. To leave a module out, build without its feature, for example
 `cargo build -p openlang --no-default-features --features apple,coreaudio`. Features: `apple`,
 `bergamot`, `coreaudio`, `cpal`, `openai`, `whisper`.
 

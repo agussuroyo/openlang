@@ -2,17 +2,19 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-OpenLang: desktop live translation of any sound (films, Meet/Zoom/Teams, recordings, microphone). Rust workspace + Tauri 2 shell + plain HTML/CSS/JS UI. macOS 26+, Windows and Linux; free and on-device on all three (Whisper + Bergamot off macOS). All UI text is English.
+OpenLang: desktop live translation of any sound (films, Meet/Zoom/Teams, recordings, microphone). Rust workspace + Tauri 2 shell + React/TypeScript UI. macOS 26+, Windows and Linux; free and on-device on all three (Whisper + Bergamot off macOS). All UI text is English.
 
 ## Commands
 
 The `Makefile` is the one place commands live, on every system; CI runs the same targets. On Windows run it from Git Bash.
 
 ```sh
-make check                                               # fmt, clippy -D warnings, UI syntax
+make check                                               # fmt, clippy -D warnings, UI typecheck, eslint, prettier
 make test                                                # see test notes below; ARGS=... adds cargo test arguments
 make build                                               # bundles in target/release/bundle/ (C:/t on Windows)
 make run / make install                                  # open the build / install it on this computer
+make dev                                                 # tauri dev, Vite reloads the UI on save
+make ui                                                  # npm ci (when the lockfile changed) + vite build into ui/dist
 cargo test -p openlang-core --test session a_stuck       # one test by name filter
 cargo test -p openlang-provider-apple -- --nocapture     # real Apple speech/translation
 make conventions                                         # branch name and commit subjects; TITLE=... a PR title
@@ -22,9 +24,9 @@ Git: Conventional Commits, `type/kebab-name` branches, squash-merged pull reques
 
 On macOS, `rustup` and `cmake` come from Homebrew and are not on PATH by default; the Makefile adds them. For direct `cargo` calls: `export PATH=/opt/homebrew/opt/rustup/bin:$PATH`.
 
-Unplug a module: `cargo build -p openlang --no-default-features --features apple,coreaudio` (features: `apple bergamot coreaudio cpal openai whisper`).
+Unplug a module: `cargo build -p openlang --no-default-features --features apple,coreaudio` (features: `apple bergamot coreaudio cpal openai whisper`). The `openlang` crate embeds `ui/dist` at compile time (`generate_context!`), so any direct `cargo` call on it needs `make ui` first; `make check`, `make test` and `make build` do that themselves.
 
-Windows and Linux build what CI builds (`.github/workflows/ci.yml`): Linux needs `libasound2-dev libdbus-1-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libclang-dev cmake libvulkan-dev glslc` with Vulkan headers 1.3.275 or newer (Ubuntu 24.04, Debian 13; Debian 12 is too old for ggml); Windows needs the Vulkan SDK (`VULKAN_SDK`) and `make`, and its bundle ships `app/vulkan-1.dll`, built from Khronos Vulkan-Loader as CI does. Windows on ARM builds whisper.cpp with clang-cl, since ggml refuses MSVC on ARM: `CMAKE_GENERATOR=Ninja CMAKE_C_COMPILER=clang-cl CMAKE_CXX_COMPILER=clang-cl CXXFLAGS_aarch64_pc_windows_msvc=-EHsc` inside the arm64 MSVC environment, without Git Bash's `link.exe` ahead of MSVC's (the cmake crate forces `-Thost=x64` on the Visual Studio generator). CI covers macOS arm64 and x86_64, Linux x64 and arm64, Windows x64 and arm64; `check` and `bundle` run as parallel jobs sharing `.github/actions/setup`. On Windows CI builds whisper.cpp with Ninja inside the MSVC environment, so `target` stays in the workspace where the Rust cache keeps it (the Makefile's `C:/t` exists only for the Visual Studio generator's 260-character limit). Linux in Docker on this Mac: copy the source into the container first, `tauri-build` writes into `app/`.
+Windows and Linux build what CI builds (`.github/workflows/ci.yml`): Linux needs `libasound2-dev libdbus-1-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libclang-dev cmake libvulkan-dev glslc` with Vulkan headers 1.3.275 or newer (Ubuntu 24.04, Debian 13; Debian 12 is too old for ggml); Windows needs the Vulkan SDK (`VULKAN_SDK`) and `make`, and its bundle ships `app/vulkan-1.dll`, built from Khronos Vulkan-Loader as CI does. Windows on ARM builds whisper.cpp with clang-cl, since ggml refuses MSVC on ARM: `CMAKE_GENERATOR=Ninja CMAKE_C_COMPILER=clang-cl CMAKE_CXX_COMPILER=clang-cl CXXFLAGS_aarch64_pc_windows_msvc=-EHsc` inside the arm64 MSVC environment, without Git Bash's `link.exe` ahead of MSVC's (the cmake crate forces `-Thost=x64` on the Visual Studio generator). CI covers macOS arm64 and x86_64, Linux x64 and arm64, Windows x64 and arm64; `check` and `bundle` run as parallel jobs sharing `.github/actions/setup`. On Windows CI builds whisper.cpp with Ninja inside the MSVC environment, so `target` stays in the workspace where the Rust cache keeps it (the Makefile's `C:/t` exists only for the Visual Studio generator's 260-character limit). Linux in Docker on this Mac: copy the source into the container first, `tauri-build` writes into `app/`; the container also needs Node 22+. CI installs Node through `actions/setup-node` in `.github/actions/setup`.
 
 Test notes:
 - Provider tests that speak real audio with macOS `say` are macOS-only (`contract::speak` exists only there). Whisper's tests without speech run everywhere. Bergamot's test needs no audio and runs everywhere; it downloads about 120 MB of models once.
@@ -76,28 +78,35 @@ Test notes:
 - `audio-coreaudio`: global Core Audio process tap + private aggregate device, excluding this process so spoken output can never be re-captured.
 - `audio-cpal`: the microphone everywhere, and system audio on Windows (WASAPI loopback of the default output) and Linux (the PulseAudio monitor of the default output; PipeWire serves the same protocol, and cpal's PulseAudio host is pure Rust). Linux asks for 20 ms buffers: PulseAudio's default delivers recordings in about 2 s chunks. Off macOS a thread checks the default device once a second and invalidates on change. Loopback hears this app's own output too; it plays none today.
 
-**Settings UI is data-driven.** Providers describe settings via `Descriptor.fields`; `ui/settings` renders them. Secrets go to the OS keychain (`settings::Keychain`), never to `settings.json`.
+**Settings UI is data-driven.** Providers describe settings via `Descriptor.fields`; `ui/src/settings/views/Engines.tsx` renders them. Secrets go to the OS keychain (`settings::Keychain`), never to `settings.json`.
 
 ## App shell (`app/`)
 
 - Windows:
-  - `caption`: Subtitles on a transparent window, newest sentence only: original and translation each in a fixed two-line slot, left aligned, same size. The page asks for its height (`fit_caption`); people resize only its width. It hides itself when quiet so it never blocks clicks. Look comes from `Settings::subtitle` (`SubtitleStyle`): `ui/caption/style.js` maps each field to a CSS variable, so a new option is one Rust field, one mapping line and one Settings control.
+  - `caption`: Subtitles on a transparent window, newest sentence only: original and translation each in a fixed two-line slot, left aligned, same size. The page asks for its height (`fit_caption`); people resize only its width. It hides itself when quiet so it never blocks clicks. Look comes from `Settings::subtitle` (`SubtitleStyle`): `ui/src/caption/style.ts` maps each field to a CSS variable, so a new option is one Rust field, one mapping line and one Settings control.
   - `island`: Morph island controls. The window is resized to the island shape and grows away from the screen edge it is anchored to.
-  - `settings`: created on demand, destroyed on close. A labelled sidebar; each area is one entry in `VIEWS` (`ui/settings/settings.js`), shown by URL hash.
-- Placement is pure geometry in `placement.rs` (multi-monitor, snap, never overlap) and has unit tests. It works in desktop units: points on macOS and Linux, pixels on Windows, where displays have their own scale (`Monitor::scale`); window sizes are points. `windows.rs` applies it. Dragging is manual (`ui/shared/drag.js` → `drag_start/move/end`), not Tauri drag regions. `watch_displays` re-arranges when displays change or wake; while every display sleeps the monitor list is empty.
+  - `settings`: created on demand, destroyed on close. A labelled sidebar; each area is one entry in `VIEWS` (`ui/src/settings/App.tsx`), shown by URL hash.
+- Placement is pure geometry in `placement.rs` (multi-monitor, snap, never overlap) and has unit tests. It works in desktop units: points on macOS and Linux, pixels on Windows, where displays have their own scale (`Monitor::scale`); window sizes are points. `windows.rs` applies it. Dragging is manual (`ui/src/shared/useDrag.ts` → `drag_start/move/end`), not Tauri drag regions. `watch_displays` re-arranges when displays change or wake; while every display sleeps the monitor list is empty.
 - The accessory activation policy must be set in `run()` before windows exist. Otherwise the floating windows cannot appear over other apps' full-screen spaces. `windows::float` sets the collection behaviour and level.
 - Start/Stop shortcut: `Settings::hotkey` (default `hotkey::DEFAULT`, Ctrl+Alt+Shift+Space, free on every desktop), recorded in Settings > Controls. `hotkey::replace` keeps the old one when the new one is taken; a shortcut another app owns never stops the app from starting.
 - Linux Wayland runs through XWayland (`GDK_BACKEND=x11`, set in `main` when unset) so windows can place themselves, stay on top and take global shortcuts.
 - Identifier `dev.openlang.desktop`. `main::folders` moves settings and models from `dev.openlang.app` once; models live in the local (not roaming) data dir. The keychain service stays `dev.openlang.app`.
 - `commands::platform` tells the UI the OS and which privacy pages exist (`PRIVACY`); the UI never guesses from the user agent.
+- Every settings change goes through `Engine::update(|s| ...)`: read, save and the `settings` event happen under one lock, so a change built on what it read never undoes another, and an unchanged result saves nothing. Never call it on the main thread (`hotkey::replace` may need it); commands that change settings are async and use `background`. The `save` command keeps the window places and caption size the Rust side owns.
 - `engine.rs` serializes start/stop through one mutex. `toggle` uses `try_lock` so presses made while start waits on a macOS permission dialog do not pile up.
 - Events: `status` (to all windows), `session` (caption/transcript to `caption`, the rest to `island`), `settings`, `preview`, `edges`.
 
 ## UI (`ui/`)
 
-- No bundler and no dependencies. ES modules use `window.__TAURI__` (`withGlobalTauri`).
-- `shared/tokens.css` is the single source for colours (light and dark), radii, depth, easing, the subtitle outline and spring values ("stiffness damping").
-- `shared/motion.js` is a spring engine with one rAF loop that sleeps when everything is at rest. Keep it sleeping when idle.
+- React 19 + TypeScript (strict) + Tailwind v4, built by Vite (`ui/vite.config.ts`) into `ui/dist`, one page per window (`ui/{caption,island,settings}/index.html`, the paths the Rust side opens). Dependencies stay these; no UI kit or state library. `@tauri-apps/api` must stay on the same minor as the `tauri` crate.
+- Sources in `ui/src`: `shared/` (used by every window), then one folder per window. `shared/tauri.ts` is the only place that calls `invoke`/`listen`, one typed function per command; `shared/types.ts` mirrors the Rust serde shapes and names each source, so a Rust change there needs the same change here. Components get data through props and hooks, never from `@tauri-apps/api`.
+- `shared/tokens.css` is the single source for colours (light and dark), radii, depth, easing, the subtitle outline and spring values ("stiffness damping"); its `@theme inline` block exposes them as Tailwind utilities (`bg-surface`, `text-muted`, `text-live`). Plain CSS per window only for what utilities cannot say (island cross-fade, caption slots, native control parts).
+- Hot paths stay outside React state: caption text is written through refs by `caption/subtitles.ts` (no render per partial), island springs by `island/shape.ts` and bars by `island/bars.ts`. React state only changes on status or settings changes; the island clock re-renders only itself.
+- `shared/motion.ts` is a spring engine with one rAF loop that sleeps when everything is at rest. Keep it sleeping when idle.
+- `useTauriEvents` keeps the latest handlers, so they read current state without listening again, and its `ready` callback runs once every listener is in place: windows read `current`/`snapshot` there, so no event is lost in between. Effects clean up after themselves (StrictMode runs them twice in dev).
+- Settings saves go through one queue in `settings/useSettings.ts`. Settings that arrive while saves are on their way (a snapshot, an echo, a window dragged or resized by the Rust side) are taken whole except the fields this window has not finished saving.
+- Closing the Settings window ends the caption preview on the Rust side (`windows::show_settings`), since a closing page may never run its cleanup.
+- `make check` runs `tsc -b`, ESLint (`typescript-eslint` strict, `react-hooks`) and Prettier (with the Tailwind class order plugin).
 - Component motion follows https://designbookmark.com/motion. Morph island keeps its original spring values.
 
 ## macOS gotchas

@@ -256,16 +256,26 @@ pub fn show_settings(app: &AppHandle) -> Result<()> {
     let fail = |e: tauri::Error| Error::Config(e.to_string());
     let window = match app.get_webview_window("settings") {
         Some(w) => w,
-        None => blend_title_bar(WebviewWindowBuilder::new(
-            app,
-            "settings",
-            WebviewUrl::App("settings/index.html".into()),
-        ))
-        .title("OpenLang Settings")
-        .inner_size(760.0, 600.0)
-        .min_inner_size(640.0, 480.0)
-        .build()
-        .map_err(fail)?,
+        None => {
+            let window = blend_title_bar(WebviewWindowBuilder::new(
+                app,
+                "settings",
+                WebviewUrl::App("settings/index.html".into()),
+            ))
+            .title("OpenLang Settings")
+            .inner_size(760.0, 600.0)
+            .min_inner_size(640.0, 480.0)
+            .build()
+            .map_err(fail)?;
+            // The page cannot be trusted to say goodbye, so the sample caption it asked for ends here.
+            let app = app.clone();
+            window.on_window_event(move |e| {
+                if matches!(e, tauri::WindowEvent::Destroyed) {
+                    preview(&app, false);
+                }
+            });
+            window
+        }
     };
     window.show().map_err(fail)?;
     window.set_focus().map_err(fail)
@@ -315,17 +325,18 @@ pub fn remember_size(app: &AppHandle) {
     std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(400));
         let engine = app.state::<Shared>().inner().clone();
-        let s = engine.settings();
-        if let Some(size) = caption_size(&app)
-            && ((size.0 - s.caption_size.0).abs() > 1.0 || (size.1 - s.caption_size.1).abs() > 1.0)
-        {
-            let place = rect_place(&app).unwrap_or(s.caption_place.clone());
-            let _ = engine.save(Settings {
-                caption_size: size,
-                caption_place: place,
-                ..s
-            });
-        }
+        let Some(size) = caption_size(&app) else {
+            return;
+        };
+        let place = rect_place(&app);
+        let _ = engine.update(|s| {
+            if (size.0 - s.caption_size.0).abs() > 1.0 || (size.1 - s.caption_size.1).abs() > 1.0 {
+                s.caption_size = size;
+                if let Some(place) = place {
+                    s.caption_place = place;
+                }
+            }
+        });
     });
 }
 

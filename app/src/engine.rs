@@ -35,6 +35,9 @@ pub struct Engine {
     pub secrets: Box<dyn SecretStore>,
     file: SettingsFile,
     settings: Mutex<Settings>,
+    /// Held while a change is read, saved and announced, so a change built on what it read can never
+    /// undo another made meanwhile, and windows hear changes in the order they were made.
+    writing: Mutex<()>,
     status: Mutex<Status>,
     /// Held while starting or stopping, so the two never overlap.
     session: Mutex<Option<Session>>,
@@ -75,6 +78,7 @@ impl Engine {
             secrets,
             file,
             settings,
+            writing: Mutex::new(()),
             status: Mutex::new(Status::Idle),
             session: Mutex::new(None),
             app,
@@ -189,22 +193,34 @@ impl Engine {
         }
     }
 
-    pub fn save(&self, new: Settings) -> Result<()> {
-        let current = self.settings().hotkey;
-        let rekey = current != new.hotkey;
-        if rekey {
-            hotkey::replace(&self.app, Some(&current), &new.hotkey)?;
-        }
-        if let Err(e) = self.file.save(&new) {
-            // The shortcut in use must stay the one the settings name.
-            if rekey {
-                let _ = hotkey::replace(&self.app, Some(&new.hotkey), &current);
+    /// Changes the settings from their current value. Never call it on the main thread: replacing the
+    /// shortcut may need that thread while another change waits here.
+    pub fn update(&self, change: impl FnOnce(&mut Settings)) -> Result<()> {
+        let (old, new) = {
+            let _writing = lock(&self.writing);
+            let old = self.settings();
+            let mut new = old.clone();
+            change(&mut new);
+            if new == old {
+                return Ok(());
             }
-            return Err(e);
-        }
-        let old = std::mem::replace(&mut *lock(&self.settings), new.clone());
-        let _ = self.app.emit("settings", &new);
-        windows::arrange(&self.app, &new);
+            let rekey = old.hotkey != new.hotkey;
+            if rekey {
+                hotkey::replace(&self.app, Some(&old.hotkey), &new.hotkey)?;
+            }
+            if let Err(e) = self.file.save(&new) {
+                // The shortcut in use must stay the one the settings name.
+                if rekey {
+                    let _ = hotkey::replace(&self.app, Some(&new.hotkey), &old.hotkey);
+                }
+                return Err(e);
+            }
+            *lock(&self.settings) = new.clone();
+            let _ = self.app.emit("settings", &new);
+            (old, new)
+        };
+        // Outside the lock, placing windows may wait for the main thread; it reads the newest settings.
+        windows::arrange(&self.app, &self.settings());
         let running = lock(&self.session).is_some();
         if running && old.pipeline_differs(&new) {
             self.stop();
