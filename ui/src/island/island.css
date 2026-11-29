@@ -1,0 +1,129 @@
+@layer base {
+  html,
+  body {
+    background: transparent;
+  }
+}
+/* The island sits at the window edge it is anchored to and grows away from it. */
+#root {
+  display: flex;
+  padding: 10px;
+  justify-content: center;
+  align-items: flex-start;
+  cursor: grab;
+}
+body.dragging #root {
+  cursor: grabbing;
+}
+body[data-h='start'] #root {
+  justify-content: flex-start;
+}
+body[data-h='end'] #root {
+  justify-content: flex-end;
+}
+body[data-v='middle'] #root {
+  align-items: center;
+}
+body[data-v='end'] #root {
+  align-items: flex-end;
+}
+
+/* Every content sits in one grid cell and is centred there, so no position depends on the animated width.
+   shape.ts writes width, height, radius and scale every frame. */
+.island {
+  display: grid;
+  grid-template: 100% / 100%;
+  place-items: center;
+  flex: none;
+  background: var(--object);
+  box-shadow: var(--float);
+  overflow: hidden;
+  font-size: 12px;
+  will-change: width, height, transform;
+}
+.ic {
+  grid-area: 1 / 1;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  white-space: nowrap;
+  opacity: 0;
+  filter: blur(6px);
+  transform: scale(0.9);
+  visibility: hidden;
+  pointer-events: none;
+  transition:
+    opacity 0.14s ease,
+    filter 0.14s ease,
+    transform 0.2s ease,
+    visibility 0s 0.14s;
+}
+.ic.on {
+  opacity: 1;
+  filter: none;
+  transform: none;
+  visibility: visible;
+  pointer-events: auto;
+  transition:
+    opacity 0.35s ease 0.09s,
+    filter 0.35s ease 0.09s,
+    transform 0.6s cubic-bezier(0.16, 1, 0.3, 1) 0.09s;
+}
+.ic b {
+  font-weight: 600;
+}
+
+/* Sound bars follow the real level. Only transform changes, so it stays cheap. */
+.bars {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  height: 14px;
+}
+.bars i {
+  width: 3px;
+  height: 14px;
+  border-radius: 2px;
+  background: var(--live);
+  transform: scaleY(0.2);
+  transition: transform 0.1s linear;
+}
+body[data-bars='off'] .bars {
+  display: none;
+}
+
+.btn {
+  flex: none;
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 999px;
+  background: var(--fill-3);
+  font-weight: 500;
+  transition: transform 0.16s var(--ease-out);
+}
+.btn.main {
+  background: var(--inverse);
+  color: var(--on-inverse);
+}
+.btn:active {
+  transform: scale(0.97);
+}
+.btn.icon {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  padding: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ic,
+  .ic.on {
+    filter: none;
+    transform: none;
+    transition: opacity 0.2s ease;
+  }
+  .bars i {
+    transition: none;
+  }
+}

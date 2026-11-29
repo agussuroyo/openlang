@@ -1,0 +1,317 @@
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { explain, short, usePlatform, type Explained } from '../shared/platform';
+import { commands } from '../shared/tauri';
+import type { AppError, Edge, SessionEvent, Settings, Status } from '../shared/types';
+import { useDrag } from '../shared/useDrag';
+import { useTauriEvents } from '../shared/useTauriEvents';
+import { soundBars, type SoundBars } from './bars';
+import { Clock } from './Clock';
+import { Icon } from './icons';
+import { shape, type Shape, type View } from './shape';
+
+const PAD = 10; // room around the island for its overshoot
+const SETTLE = 700; // ms the window keeps its larger size while the island shrinks
+const COLLAPSE = 5000; // ms the panel stays open
+const PROMPT_HINT = 5000; // ms before "Starting" points at the macOS dialog
+const FETCH_QUIET = 8000; // ms without model_missing that means the model arrived
+
+const LISTENING = 'Listening';
+
+export function Island() {
+  const { isMac, privacy } = usePlatform();
+  const island = useRef<HTMLDivElement>(null);
+  const barsRoot = useRef<HTMLSpanElement>(null);
+  const shapeRef = useRef<Shape>(null);
+  const bars = useRef<SoundBars>(null);
+
+  const [settings, setSettings] = useState<Settings | null>(null);
+  const [status, setStatus] = useState<Status>({ state: 'idle' });
+  const [view, setView] = useState<View>('idle');
+  const [problem, setProblem] = useState<Explained | null>(null);
+  const [note, setNote] = useState(LISTENING);
+  // The status still starting after a while, when the macOS dialog is the likely wait.
+  const [slowStart, setSlowStart] = useState<Status | null>(null);
+  const [startedAt, setStartedAt] = useState(0);
+  const timers = useRef({ collapse: 0, fetching: 0 });
+  const listening = useRef(false);
+
+  useDrag('island');
+
+  // The window is only as big as the island, so it never blocks clicks around it.
+  useLayoutEffect(() => {
+    const el = island.current;
+    const root = barsRoot.current;
+    if (!el || !root) return;
+    let size: [number, number] = [0, 0];
+    let settle = 0;
+    const fit = ([w, h]: [number, number]) => {
+      const want: [number, number] = [w + 2 * PAD, h + 2 * PAD];
+      clearTimeout(settle);
+      const room: [number, number] = [Math.max(size[0], want[0]), Math.max(size[1], want[1])];
+      const apply = (s: [number, number]) => {
+        size = s;
+        void commands.resizeIsland(s[0], s[1]);
+      };
+      apply(room);
+      if (room[0] !== want[0] || room[1] !== want[1])
+        settle = setTimeout(() => {
+          apply(want);
+        }, SETTLE);
+    };
+    shapeRef.current = shape(el, fit);
+    bars.current = soundBars(root);
+    return () => {
+      clearTimeout(settle);
+      shapeRef.current?.dispose();
+      bars.current?.dispose();
+      shapeRef.current = bars.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    const t = timers.current;
+    return () => {
+      clearTimeout(t.collapse);
+      clearTimeout(t.fetching);
+    };
+  }, []);
+
+  const startText = slowStart === status ? 'Check the macOS prompt' : 'Starting';
+  const pair = settings ? `${short(settings.source_language)} to ${short(settings.target_language)}` : '';
+
+  // Measured after React wrote the text, so a longer pair or message widens the island.
+  useLayoutEffect(() => {
+    shapeRef.current?.go(view);
+  }, [view, pair, problem, startText]);
+
+  const state = status.state;
+  const mode = settings?.island_mode;
+  useEffect(() => {
+    if (!mode) return;
+    const busy = problem !== null || state === 'preparing' || state === 'starting' || state === 'error';
+    const on = busy || mode === 'always' || (mode === 'hide_listening' && state !== 'listening');
+    void commands.setVisible('island', on);
+  }, [problem, state, mode]);
+
+  useEffect(() => {
+    document.body.dataset.bars = settings?.sound_bars ? 'on' : 'off';
+  }, [settings?.sound_bars]);
+
+  // Capture blocks while macOS waits for an answer to its permission dialog.
+  useEffect(() => {
+    if (status.state !== 'starting' || !isMac) return;
+    const hint = setTimeout(() => {
+      setSlowStart(status);
+    }, PROMPT_HINT);
+    return () => {
+      clearTimeout(hint);
+    };
+  }, [status, isMac]);
+
+  function fail(error: AppError) {
+    setProblem(explain(error));
+    setView('error');
+  }
+
+  function applyStatus(next: Status) {
+    const live = next.state === 'listening';
+    if (live && !listening.current) {
+      setStartedAt(Date.now());
+      setNote(LISTENING);
+    }
+    listening.current = live;
+    setStatus(next);
+    if (!live) bars.current?.reset();
+    setProblem(null);
+    if (next.state === 'error') fail(next.error);
+    else setView(next.state);
+  }
+
+  // Silence on macOS is usually a missing permission; elsewhere nothing asks, so it is the device.
+  const silentNote = isMac ? 'No sound yet. Check permission.' : 'No sound yet. Check the output device.';
+  function onSession({ body }: SessionEvent) {
+    if (body.type === 'level') {
+      if (settings?.sound_bars) bars.current?.set(body.data.origin, body.data.level);
+    } else if (body.type === 'silent') {
+      setNote(body.data.silent ? silentNote : LISTENING);
+    } else if (body.type === 'failed' && body.data.error.code === 'model_missing' && state === 'listening') {
+      // A newly heard language fetches its model while captions go on. Each sentence reports it
+      // again until the model is there, so a quiet while means it arrived.
+      setNote('Getting the model for this language');
+      clearTimeout(timers.current.fetching);
+      timers.current.fetching = setTimeout(() => {
+        setNote(LISTENING);
+      }, FETCH_QUIET);
+    } else if (body.type === 'failed') {
+      fail(body.data.error);
+    }
+  }
+
+  useTauriEvents(
+    {
+      settings: setSettings,
+      status: applyStatus,
+      session: onSession,
+      edges: ([h, v]: [Edge, Edge]) => {
+        document.body.dataset.h = h;
+        document.body.dataset.v = v;
+      },
+    },
+    () => {
+      void commands.current().then(([s, st]) => {
+        setSettings(s);
+        applyStatus(st);
+      });
+    },
+  );
+
+  const openPanel = () => {
+    setView('panel');
+    clearTimeout(timers.current.collapse);
+    timers.current.collapse = setTimeout(() => {
+      setView((v) => (v === 'panel' ? 'listening' : v));
+    }, COLLAPSE);
+  };
+  const dismiss = () => {
+    setProblem(null);
+    const back = state === 'error' ? 'idle' : state;
+    if (state === 'error') setStatus({ state: 'idle' });
+    setView(back);
+  };
+  const openSettings = () => void commands.showSettings();
+
+  // The system's privacy page when it has one for this capture, otherwise Settings.
+  const pane = problem && /microphone/i.test(problem.detail) ? 'microphone' : 'system_audio';
+  const allow = problem?.code === 'permission' && privacy.includes(pane);
+  const act = () => {
+    void (allow ? commands.openPrivacy(pane) : commands.showSettings()).catch(() => undefined);
+  };
+
+  const progress = status.state === 'preparing' ? Math.max(0, Math.min(1, status.progress)) : 0;
+  const model = status.state === 'preparing' ? status.name : '';
+
+  return (
+    <div ref={island} className="island" role="status" aria-live="polite">
+      <Content name="idle" view={view} className="gap-1.5 pl-2">
+        <b className="mr-0.5">{pair}</b>
+        <IconButton label="Settings" icon="settings" onClick={openSettings} />
+        <IconButton
+          label="Start"
+          icon="start"
+          main
+          onClick={() => void commands.start().catch(() => undefined)}
+        />
+      </Content>
+      <Content name="starting" view={view}>
+        <span className="text-text-2">{startText}</span>
+      </Content>
+      <Content name="stopping" view={view}>
+        <span className="text-text-2">Stopping</span>
+      </Content>
+      <Content
+        name="listening"
+        view={view}
+        as="button"
+        onClick={openPanel}
+        label="Open controls"
+        className="h-7 min-w-26 gap-2 px-2"
+      >
+        <span ref={barsRoot} className="bars" aria-hidden="true">
+          <i />
+          <i />
+          <i />
+        </span>
+        <b>{pair}</b>
+        {status.state === 'listening' && <Clock key={startedAt} since={startedAt} />}
+      </Content>
+      <Content name="panel" view={view} className="w-[286px]">
+        <Text title={pair} detail={note} />
+        <IconButton label="Settings" icon="settings" onClick={openSettings} />
+        <IconButton label="Stop" icon="stop" main onClick={() => void commands.stop()} />
+      </Content>
+      <Content name="preparing" view={view} className="w-[224px]">
+        <Ring progress={progress} />
+        <Text title="Downloading model" detail={model} />
+        <span className="font-semibold text-live tabular-nums">{Math.round(progress * 100)}%</span>
+      </Content>
+      <Content name="error" view={view} className="w-[320px]">
+        <Text title={problem?.title ?? ''} detail={problem?.detail ?? ''} warn />
+        <button className="btn main" onClick={act}>
+          {allow ? 'Allow' : 'Settings'}
+        </button>
+        <IconButton label="Close" icon="close" onClick={dismiss} />
+      </Content>
+    </div>
+  );
+}
+
+interface ContentProps {
+  name: View;
+  view: View;
+  className?: string;
+  children: ReactNode;
+  as?: 'div' | 'button';
+  onClick?: () => void;
+  label?: string;
+}
+/** One shape's content. All of them stay in the DOM, so they cross-fade and can be measured. */
+function Content({ name, view, className = '', children, as = 'div', onClick, label }: ContentProps) {
+  const Tag = as;
+  return (
+    <Tag
+      data-s={name}
+      className={`ic ${view === name ? 'on' : ''} ${className}`}
+      onClick={onClick}
+      aria-label={label}
+    >
+      {children}
+    </Tag>
+  );
+}
+
+function IconButton(props: {
+  label: string;
+  icon: 'settings' | 'start' | 'stop' | 'close';
+  main?: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      className={`btn icon ${props.main ? 'main' : ''}`}
+      aria-label={props.label}
+      title={props.label}
+      onClick={props.onClick}
+    >
+      <Icon name={props.icon} />
+    </button>
+  );
+}
+
+function Text({ title, detail, warn = false }: { title: string; detail: string; warn?: boolean }) {
+  return (
+    <span className="min-w-0 flex-1 text-left leading-[1.3]">
+      <b className={`block truncate ${warn ? 'text-warn' : ''}`}>{title}</b>
+      <span className="block truncate text-[11px] text-text-2" title={detail}>
+        {detail}
+      </span>
+    </span>
+  );
+}
+
+const RING = 81.7; // circumference of r=13
+function Ring({ progress }: { progress: number }) {
+  return (
+    <svg className="size-6 flex-none -rotate-90" viewBox="0 0 32 32" aria-hidden="true">
+      <circle className="fill-none stroke-fill-3" strokeWidth={3.5} cx="16" cy="16" r="13" />
+      <circle
+        className="fill-none stroke-live [stroke-linecap:round]"
+        strokeWidth={3.5}
+        strokeDasharray={RING}
+        strokeDashoffset={RING * (1 - progress)}
+        cx="16"
+        cy="16"
+        r="13"
+      />
+    </svg>
+  );
+}
