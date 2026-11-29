@@ -256,16 +256,26 @@ pub fn show_settings(app: &AppHandle) -> Result<()> {
     let fail = |e: tauri::Error| Error::Config(e.to_string());
     let window = match app.get_webview_window("settings") {
         Some(w) => w,
-        None => blend_title_bar(WebviewWindowBuilder::new(
-            app,
-            "settings",
-            WebviewUrl::App("settings/index.html".into()),
-        ))
-        .title("OpenLang Settings")
-        .inner_size(760.0, 600.0)
-        .min_inner_size(640.0, 480.0)
-        .build()
-        .map_err(fail)?,
+        None => {
+            let window = blend_title_bar(WebviewWindowBuilder::new(
+                app,
+                "settings",
+                WebviewUrl::App("settings/index.html".into()),
+            ))
+            .title("OpenLang Settings")
+            .inner_size(760.0, 600.0)
+            .min_inner_size(640.0, 480.0)
+            .build()
+            .map_err(fail)?;
+            // The page cannot be trusted to say goodbye, so the sample caption it asked for ends here.
+            let app = app.clone();
+            window.on_window_event(move |e| {
+                if matches!(e, tauri::WindowEvent::Destroyed) {
+                    preview(&app, false);
+                }
+            });
+            window
+        }
     };
     window.show().map_err(fail)?;
     window.set_focus().map_err(fail)
