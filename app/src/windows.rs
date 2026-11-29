@@ -325,17 +325,18 @@ pub fn remember_size(app: &AppHandle) {
     std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(400));
         let engine = app.state::<Shared>().inner().clone();
-        let s = engine.settings();
-        if let Some(size) = caption_size(&app)
-            && ((size.0 - s.caption_size.0).abs() > 1.0 || (size.1 - s.caption_size.1).abs() > 1.0)
-        {
-            let place = rect_place(&app).unwrap_or(s.caption_place.clone());
-            let _ = engine.save(Settings {
-                caption_size: size,
-                caption_place: place,
-                ..s
-            });
-        }
+        let Some(size) = caption_size(&app) else {
+            return;
+        };
+        let place = rect_place(&app);
+        let _ = engine.update(|s| {
+            if (size.0 - s.caption_size.0).abs() > 1.0 || (size.1 - s.caption_size.1).abs() > 1.0 {
+                s.caption_size = size;
+                if let Some(place) = place {
+                    s.caption_place = place;
+                }
+            }
+        });
     });
 }
 

@@ -126,10 +126,22 @@ pub fn current(engine: State<'_, Shared>) -> (Settings, Status) {
     (engine.settings(), engine.status())
 }
 
+/// Where the floating windows sit and how big the caption is belong to the windows themselves, so a
+/// copy the Settings window read earlier never moves them back.
 #[tauri::command]
 pub async fn save(engine: State<'_, Shared>, settings: Settings) -> Result<()> {
     let e = engine.inner().clone();
-    background(move || e.save(settings)).await
+    background(move || {
+        e.update(|s| {
+            *s = Settings {
+                caption_place: s.caption_place.clone(),
+                caption_size: s.caption_size,
+                island_place: s.island_place.clone(),
+                ..settings
+            }
+        })
+    })
+    .await
 }
 
 #[tauri::command]
@@ -177,14 +189,13 @@ pub fn resize_island(app: AppHandle, engine: State<'_, Shared>, width: f64, heig
 
 /// The caption page asks for the height its lines need; people choose only its width.
 #[tauri::command]
-pub fn fit_caption(app: AppHandle, engine: State<'_, Shared>, height: f64) -> Result<()> {
-    let s = engine.settings();
+pub async fn fit_caption(app: AppHandle, engine: State<'_, Shared>, height: f64) -> Result<()> {
     windows::fit_caption(&app, height);
-    if (s.caption_size.1 - height).abs() < 1.0 {
+    if (engine.settings().caption_size.1 - height).abs() < 1.0 {
         return Ok(());
     }
-    let caption_size = (s.caption_size.0, height);
-    engine.save(Settings { caption_size, ..s })
+    let e = engine.inner().clone();
+    background(move || e.update(|s| s.caption_size.1 = height)).await
 }
 
 #[tauri::command]
@@ -219,12 +230,10 @@ pub async fn set_preset(
 
 async fn keep_place(engine: Shared, which: Floating, place: Place) -> Result<()> {
     background(move || {
-        let mut s = engine.settings();
-        match which {
+        engine.update(|s| match which {
             Floating::Caption => s.caption_place = place,
             Floating::Island => s.island_place = place,
-        }
-        engine.save(s)
+        })
     })
     .await
 }
