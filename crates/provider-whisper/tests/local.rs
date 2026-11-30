@@ -46,6 +46,20 @@ fn recognizes_speech_and_detects_the_language() {
     }
 }
 
+#[test]
+fn voices_are_told_from_music() {
+    let voice = registry().voice.unwrap();
+    #[cfg(target_os = "macos")]
+    let speech = Some(contract::speak(
+        "Samantha",
+        "Good morning everyone. Today we will review the project budget.",
+    ));
+    #[cfg(not(target_os = "macos"))]
+    let speech: Option<Vec<f32>> = None;
+    let heard = contract::voice(voice.as_ref(), speech.as_deref());
+    assert!(heard > 0.9, "heard {heard:.2} of the voice");
+}
+
 fn detector() -> Box<dyn DetectorSession> {
     let detector = registry().detector.unwrap();
     contract::make_ready(detector.as_ref(), &Job::default());

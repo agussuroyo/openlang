@@ -30,11 +30,11 @@ Windows and Linux build what CI builds (`.github/workflows/ci.yml`): Linux needs
 
 Test notes:
 - Provider tests that speak real audio with macOS `say` are macOS-only (`contract::speak` exists only there). Whisper's tests without speech run everywhere. Bergamot's test needs no audio and runs everywhere; it downloads about 120 MB of models once.
-- `provider-whisper/tests/realtime.rs` plays speech in real time through Whisper and Bergamot, idle and with every core busy, and fails when translation adds 600 ms or partials lag. It skips itself on CI, whose virtual machines run Whisper about seven times slower than a real Mac.
+- `provider-whisper/tests/realtime.rs` plays speech in real time through Whisper, Silero and Bergamot: idle and with every core busy, under music, at low volume, a conversation of five voices with quick turns, a soft speaker and an overlap, and two languages. It fails when translation adds 600 ms, partials lag, captions go 2 s without news while someone talks, a turn loses words, or music alone becomes text. It skips itself on CI, whose virtual machines run Whisper about seven times slower than a real Mac.
 - `FXTRANSLATE_REQUIRE_SIMD=1` (set in CI) fails a build that would fall back to the slow scalar translation kernel.
 - The Whisper test downloads a 60 MB model to a temp dir once. It needs `cmake` and network.
 - `provider-apple/tests/on_device.rs` uses `harness = false` with its own `main`. Apple Translation only makes progress while a main run loop is alive, so it runs `CFRunLoopRun` on the main thread.
-- The `contract` crate is the shared provider test suite. Every provider test must call `contract::speech` / `translation` / `stops_without_audio`.
+- The `contract` crate is the shared provider test suite. Every provider test must call `contract::speech` / `translation` / `stops_without_audio` / `voice`. `Talk` builds test audio: turns of several voices with gaps, overlaps and levels, a soundtrack under them (`with_music`), the volume (`louder`); `latency` measures what a viewer waits for, including the longest time without a new caption and the share of each turn's words heard.
 
 ## Architecture
 
@@ -42,7 +42,7 @@ Test notes:
 
 **Graph (`core/src/graph.rs`).** A session builds one typed graph per audio source:
 
-`TransformNode` (resample to 16 kHz mono) → `SttNode` → `TranslateNode` → `StabilizeNode` → `SinkNode`s.
+`TransformNode` (resample to 16 kHz mono) → `VoiceNode` → `SttNode` → `TranslateNode` → `StabilizeNode` → `SinkNode`s.
 
 - Every node runs on its own thread behind its own queue.
 - Edges are type-checked when the graph is built, and inputs must already exist, so there are no cycles.
@@ -64,7 +64,8 @@ Test notes:
   - Apple STT uses `SpeechTranscriber`, falling back to `DictationTranscriber` for locales such as `id-ID`. It cannot auto-detect the language.
   - Translation uses `TranslationSession(installedSource:)` with the low-latency strategy when its pack is installed (macOS 26.4+, about 30 ms a call), otherwise high fidelity (about 0.5 s a call, one request at a time across sessions). Low-latency packs download only through SwiftUI `.translationTask` + `prepareTranslation()`: `AppleTranslator::readiness` says `NeedsDownload` while a pack is missing, and `prepare` shows the system sheet (`swift/TranslationDownload.swift`), once per pair per run (`Offers`). With Auto, a pair is known only once someone speaks: opening the translator or switching its language offers the pack on its own thread while translation goes on, and sessions reopen once an offer finished. It needs a running `NSApp`; a process without one, such as a test, skips it. The sheet also stops a bare `CFRunLoopRun`. It warms up on open.
 - `core/src/auto_language.rs`: Auto language for a recognizer that cannot detect (Apple). `LanguageDetector` (Whisper base model, `provider-whisper/src/detect.rs`) hears 3 s windows on its own thread; the recognizer opens with the detected primary tag (Apple accepts `id`) and gets the waiting audio. Switching needs the same new language twice in a row; audio is never held for it: the old recognizer keeps hearing while the new one opens, the new one then hears again from where its language began, and its output waits until the old one has said its last words (`Current::held`). With a hint (`Detection::hint`, from `Settings::heard_language`, saved when a session stops) the recognizer opens at once in the language heard last; until the detector agrees, one sure answer replaces it. Default spoken language is Auto.
-- `speech-chunks`: shared by non-streaming engines (Whisper, OpenAI-compatible). It cuts at pauses with an energy VAD. A slow engine never falls further behind: finals that waited are heard in one call (`merge`), and partials are skipped while a call takes longer than `partial_every`.
+- `core/src/voice.rs`: what is speech, decided once for every recognizer. `VoiceNode` sends audio on in 32 ms frames (`voice::FRAME`), each with its chance of speech (`AudioChunk::speech`), from the registry's `VoiceDetector`: Silero v6 run by whisper.cpp (`provider-whisper/src/voice.rs`, under 1 MB, prepared at start like the other models). whisper.cpp forgets the model's state on every call, so each call hears 1 s of context and answers 128 ms (about 2 % of one core); with less, a voice over loud music is missed. `Speaking` holds between 0.5 and 0.35 so a fading word is not cut. Without a detector, or once it failed (reported once), loudness decides (`Energy`); loudness cannot tell a voice from music, which is why speech under a soundtrack used to vanish. A voice well under the music (about 6 dB) is still not heard: separating dialogue from the soundtrack first is the planned fix.
+- `speech-chunks`: shared by non-streaming engines (Whisper, OpenAI-compatible). It cuts where the voice stage hears a pause (about 600 ms, or about 300 ms once someone has talked 1.5 s: turns in a conversation are 300 to 450 ms apart in the voice marks, pauses inside one speaker's sentences under 200 ms); chunks pushed without marks go through `Energy`. A slow engine never falls further behind: finals that waited are heard in one call (`merge`), and partials are skipped while a call takes longer than `partial_every`.
 - `provider-openai`:
   - `location()` is `OnDevice` only for loopback URLs.
   - Keys are refused over non-loopback `http`, and redirects are disabled.

@@ -150,6 +150,19 @@ pub trait DetectorSession: Send {
     fn detect(&mut self, samples: &[f32]) -> Result<Option<Detected>>;
 }
 
+/// Tells speech from music, effects and silence, for every recognizer.
+pub trait VoiceDetector: Provider {
+    fn open(&self) -> Result<Box<dyn VoiceSession>>;
+}
+
+pub trait VoiceSession: Send {
+    /// 16 kHz mono in whole `voice::FRAME`s, in order. Returns the chance of speech, from 0 to
+    /// 1, of the oldest frames not answered yet; the rest are answered by later calls.
+    fn hear(&mut self, samples: &[f32]) -> Result<Vec<f32>>;
+    /// Answers every frame still waiting.
+    fn flush(&mut self) -> Result<Vec<f32>>;
+}
+
 pub trait Translator: Provider {
     fn open(&self, job: &Job) -> Result<Box<dyn TranslatorSession>>;
 }

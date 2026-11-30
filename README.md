@@ -10,7 +10,8 @@ computer. OpenLang does not save audio or text.
 | Windows, Linux | Whisper | Bergamot (Mozilla's Firefox Translations models) |
 | Optional, any OS | OpenAI-compatible services | OpenAI-compatible services |
 
-Whisper and Bergamot download their models the first time you need them. Cloud services
+Whisper and Bergamot download their models the first time you need them, along with a voice
+detector (under 1 MB) that tells speech from music and effects for every engine. Cloud services
 (OpenAI, DeepSeek, OpenRouter, Kimi, Z.ai GLM or any OpenAI-compatible address) stay off until
 you allow network use in Settings; their keys go to the system keychain.
 
@@ -113,7 +114,8 @@ Whisper and 120 MB of Bergamot models. Architecture notes live in `CLAUDE.md`.
 
 - Apple Speech cannot detect the language. Auto picks it with a small Whisper model, which takes
   a few seconds of speech; you can also set the language yourself.
-- Speakers are not told apart.
+- Speakers are not told apart. When two people talk at once, the louder one is written.
+- A voice mixed well under the music (about 6 dB quieter) is not heard.
 - Windows is tested only in CI, without a GPU or audio device. Linux is tested in CI and Docker.
 - Without a GPU, Whisper takes about 1 second per sentence.
 - On Wayland, OpenLang runs through XWayland (`GDK_BACKEND=x11`) so its windows can place

@@ -1,9 +1,173 @@
 //! The free pipeline on every platform: Whisper, then Bergamot. Captions must keep up with
-//! speech, also while every core is busy.
+//! speech, also while every core is busy, over music, at any volume and with many people
+//! talking.
 #![cfg(target_os = "macos")]
 
-use openlang_contract as contract;
+use openlang_contract::{self as contract, Engines, Talk};
 use openlang_core::{auto_language::Detection, ports::*, registry::Registry};
+
+const MONOLOGUE: &str = "Listeners, imagine a friend asks, would you rather have a picnic in the \
+     park or watch a movie at home this Saturday? Choose one now, even if you could go either \
+     way. [[slnc 900]] Last weekend we had Saturday afternoon free, so we talked about it over \
+     breakfast, and in the end we chose the park, because the weather was perfect.";
+
+/// Who says what, how long after the one before (negative: over their last words), and how
+/// loud against the others.
+const CONVERSATION: &[(&str, &str, i64, f32)] = &[
+    (
+        "Samantha",
+        "Did you finish the report for the meeting tomorrow morning?",
+        0,
+        0.0,
+    ),
+    (
+        "Daniel",
+        "Almost, I still need the numbers from the sales team.",
+        250,
+        -12.0,
+    ),
+    (
+        "Karen",
+        "I sent them yesterday afternoon, check your email again.",
+        300,
+        0.0,
+    ),
+    (
+        "Fred",
+        "Wait, which email address did you use for that?",
+        200,
+        0.0,
+    ),
+    (
+        "Moira",
+        "The one on the shared calendar, I think it was the old one.",
+        -400,
+        0.0,
+    ),
+    (
+        "Samantha",
+        "Then let us print everything and decide after lunch.",
+        350,
+        0.0,
+    ),
+];
+
+/// Two languages in one talk, as in a meeting between countries.
+const BILINGUAL: &[(&str, &str)] = &[
+    (
+        "Samantha",
+        "Good morning everyone, thank you for joining the call today.",
+    ),
+    (
+        "Damayanti",
+        "Selamat pagi, terima kasih sudah mengundang kami ke rapat ini.",
+    ),
+    (
+        "Samantha",
+        "Let us start with the plan for the next three months.",
+    ),
+];
+
+fn bilingual() -> Talk {
+    BILINGUAL
+        .iter()
+        .fold(Talk::default(), |talk, (voice, text)| {
+            talk.turn(&contract::speak(voice, text), text, 400, 0.0)
+        })
+}
+
+fn monologue() -> Talk {
+    Talk::default().turn(&contract::speak("Samantha", MONOLOGUE), MONOLOGUE, 0, 0.0)
+}
+
+/// With `levels`, each person speaks at their own level; without, all equally loud.
+fn conversation(levels: bool) -> Talk {
+    CONVERSATION
+        .iter()
+        .fold(Talk::default(), |talk, (voice, text, gap, db)| {
+            let db = if levels { *db } else { 0.0 };
+            talk.turn(&contract::speak(voice, text), text, *gap, db)
+        })
+}
+
+/// One talk and what a viewer must get from it.
+struct Case<'a> {
+    name: &'static str,
+    engines: &'a Engines,
+    talk: Talk,
+    stress: bool,
+    /// Milliseconds from the start of each sentence, which includes 300 ms of sound before
+    /// speech, to its first text and translation. 1300 is one second after the voice began.
+    first_text: u64,
+    /// The share of each turn's words that must be heard.
+    recall: Vec<f32>,
+}
+
+impl<'a> Case<'a> {
+    fn new(name: &'static str, engines: &'a Engines, talk: Talk) -> Self {
+        let turns = talk.turns.len();
+        Self {
+            name,
+            engines,
+            talk,
+            stress: false,
+            first_text: 1300,
+            recall: vec![0.9; turns],
+        }
+    }
+
+    /// Under music Whisper base writes nothing until it has heard more of a sentence: up to
+    /// 1.9 s with music as loud as the voice (measured).
+    fn over_music(name: &'static str, engines: &'a Engines, talk: Talk) -> Self {
+        Self {
+            first_text: 2600,
+            ..Self::new(name, engines, talk)
+        }
+    }
+
+    fn check(self, job: &Job) {
+        let Self { name, .. } = self;
+        let report = contract::latency(self.engines, job, &self.talk, self.stress);
+        println!("{name}: {report:#?}");
+        let gap = report
+            .translation
+            .median
+            .saturating_sub(report.transcript.median);
+        assert!(
+            gap < contract::budget(600),
+            "{name}: translation adds {gap:?}"
+        );
+        assert!(
+            report.partial_lag.median < contract::budget(600),
+            "{name}: partials lag {:?}",
+            report.partial_lag.median
+        );
+        for first in [&report.first_original, &report.first_text] {
+            assert!(
+                first.max < contract::budget(self.first_text),
+                "{name}: a sentence's first words took {:?}",
+                first.max
+            );
+        }
+        // Captions hide after 6 s without news; while anyone talks they must keep coming.
+        assert!(
+            report.longest_wait < contract::budget(2000),
+            "{name}: nothing new for {:?}",
+            report.longest_wait
+        );
+        assert!(
+            report.translation.max < contract::budget(2000),
+            "{name}: a sentence waited {:?} after its end",
+            report.translation.max
+        );
+        for (turn, (heard, needed)) in report.recall.iter().zip(&self.recall).enumerate() {
+            assert!(
+                heard >= needed,
+                "{name}: turn {turn} heard {heard:.2} of its words"
+            );
+        }
+    }
+}
 
 #[test]
 fn whisper_and_bergamot_keep_up_with_speech() {
@@ -22,49 +186,61 @@ fn whisper_and_bergamot_keep_up_with_speech() {
         target: "id".into(),
         options: Options::new(),
     };
-    let talk = contract::speak(
-        "Samantha",
-        "Listeners, imagine a friend asks, would you rather have a picnic in the park or watch a \
-         movie at home this Saturday? Choose one now, even if you could go either way. [[slnc 900]] \
-         Last weekend we had Saturday afternoon free, so we talked about it over breakfast, and in \
-         the end we chose the park, because the weather was perfect.",
-    );
+    let engines = Engines {
+        stt: registry.stt("whisper").unwrap().clone(),
+        translator: registry.translator("bergamot").unwrap().clone(),
+        detection: None,
+        voice: registry.voice.clone(),
+    };
     // Whisper detects the language itself, so Auto needs no hint.
-    let auto = registry.detector.clone().map(|detector| Detection {
-        detector,
-        hint: None,
-    });
-    for (case, detection, stress) in [
-        ("en", None, false),
-        ("en, busy", None, true),
-        ("auto", auto, false),
+    let auto = Engines {
+        detection: registry.detector.clone().map(|detector| Detection {
+            detector,
+            hint: None,
+        }),
+        ..engines.clone()
+    };
+    // One word in a short turn may go. Moira starts over Fred's last words: two voices at once
+    // are written as one, so those two turns may lose two.
+    let conversation_recall = vec![0.85, 0.85, 0.85, 0.75, 0.75, 0.85];
+    for case in [
+        Case::new("en", &engines, monologue()),
+        Case {
+            stress: true,
+            ..Case::new("en, busy", &engines, monologue())
+        },
+        Case::new("auto", &auto, monologue()),
+        Case::over_music("music 12 dB under", &engines, monologue().with_music(-12.0)),
+        Case {
+            recall: vec![0.8],
+            ..Case::over_music("music as loud", &auto, monologue().with_music(0.0))
+        },
+        Case::new("quiet playback", &engines, monologue().louder(-20.0)),
+        Case {
+            recall: conversation_recall.clone(),
+            ..Case::new("conversation", &auto, conversation(true))
+        },
+        Case {
+            recall: vec![0.85; BILINGUAL.len()],
+            ..Case::new("two languages", &auto, bilingual())
+        },
+        Case {
+            recall: conversation_recall.clone(),
+            ..Case::over_music(
+                "conversation over music",
+                &auto,
+                conversation(false).with_music(-6.0),
+            )
+        },
     ] {
-        let report = contract::latency(
-            registry.stt("whisper").unwrap().clone(),
-            registry.translator("bergamot").unwrap().clone(),
-            detection,
-            &job,
-            &talk,
-            stress,
-        );
-        println!("{case}: {report:#?}");
-        let gap = report
-            .translation
-            .median
-            .saturating_sub(report.transcript.median);
-        assert!(gap < contract::budget(600), "translation adds {gap:?}");
-        assert!(
-            report.partial_lag.median < contract::budget(600),
-            "{report:#?}"
-        );
-        // Both include 300 ms of sound before speech.
-        assert!(
-            report.first_original.median < contract::budget(1000),
-            "{report:#?}"
-        );
-        assert!(
-            report.first_text.median < contract::budget(1000),
-            "{report:#?}"
-        );
+        case.check(&job);
     }
+    // Known limit, measured and not asserted: Daniel sits about 6 dB under the music here, and
+    // the voice detector does not hear him.
+    let soft = contract::latency(&auto, &job, &conversation(true).with_music(-6.0), false);
+    println!("soft voice under louder music (known limit): {soft:#?}");
+    // Music alone is nobody talking.
+    let music = contract::soundtrack(16_000 * 12);
+    let heard = contract::transcribe(&engines, &job, &music);
+    assert!(heard.is_empty(), "music became {heard:?}");
 }

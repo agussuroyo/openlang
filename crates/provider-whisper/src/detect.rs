@@ -2,8 +2,7 @@
 
 use std::path::PathBuf;
 
-use openlang_core::{Result, ports::*};
-use openlang_speech_chunks::has_speech;
+use openlang_core::{Result, ports::*, voice::has_speech};
 use whisper_rs::{WhisperState, get_lang_id, get_lang_str};
 
 use crate::{failed, load, models};

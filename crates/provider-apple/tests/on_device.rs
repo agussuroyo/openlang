@@ -68,16 +68,15 @@ fn run() {
         target: "id".into(),
         options: Options::new(),
     };
-    let talk = contract::speak(
-        "Samantha",
-        "Listeners, imagine a friend asks, would you rather have a picnic in the park or watch a \
+    let text = "Listeners, imagine a friend asks, would you rather have a picnic in the park or watch a \
          movie at home this Saturday? Choose one now, even if you could go either way. In a \
          moment, you will pause us and give yourself one minute to answer out loud, explaining \
          your choice, your reasons, and what you would do there. [[slnc 900]] Last weekend we had \
          Saturday afternoon free, so we talked about it over breakfast, and in the end we chose \
-         the park, because the weather was perfect and we had not been outside all week.",
-    );
-    // Auto language needs a detector, which the app takes from Whisper.
+         the park, because the weather was perfect and we had not been outside all week.";
+    let talk = contract::Talk::default().turn(&contract::speak("Samantha", text), text, 0, 0.0);
+    // Auto language needs a detector, and voices are found by another; the app takes both from
+    // Whisper.
     let models = std::env::temp_dir().join("openlang-test-models");
     let mut whisper = Registry::default();
     openlang_provider_whisper::register(&mut whisper, models);
@@ -93,14 +92,13 @@ fn run() {
         ("auto", auto(None), false),
         ("auto, heard en last time", auto(Some("en")), false),
     ] {
-        let report = contract::latency(
-            registry.stt("apple-speech").unwrap().clone(),
-            registry.translator("apple-translate").unwrap().clone(),
+        let engines = contract::Engines {
+            stt: registry.stt("apple-speech").unwrap().clone(),
+            translator: registry.translator("apple-translate").unwrap().clone(),
             detection,
-            &job,
-            &talk,
-            stress,
-        );
+            voice: whisper.voice.clone(),
+        };
+        let report = contract::latency(&engines, &job, &talk, stress);
         println!("{case}: {report:#?}");
     }
     let bad = Job {

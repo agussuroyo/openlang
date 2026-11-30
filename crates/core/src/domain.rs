@@ -51,6 +51,9 @@ pub struct AudioChunk {
     /// Offset from the start of the session.
     pub at: Duration,
     pub segment: Option<SegmentId>,
+    /// Chance this chunk is speech, from 0 to 1. The voice stage sends one `voice::FRAME` per
+    /// chunk with it set; before that stage it is `None`.
+    pub speech: Option<f32>,
 }
 
 /// Identity and timing shared by everything derived from one stretch of speech.

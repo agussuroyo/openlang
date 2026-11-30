@@ -4,7 +4,7 @@ use crate::{
     Error, Result,
     ports::{
         AudioSource, LanguageDetector, Location, Options, Provider, SpeechToText, TransformFactory,
-        Translator,
+        Translator, VoiceDetector,
     },
 };
 
@@ -16,6 +16,8 @@ pub struct Registry {
     pub translators: Vec<Arc<dyn Translator>>,
     pub resampler: Option<Arc<dyn TransformFactory>>,
     pub detector: Option<Arc<dyn LanguageDetector>>,
+    /// Without one, loudness decides what is speech.
+    pub voice: Option<Arc<dyn VoiceDetector>>,
 }
 
 fn find<'a, T: ?Sized>(

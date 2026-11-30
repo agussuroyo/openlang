@@ -216,6 +216,7 @@ impl Run {
                 samples: vec![0.1; RATE],
                 at: Duration::from_secs(self.second),
                 segment: None,
+                speech: None,
             };
             let started = Instant::now();
             self.auto.push(&chunk).unwrap();

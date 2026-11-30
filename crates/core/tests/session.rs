@@ -7,11 +7,12 @@ use openlang_core::{
     Error, Result,
     domain::*,
     graph::{Emitter, Graph, GraphBuilder, Node},
-    nodes::{SttNode, TranslateNode},
+    nodes::{SttNode, TranslateNode, VoiceNode},
     ports::*,
     realtime::{self, AudioReader},
     registry::Registry,
     session::{Choice, Extension, Plan, Session, Taps},
+    voice::FRAME,
 };
 
 fn descriptor(id: &'static str) -> Descriptor {
@@ -309,14 +310,16 @@ fn partial_and_final_share_a_segment() {
         std::thread::sleep(Duration::from_millis(10));
     }
     s.stop();
-    let ids: Vec<_> = rec
-        .transcripts()
-        .into_iter()
-        .map(|t| (t.segment.id, t.segment.revision))
-        .collect();
-    assert_eq!(ids.len(), 2);
-    assert_eq!(ids[0].0, ids[1].0);
-    assert!(ids[0].1 < ids[1].1);
+    // The voice stage sends audio in frames, and this recognizer says a partial for each.
+    let t = rec.transcripts();
+    assert!(t.len() >= 2, "{t:?}");
+    assert!(t.windows(2).all(|w| w[0].segment.id == w[1].segment.id));
+    assert!(
+        t.windows(2)
+            .all(|w| w[0].segment.revision < w[1].segment.revision)
+    );
+    assert!(t.iter().rev().skip(1).all(|t| !t.segment.is_final));
+    assert!(t.last().unwrap().segment.is_final);
 }
 
 #[test]
@@ -413,6 +416,7 @@ impl Node for Voice {
                 samples: vec![0.1; 160],
                 at: t.segment.start,
                 segment: Some(t.segment.id),
+                speech: None,
             })));
         }
         Ok(())
@@ -512,6 +516,7 @@ fn a_panicking_node_is_reported_and_contained() {
             samples: vec![],
             at: Duration::ZERO,
             segment: None,
+            speech: None,
         })));
     }
     graph.finish();
@@ -642,6 +647,7 @@ fn recognize(speech: Speech, chunks: usize) -> (Vec<String>, Vec<Transcript>) {
             samples: vec![0.1; 160],
             at: Duration::ZERO,
             segment: None,
+            speech: None,
         })));
     }
     graph.finish();
@@ -974,4 +980,141 @@ fn an_online_fallback_for_partials_slows_the_next_partials() {
     said("one two");
     assert!(said("one two three") >= Duration::from_secs(1));
     graph.finish();
+}
+
+/// Says every frame is 80 % speech, one frame late. Fails to open, or to hear once it heard
+/// `fails_after` frames.
+struct FakeVoice {
+    base: Base,
+    opens: bool,
+    fails_after: usize,
+}
+provider!(FakeVoice);
+impl VoiceDetector for FakeVoice {
+    fn open(&self) -> Result<Box<dyn VoiceSession>> {
+        if !self.opens {
+            return Err(Error::ModelMissing("voice".into()));
+        }
+        Ok(Box::new(FakeVoiceSession {
+            heard: 0,
+            answered: 0,
+            fails_after: self.fails_after,
+        }))
+    }
+}
+struct FakeVoiceSession {
+    heard: usize,
+    answered: usize,
+    fails_after: usize,
+}
+impl VoiceSession for FakeVoiceSession {
+    fn hear(&mut self, samples: &[f32]) -> Result<Vec<f32>> {
+        self.heard += samples.len() / FRAME;
+        if self.heard > self.fails_after {
+            return Err(Error::Provider("voice broke".into()));
+        }
+        let due = self.heard.saturating_sub(1);
+        let answers = vec![0.8; due - self.answered];
+        self.answered = due;
+        Ok(answers)
+    }
+    fn flush(&mut self) -> Result<Vec<f32>> {
+        let answers = vec![0.8; self.heard - self.answered];
+        self.answered = self.heard;
+        Ok(answers)
+    }
+}
+
+/// Runs a `VoiceNode` alone on `audio`. Returns the reported nodes and the marked chunks.
+fn hear(voice: Option<FakeVoice>, audio: &[f32]) -> (Vec<String>, Vec<AudioChunk>) {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = seen.clone();
+    let (tx, rx) = mpsc::channel();
+    let mut g = GraphBuilder::default();
+    let detector = voice.map(|v| Arc::new(v) as Arc<dyn VoiceDetector>);
+    let root = g.root(Box::new(VoiceNode::new(detector))).unwrap();
+    g.add(Box::new(Collect(tx, &[PacketKind::Audio])), &[root])
+        .unwrap();
+    let graph = g
+        .start(Arc::new(move |n, _| log.lock().unwrap().push(n.to_owned())))
+        .unwrap();
+    for (i, part) in audio.chunks(700).enumerate() {
+        graph.input().emit(Packet::Audio(Arc::new(AudioChunk {
+            format: AudioFormat::SPEECH,
+            samples: part.to_vec(),
+            at: Duration::from_secs(2) + Duration::from_secs_f64(i as f64 * 700.0 / 16_000.0),
+            segment: None,
+            speech: None,
+        })));
+    }
+    graph.finish();
+    let chunks = rx
+        .try_iter()
+        .filter_map(|(p, _)| match p {
+            Packet::Audio(c) => Some((*c).clone()),
+            _ => None,
+        })
+        .collect();
+    let seen = seen.lock().unwrap().clone();
+    (seen, chunks)
+}
+
+fn voice(opens: bool, fails_after: usize) -> FakeVoice {
+    FakeVoice {
+        base: Base {
+            d: descriptor("voice"),
+            location: Location::OnDevice,
+        },
+        opens,
+        fails_after,
+    }
+}
+
+/// Every sample once, in order, in frames, on one clock that starts where the audio started.
+fn whole(audio: &[f32], chunks: &[AudioChunk]) {
+    let samples: Vec<f32> = chunks.iter().flat_map(|c| c.samples.clone()).collect();
+    assert_eq!(samples, audio);
+    assert!(
+        chunks
+            .iter()
+            .all(|c| c.samples.len() <= FRAME && c.speech.is_some())
+    );
+    assert_eq!(chunks[0].at, Duration::from_secs(2));
+    let frame = Duration::from_secs_f64(FRAME as f64 / 16_000.0);
+    assert!(chunks.windows(2).all(|w| w[1].at - w[0].at == frame));
+}
+
+#[test]
+fn every_frame_reaches_recognition_with_its_chance_of_speech() {
+    let audio: Vec<f32> = (0..FRAME * 20 + 37)
+        .map(|i| (i as f32 * 0.2).sin() * 0.3)
+        .collect();
+    let (seen, chunks) = hear(Some(voice(true, usize::MAX)), &audio);
+    assert!(seen.is_empty());
+    whole(&audio, &chunks);
+    assert!(chunks.iter().all(|c| c.speech == Some(0.8)));
+}
+
+#[test]
+fn a_broken_voice_detector_is_reported_once_and_loudness_takes_over() {
+    let audio: Vec<f32> = (0..FRAME * 20)
+        .map(|i| (i as f32 * 0.2).sin() * 0.3)
+        .collect();
+    let (seen, chunks) = hear(Some(voice(true, 6)), &audio);
+    assert_eq!(seen, ["voice"]);
+    whole(&audio, &chunks);
+    assert_eq!(chunks.last().unwrap().speech, Some(1.0), "loud is speech");
+    let (seen, chunks) = hear(Some(voice(false, 0)), &audio);
+    assert_eq!(seen, ["voice"]);
+    whole(&audio, &chunks);
+}
+
+#[test]
+fn without_a_voice_detector_loudness_decides() {
+    let audio = [vec![0.0005; FRAME * 4], vec![0.3; FRAME * 4]].concat();
+    let (seen, chunks) = hear(None, &audio);
+    assert!(seen.is_empty());
+    whole(&audio, &chunks);
+    let chances: Vec<f32> = chunks.iter().filter_map(|c| c.speech).collect();
+    assert_eq!(chances, [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]);
 }

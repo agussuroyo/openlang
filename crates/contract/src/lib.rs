@@ -84,6 +84,42 @@ pub fn stops_without_audio(stt: &dyn SpeechToText, job: &Job) {
     );
 }
 
+/// A voice detector answers every frame, never takes music for a voice, and hears `speech`
+/// (when given) through music 6 dB under it. Returns the share of `speech`'s voiced frames heard.
+pub fn voice(detector: &dyn VoiceDetector, speech: Option<&[f32]>) -> f32 {
+    use openlang_core::voice::{FRAME, Framer, SPEAKING};
+    make_ready(detector, &Job::default());
+    let hear = |samples: &[f32]| {
+        let mut framer = Framer::new(detector.open().unwrap());
+        let mut heard: Vec<(Vec<f32>, f32)> = samples
+            .chunks(700)
+            .flat_map(|part| framer.push(part).unwrap())
+            .collect();
+        heard.extend(framer.flush().unwrap());
+        let frames: Vec<f32> = heard.iter().flat_map(|(s, _)| s.clone()).collect();
+        assert_eq!(frames, samples, "every sample answered once, in order");
+        heard
+            .into_iter()
+            .map(|(_, chance)| chance)
+            .collect::<Vec<_>>()
+    };
+    let music = soundtrack(RATE * 10);
+    let taken = hear(&music).iter().filter(|c| **c >= SPEAKING).count();
+    assert_eq!(taken, 0, "music taken for a voice");
+    let Some(speech) = speech else {
+        return 1.0;
+    };
+    let mixed = Talk::default().turn(speech, "", 0, 0.0).with_music(-6.0);
+    let chances = hear(&mixed.samples);
+    let voiced: Vec<bool> = speech.chunks(FRAME).map(|f| loudness(f) > 0.0).collect();
+    let heard = voiced
+        .iter()
+        .zip(&chances)
+        .filter(|(v, c)| **v && **c >= SPEAKING)
+        .count();
+    heard as f32 / voiced.iter().filter(|v| **v).count().max(1) as f32
+}
+
 /// Plays `samples` at real-time speed and returns the final text and detected language.
 pub fn speech(stt: &dyn SpeechToText, job: &Job, samples: &[f32]) -> (String, Option<String>) {
     make_ready(stt, job);
@@ -98,6 +134,7 @@ pub fn speech(stt: &dyn SpeechToText, job: &Job, samples: &[f32]) -> (String, Op
             samples: part.to_vec(),
             at: Duration::ZERO,
             segment: None,
+            speech: None,
         };
         session.push(&chunk).unwrap();
         std::thread::sleep(Duration::from_millis(50));
@@ -199,31 +236,167 @@ pub struct Report {
     /// From the start of a segment, which includes a little sound before speech, to its first
     /// translation.
     pub first_text: Latency,
+    /// The longest time between two translations on screen while the talk goes on, from the
+    /// first one to the last turn's end. The wait for the first one is `first_text`.
+    pub longest_wait: Duration,
+    /// Share of each turn's words found in the final transcripts.
+    pub recall: Vec<f32>,
 }
 
-/// Plays `samples` in real time through a whole session, as the app runs it, and measures what
-/// a listener waits for. `stress` keeps every core busy meanwhile. With a `detection` the spoken
-/// language is Auto; `job.source` is then only used to make the providers ready.
-pub fn latency(
-    stt: Arc<dyn SpeechToText>,
-    translator: Arc<dyn Translator>,
-    detection: Option<Detection>,
-    job: &Job,
-    samples: &[f32],
-    stress: bool,
-) -> Report {
-    make_ready(stt.as_ref(), job);
-    make_ready(translator.as_ref(), job);
-    if let Some(d) = &detection {
+/// What runs a session: the recognizer, the translator, Auto language and voice detection.
+#[derive(Clone)]
+pub struct Engines {
+    pub stt: Arc<dyn SpeechToText>,
+    pub translator: Arc<dyn Translator>,
+    /// With one, the spoken language is Auto; `job.source` then only makes providers ready.
+    pub detection: Option<Detection>,
+    /// Without one, loudness decides what is speech.
+    pub voice: Option<Arc<dyn VoiceDetector>>,
+}
+
+/// One person's turn in a `Talk`.
+#[derive(Debug, Clone)]
+pub struct Turn {
+    pub start: Duration,
+    pub end: Duration,
+    pub text: String,
+}
+
+/// Test audio, 16 kHz mono, and where each turn is in it.
+#[derive(Debug, Clone, Default)]
+pub struct Talk {
+    pub samples: Vec<f32>,
+    pub turns: Vec<Turn>,
+}
+
+const RATE: usize = AudioFormat::SPEECH.sample_rate as usize;
+
+fn at(sample: usize) -> Duration {
+    Duration::from_secs_f64(sample as f64 / RATE as f64)
+}
+
+fn gain(db: f32) -> f32 {
+    10_f32.powf(db / 20.0)
+}
+
+/// Root mean square of what is louder than silence, so pauses do not count.
+fn loudness(samples: &[f32]) -> f32 {
+    let (sum, count) = samples
+        .iter()
+        .filter(|s| s.abs() > 0.01)
+        .fold((0.0, 0), |(sum, count), s| (sum + s * s, count + 1));
+    if count == 0 {
+        0.0
+    } else {
+        (sum / count as f32).sqrt()
+    }
+}
+
+impl Talk {
+    /// Adds a turn `gap_ms` after the previous one ends; a negative gap talks over its end.
+    /// `db` sets its level against the voice as `speak` makes it.
+    pub fn turn(mut self, voice: &[f32], text: &str, gap_ms: i64, db: f32) -> Self {
+        let end = self
+            .turns
+            .last()
+            .map_or(0, |t| (t.end.as_secs_f64() * RATE as f64) as usize);
+        let shift = (gap_ms.unsigned_abs() as usize) * RATE / 1000;
+        let start = if gap_ms < 0 {
+            end.saturating_sub(shift)
+        } else {
+            end + shift
+        };
+        let length = start + voice.len();
+        if self.samples.len() < length {
+            self.samples.resize(length, 0.0);
+        }
+        for (mixed, s) in self.samples[start..].iter_mut().zip(voice) {
+            *mixed += s * gain(db);
+        }
+        self.turns.push(Turn {
+            start: at(start),
+            end: at(length),
+            text: text.into(),
+        });
+        self
+    }
+
+    /// A soundtrack under the whole talk, `db` against the voices.
+    pub fn with_music(mut self, db: f32) -> Self {
+        let voices = loudness(&self.samples);
+        let music = soundtrack(self.samples.len());
+        let scale = voices * gain(db) / loudness(&music).max(f32::EPSILON);
+        for (mixed, m) in self.samples.iter_mut().zip(music) {
+            *mixed += m * scale;
+        }
+        self
+    }
+
+    /// The whole mix `db` louder or quieter, as with the volume of a video.
+    pub fn louder(mut self, db: f32) -> Self {
+        for s in &mut self.samples {
+            *s *= gain(db);
+        }
+        self
+    }
+}
+
+/// Music without voices, the same every time: chords changing twice a second, a kick on every
+/// beat and a little noise.
+pub fn soundtrack(length: usize) -> Vec<f32> {
+    use std::f32::consts::TAU;
+    const CHORDS: [[f32; 3]; 4] = [
+        [220.0, 277.2, 329.6],
+        [196.0, 246.9, 293.7],
+        [174.6, 220.0, 261.6],
+        [196.0, 246.9, 311.1],
+    ];
+    let mut seed = 1_u32;
+    (0..length)
+        .map(|i| {
+            let t = i as f32 / RATE as f32;
+            let chord = CHORDS[(t * 2.0) as usize % CHORDS.len()];
+            let tone = chord
+                .iter()
+                .map(|f| (t * f * TAU).sin() + 0.4 * (t * f * 2.0 * TAU).sin())
+                .sum::<f32>()
+                / 4.0;
+            let beat = (t * 2.0).fract();
+            let kick = (-beat * 20.0).exp() * (t * 60.0 * TAU).sin() * 1.5;
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let noise = (seed >> 9) as f32 / (1_u32 << 23) as f32 - 0.5;
+            tone + kick + noise * 0.1
+        })
+        .collect()
+}
+
+/// When each transcript and translation arrived, and what it said.
+struct Arrival {
+    at: Instant,
+    segment: Segment,
+    translated: bool,
+    text: String,
+}
+
+/// Plays `samples` in real time through a whole session, as the app runs it. `stress` keeps
+/// every core busy meanwhile. Returns when the session started and what arrived.
+fn play(engines: &Engines, job: &Job, samples: &[f32], stress: bool) -> (Instant, Vec<Arrival>) {
+    make_ready(engines.stt.as_ref(), job);
+    make_ready(engines.translator.as_ref(), job);
+    if let Some(d) = &engines.detection {
         make_ready(d.detector.as_ref(), job);
     }
-    let source_language = match &detection {
+    if let Some(v) = &engines.voice {
+        make_ready(v.as_ref(), job);
+    }
+    let source_language = match &engines.detection {
         Some(_) => None,
         None => job.source.clone(),
     };
-    let language_hint = detection.as_ref().and_then(|d| d.hint.clone());
+    let language_hint = engines.detection.as_ref().and_then(|d| d.hint.clone());
     let mut registry = Registry {
-        detector: detection.map(|d| d.detector),
+        detector: engines.detection.clone().map(|d| d.detector),
+        voice: engines.voice.clone(),
         ..Registry::default()
     };
     registry.sources.push(Arc::new(Player {
@@ -242,16 +415,16 @@ pub fn latency(
     };
     let plan = Plan {
         sources: vec!["player".into()],
-        stt: vec![choice(stt.descriptor().id)],
-        translators: vec![choice(translator.descriptor().id)],
+        stt: vec![choice(engines.stt.descriptor().id)],
+        translators: vec![choice(engines.translator.descriptor().id)],
         source_language,
         language_hint,
         target_language: job.target.clone(),
         allow_network: false,
         partial_interval: Duration::from_millis(250),
     };
-    registry.stt.push(stt);
-    registry.translators.push(translator);
+    registry.stt.push(engines.stt.clone());
+    registry.translators.push(engines.translator.clone());
     let cores = std::thread::available_parallelism().map_or(4, usize::from);
     let done = Arc::new(AtomicBool::new(false));
     let busy: Vec<_> = (0..if stress { cores } else { 0 })
@@ -267,69 +440,130 @@ pub fn latency(
     let sink = Arc::new(Arrivals::default());
     let began = Instant::now();
     let session = Session::start(&registry, &plan, vec![sink.clone()], &[]).unwrap();
-    let rate = f64::from(AudioFormat::SPEECH.sample_rate);
-    let length = Duration::from_secs_f64(samples.len() as f64 / rate);
-    std::thread::sleep(length + Duration::from_secs(3));
+    std::thread::sleep(at(samples.len()) + Duration::from_secs(3));
     session.stop();
     done.store(true, SeqCst);
     for b in busy {
         b.join().unwrap();
     }
-    let arrivals = sink.0.lock().unwrap();
+    let arrivals = std::mem::take(&mut *sink.0.lock().unwrap());
+    (began, arrivals)
+}
+
+/// The final transcripts of `samples`, played in real time through a whole session.
+pub fn transcribe(engines: &Engines, job: &Job, samples: &[f32]) -> Vec<String> {
+    let (_, arrivals) = play(engines, job, samples, false);
+    arrivals
+        .into_iter()
+        .filter(|a| a.segment.is_final && !a.translated)
+        .map(|a| a.text)
+        .collect()
+}
+
+fn words(text: &str) -> Vec<String> {
+    text.split(|c: char| !c.is_alphanumeric() && c != '\'')
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+        .collect()
+}
+
+/// Plays `talk` in real time through a whole session, as the app runs it, and measures what a
+/// listener waits for.
+pub fn latency(engines: &Engines, job: &Job, talk: &Talk, stress: bool) -> Report {
+    let (began, arrivals) = play(engines, job, &talk.samples, stress);
+    let since = |a: &Arrival| a.at.duration_since(began);
     let after_speech = |translated: bool| {
         Latency::of(
             arrivals
                 .iter()
-                .filter(|a| a.1.is_final && a.2 == translated)
-                .map(|(at, s, _)| at.duration_since(began).saturating_sub(s.end))
+                .filter(|a| a.segment.is_final && a.translated == translated)
+                .map(|a| since(a).saturating_sub(a.segment.end))
                 .collect(),
         )
     };
     let heard_at = |s: &Segment| {
         arrivals
             .iter()
-            .find(|a| !a.2 && a.1.id == s.id && a.1.revision == s.revision)
-            .map(|a| a.0)
+            .find(|a| !a.translated && a.segment.id == s.id && a.segment.revision == s.revision)
+            .map(|a| a.at)
     };
     let partial_lag = arrivals
         .iter()
-        .filter(|a| a.2 && !a.1.is_final)
-        .filter_map(|(at, s, _)| Some(at.duration_since(heard_at(s)?)))
+        .filter(|a| a.translated && !a.segment.is_final)
+        .filter_map(|a| Some(a.at.duration_since(heard_at(&a.segment)?)))
         .collect();
     let first = |translated: bool| {
         let mut seen = Vec::new();
         let mut late = Vec::new();
-        for (at, s, _) in arrivals.iter().filter(|a| a.2 == translated) {
-            if seen.contains(&s.id) {
+        for a in arrivals.iter().filter(|a| a.translated == translated) {
+            if seen.contains(&a.segment.id) {
                 continue;
             }
-            seen.push(s.id);
-            late.push(at.duration_since(began).saturating_sub(s.start));
+            seen.push(a.segment.id);
+            late.push(since(a).saturating_sub(a.segment.start));
         }
         Latency::of(late)
     };
+    let (talk_start, talk_end) = (
+        talk.turns.first().map_or(Duration::ZERO, |t| t.start),
+        talk.turns.last().map_or(Duration::ZERO, |t| t.end),
+    );
+    let mut shown: Vec<Duration> = arrivals
+        .iter()
+        .filter(|a| a.translated)
+        .map(since)
+        .filter(|t| *t > talk_start && *t < talk_end)
+        .collect();
+    if shown.is_empty() {
+        shown.push(talk_start);
+    }
+    shown.push(talk_end);
+    let longest_wait = shown
+        .windows(2)
+        .map(|w| w[1].saturating_sub(w[0]))
+        .max()
+        .unwrap_or_default();
+    let heard: Vec<String> = arrivals
+        .iter()
+        .filter(|a| a.segment.is_final && !a.translated)
+        .flat_map(|a| words(&a.text))
+        .collect();
+    let recall = talk
+        .turns
+        .iter()
+        .map(|t| {
+            let said = words(&t.text);
+            let found = said.iter().filter(|w| heard.contains(w)).count();
+            found as f32 / said.len().max(1) as f32
+        })
+        .collect();
     Report {
         first_original: first(false),
         first_text: first(true),
         transcript: after_speech(false),
         translation: after_speech(true),
         partial_lag: Latency::of(partial_lag),
+        longest_wait,
+        recall,
     }
 }
 
-/// When each transcript and translation arrived, its segment, and whether it is the translation.
 #[derive(Default)]
-struct Arrivals(Mutex<Vec<(Instant, Segment, bool)>>);
+struct Arrivals(Mutex<Vec<Arrival>>);
 
 impl EventSink for Arrivals {
     fn accept(&self, event: &SessionEvent) -> Result<()> {
-        let (segment, translated) = match &event.body {
-            EventBody::Transcript(t) => (&t.segment, false),
-            EventBody::Translation(t) => (&t.segment, true),
+        let (segment, translated, text) = match &event.body {
+            EventBody::Transcript(t) => (&t.segment, false, &t.text),
+            EventBody::Translation(t) => (&t.segment, true, &t.text),
             _ => return Ok(()),
         };
-        let arrival = (Instant::now(), segment.clone(), translated);
-        self.0.lock().unwrap().push(arrival);
+        self.0.lock().unwrap().push(Arrival {
+            at: Instant::now(),
+            segment: segment.clone(),
+            translated,
+            text: text.clone(),
+        });
         Ok(())
     }
 }

@@ -2,6 +2,7 @@
 
 mod detect;
 mod models;
+mod voice;
 
 use std::{
     path::{Path, PathBuf},
@@ -12,8 +13,8 @@ use std::{
 use openlang_core::{Error, Result, ports::*, registry::Registry};
 use openlang_speech_chunks::{ChunkedSession, Heard, Recognizer};
 use whisper_rs::{
-    FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperState,
-    get_lang_max_id, get_lang_str,
+    FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperSegment,
+    WhisperState, get_lang_max_id, get_lang_str,
 };
 
 pub fn register(registry: &mut Registry, models: PathBuf) {
@@ -41,7 +42,8 @@ pub fn register(registry: &mut Registry, models: PathBuf) {
         },
         models: models.clone(),
     }));
-    registry.detector = Some(Arc::new(detect::WhisperDetector::new(models)));
+    registry.detector = Some(Arc::new(detect::WhisperDetector::new(models.clone())));
+    registry.voice = Some(Arc::new(voice::Silero::new(models)));
 }
 
 struct Whisper {
@@ -148,6 +150,39 @@ fn max_tokens(samples: usize) -> i32 {
     (samples / 16_000 * PER_SECOND + SLACK) as i32
 }
 
+/// OpenAI's rule for a segment nobody spoke: Whisper says nobody spoke and is unsure of the
+/// words. Over music it often says nobody spoke while it hears every word right.
+fn spoken(segment: &WhisperSegment) -> bool {
+    const NO_SPEECH: f32 = 0.6;
+    const UNSURE: f32 = -1.0;
+    segment.no_speech_probability() < NO_SPEECH || mean_log_probability(segment) > UNSURE
+}
+
+fn mean_log_probability(segment: &WhisperSegment) -> f32 {
+    let tokens: Vec<f32> = (0..segment.n_tokens())
+        .filter_map(|i| segment.get_token(i))
+        .map(|t| t.token_data().plog)
+        .collect();
+    if tokens.is_empty() {
+        return f32::NEG_INFINITY;
+    }
+    tokens.iter().sum::<f32>() / tokens.len() as f32
+}
+
+/// Sound Whisper cannot make out can send it round in a loop ("wait, wait, wait, ...", "But
+/// you. But you."): most tokens are repeats.
+fn looping(segment: &WhisperSegment) -> bool {
+    const SHORTEST_LOOP: usize = 12;
+    let mut ids: Vec<i32> = (0..segment.n_tokens())
+        .filter_map(|i| segment.get_token(i))
+        .map(|t| t.token_id())
+        .collect();
+    let count = ids.len();
+    ids.sort_unstable();
+    ids.dedup();
+    count >= SHORTEST_LOOP && ids.len() * 10 < count * 3
+}
+
 impl Recognizer for Listen {
     fn recognize(&mut self, samples: &[f32], is_final: bool) -> Result<Heard> {
         let heard_enough = samples.len() >= DETECT_AFTER;
@@ -180,11 +215,10 @@ impl Recognizer for Listen {
         p.set_print_realtime(false);
         p.set_print_timestamps(false);
         self.state.full(p, samples).map_err(failed)?;
-        // Whisper invents text for noise; it also says when it thinks nobody spoke.
         let text = self
             .state
             .as_iter()
-            .filter(|s| s.no_speech_probability() < 0.6)
+            .filter(|s| spoken(s) && !looping(s))
             .map(|s| s.to_string())
             .collect();
         let language = match (&self.language, known) {

@@ -149,9 +149,10 @@ impl Session {
             let audio = b.root(Box::new(TransformNode::new(
                 resampler.create(AudioFormat::SPEECH),
             )))?;
+            let voice = b.add(Box::new(VoiceNode::new(registry.voice.clone())), &[audio])?;
             let transcript = b.add(
                 Box::new(SttNode::new(stt.clone(), detection.clone(), origin)),
-                &[audio],
+                &[voice],
             )?;
             let translation = b.add(
                 Box::new(TranslateNode::new(
@@ -365,6 +366,7 @@ impl Pump {
             samples,
             at,
             segment: None,
+            speech: None,
         })));
     }
 }
