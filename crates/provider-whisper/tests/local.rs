@@ -55,7 +55,7 @@ fn voices_are_told_from_music() {
         "Good morning everyone. Today we will review the project budget.",
     ));
     #[cfg(not(target_os = "macos"))]
-    let speech = None;
+    let speech: Option<Vec<f32>> = None;
     let heard = contract::voice(voice.as_ref(), speech.as_deref());
     assert!(heard > 0.9, "heard {heard:.2} of the voice");
 }
