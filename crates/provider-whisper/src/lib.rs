@@ -10,7 +10,12 @@ use std::{
     time::Duration,
 };
 
-use openlang_core::{Error, Result, ports::*, registry::Registry};
+use openlang_core::{
+    Error, Result,
+    auto_language::{Verdict, Votes},
+    ports::*,
+    registry::Registry,
+};
 use openlang_speech_chunks::{ChunkedSession, Heard, Recognizer};
 use whisper_rs::{
     FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperSegment,
@@ -111,6 +116,10 @@ impl SpeechToText for Whisper {
                 state,
                 language,
                 heard: None,
+                session: None,
+                settled: false,
+                votes: Votes::new(),
+                languages: (0..=get_lang_max_id()).collect(),
             },
             out,
             Some(PARTIAL_EVERY),
@@ -123,6 +132,14 @@ struct Listen {
     language: Option<String>,
     /// Detected for the current utterance, when no language is fixed.
     heard: Option<String>,
+    /// With Auto, the language this session settled on; utterances are heard in it, so a short
+    /// or fast one is never taken for a neighbouring language.
+    session: Option<String>,
+    /// `session` was confirmed by a sure detection.
+    settled: bool,
+    votes: Votes<()>,
+    /// Every language Whisper knows.
+    languages: Vec<i32>,
 }
 
 /// A partial takes about 80 ms with Metal on an M1 (140 ms at the 90th percentile, all cores
@@ -133,6 +150,28 @@ const PARTIAL_EVERY: Duration = Duration::from_millis(300);
 const SHORTEST: usize = 17_600;
 /// Enough sound to trust the detected language for the rest of the utterance.
 const DETECT_AFTER: usize = 16_000 * 3;
+const THREADS: usize = 4;
+
+/// The most likely of `allowed` languages in `samples`, with its chance.
+fn detect_language(
+    state: &mut WhisperState,
+    samples: &[f32],
+    allowed: &[i32],
+    threads: usize,
+) -> Result<Option<Detected>> {
+    state.pcm_to_mel(samples, threads).map_err(failed)?;
+    let (_, chances) = state.lang_detect(0, threads).map_err(failed)?;
+    let best = allowed
+        .iter()
+        .filter_map(|&id| Some((id, *chances.get(usize::try_from(id).ok()?)?)))
+        .max_by(|a, b| a.1.total_cmp(&b.1));
+    Ok(best.and_then(|(id, confidence)| {
+        Some(Detected {
+            language: get_lang_str(id)?.to_owned(),
+            confidence,
+        })
+    }))
+}
 
 /// Whisper encodes a 30 s window, 1500 positions, whatever the audio. Encoding only what was
 /// heard, plus a margin, makes a short utterance several times faster.
@@ -183,9 +222,34 @@ fn looping(segment: &WhisperSegment) -> bool {
     count >= SHORTEST_LOOP && ids.len() * 10 < count * 3
 }
 
+impl Listen {
+    /// A final long enough to trust votes on the session's language before it is decoded.
+    fn vote(&mut self, samples: &[f32]) -> Result<()> {
+        let Some(found) = detect_language(&mut self.state, samples, &self.languages, THREADS)?
+        else {
+            return Ok(());
+        };
+        match self
+            .votes
+            .hear(&found, (), self.session.as_deref(), self.settled)
+        {
+            Verdict::Wait => {}
+            Verdict::Agreed => self.settled = true,
+            Verdict::Switch(language, ()) => {
+                self.session = Some(language);
+                self.settled = true;
+            }
+        }
+        Ok(())
+    }
+}
+
 impl Recognizer for Listen {
     fn recognize(&mut self, samples: &[f32], is_final: bool) -> Result<Heard> {
         let heard_enough = samples.len() >= DETECT_AFTER;
+        if self.language.is_none() && is_final && heard_enough {
+            self.vote(samples)?;
+        }
         let mut padded;
         let samples = if samples.len() < SHORTEST {
             padded = samples.to_vec();
@@ -198,9 +262,13 @@ impl Recognizer for Listen {
         // Detecting runs the encoder twice, and partials of one utterance must not switch language.
         // A final detects again on the whole window: a partial's short window can guess wrong.
         let heard = self.heard.clone().filter(|_| !is_final);
-        let known = self.language.clone().or(heard);
+        let known = self
+            .language
+            .clone()
+            .or_else(|| self.session.clone())
+            .or(heard);
         p.set_language(Some(known.as_deref().unwrap_or("auto")));
-        p.set_n_threads(4);
+        p.set_n_threads(THREADS as i32);
         // Only partials: a final on a short window can lose words.
         if !is_final {
             p.set_audio_ctx(audio_ctx(samples.len()));

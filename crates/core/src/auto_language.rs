@@ -56,6 +56,75 @@ struct Vote {
     times: u32,
 }
 
+/// Settles the spoken language from detector answers: one sure answer sets it, and switching
+/// to another needs the same new answer twice. `T` marks where each answer was heard.
+#[derive(Debug)]
+pub struct Votes<T> {
+    /// A new language, its answers so far, and where its first answer was heard.
+    candidate: Option<(String, u32, T)>,
+}
+
+/// What one answer decided.
+#[derive(Debug, PartialEq)]
+pub enum Verdict<T> {
+    /// Nothing changes yet.
+    Wait,
+    /// The answer agrees with the current language.
+    Agreed,
+    /// Switch to this language, first heard at `T`.
+    Switch(String, T),
+}
+
+impl<T> Default for Votes<T> {
+    fn default() -> Self {
+        Self { candidate: None }
+    }
+}
+
+impl<T: Copy> Votes<T> {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// `settled`: the current language was already confirmed, so a switch needs more.
+    pub fn hear(
+        &mut self,
+        found: &Detected,
+        at: T,
+        current: Option<&str>,
+        settled: bool,
+    ) -> Verdict<T> {
+        let rule = if settled { SWITCH } else { FIRST };
+        if found.confidence < rule.confidence {
+            self.candidate = None;
+            return Verdict::Wait;
+        }
+        if current == Some(found.language.as_str()) {
+            self.candidate = None;
+            return Verdict::Agreed;
+        }
+        let (times, first) = match &self.candidate {
+            Some((language, times, first)) if *language == found.language => (times + 1, *first),
+            _ => (1, at),
+        };
+        if times < rule.times {
+            self.candidate = Some((found.language.clone(), times, first));
+            return Verdict::Wait;
+        }
+        self.candidate = None;
+        Verdict::Switch(found.language.clone(), first)
+    }
+
+    /// A new language is gathering answers.
+    pub fn pending(&self) -> bool {
+        self.candidate.is_some()
+    }
+
+    pub fn clear(&mut self) {
+        self.candidate = None;
+    }
+}
+
 /// What Auto language needs besides the recognizer.
 #[derive(Clone)]
 pub struct Detection {
@@ -110,8 +179,7 @@ pub struct AutoLanguage {
     window: VecDeque<f32>,
     since_detection: usize,
     first_at: Option<Duration>,
-    /// Language, votes, and where the first window that voted for it began.
-    candidate: Option<(String, u32, Duration)>,
+    votes: Votes<Duration>,
     /// The detector agreed with the recognizer's language, which may have been only a hint.
     confirmed: bool,
     requests: SyncSender<(Duration, Vec<f32>)>,
@@ -173,7 +241,7 @@ impl AutoLanguage {
             window: VecDeque::with_capacity(WINDOW),
             since_detection: 0,
             first_at: None,
-            candidate: None,
+            votes: Votes::new(),
             confirmed: true,
             requests,
             answers,
@@ -191,7 +259,7 @@ impl AutoLanguage {
         self.window.drain(..excess);
         self.since_detection += chunk.samples.len();
         let locked = self.confirmed
-            && self.candidate.is_none()
+            && !self.votes.pending()
             && (self.recognizer.is_some() || self.opening.is_some());
         let step = if locked { LOCKED_STEP } else { STEP };
         if self.since_detection < step || self.window.len() < WINDOW {
@@ -223,31 +291,19 @@ impl AutoLanguage {
             return;
         }
         // A hint is not known yet, so one sure answer replaces it, as when nothing is open.
-        let rule = if self.recognizer.is_some() && self.confirmed {
-            SWITCH
-        } else {
-            FIRST
-        };
-        if found.confidence < rule.confidence {
-            self.candidate = None;
-            return;
+        let settled = self.recognizer.is_some() && self.confirmed;
+        let current = lock(&self.current).language.clone();
+        match self
+            .votes
+            .hear(&found, from, Some(current.as_str()), settled)
+        {
+            Verdict::Wait => {}
+            Verdict::Agreed => self.confirmed = true,
+            Verdict::Switch(language, from) => {
+                self.confirmed = true;
+                self.switch(language, from);
+            }
         }
-        if found.language == lock(&self.current).language {
-            self.confirmed = true;
-            self.candidate = None;
-            return;
-        }
-        let (times, from) = match &self.candidate {
-            Some((language, times, first)) if *language == found.language => (times + 1, *first),
-            _ => (1, from),
-        };
-        if times < rule.times {
-            self.candidate = Some((found.language, times, from));
-            return;
-        }
-        self.candidate = None;
-        self.confirmed = true;
-        self.switch(found.language, from);
     }
 
     /// Prepares and opens a recognizer for `language` on its own thread. The current one keeps
@@ -365,10 +421,10 @@ impl AutoLanguage {
         self.push_recognizer(&chunk);
         self.heard_samples += chunk.samples.len();
         self.heard.push_back(chunk);
-        let kept = match (&self.opening, &self.candidate) {
+        let kept = match (&self.opening, self.votes.pending()) {
             (Some(_), _) => REPLAY,
-            (None, Some(_)) => WAITING,
-            (None, None) => KEPT,
+            (None, true) => WAITING,
+            (None, false) => KEPT,
         };
         while self.heard_samples > kept {
             let Some(old) = self.heard.pop_front() else {
@@ -448,7 +504,7 @@ impl SttSession for AutoLanguage {
     fn finish(&mut self) -> Result<()> {
         self.take_opened(FINISH_LIMIT);
         self.opening = None;
-        self.candidate = None;
+        self.votes.clear();
         self.feed();
         if let Some(retiring) = self.retiring.take() {
             let _ = retiring.join();
