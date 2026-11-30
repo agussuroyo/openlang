@@ -380,9 +380,12 @@ fn starts_in_the_language_heard_last_time_before_any_detection() {
     r.speak(3);
     let opened = r.opened();
     assert_eq!(opened.len(), 1);
-    assert_eq!(opened[0].0, "en-US");
+    assert_eq!(opened[0].0, "en");
     assert!(opened[0].1 >= RATE * 2, "{opened:?}");
     assert!(!r.heard.lock().unwrap().is_empty());
+    // The detector agrees, so nothing is opened again.
+    r.speak(3);
+    assert_eq!(r.opened().len(), 1);
 }
 
 #[test]

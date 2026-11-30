@@ -139,10 +139,13 @@ impl AutoLanguage {
             .iter()
             .map(|t| primary(t).to_owned())
             .collect();
+        // Primary tags, as the detector answers, so a right hint is never switched for itself.
         let hint = detection
             .hint
-            .clone()
-            .filter(|h| allowed.contains(primary(h)));
+            .as_deref()
+            .map(primary)
+            .filter(|h| allowed.contains(*h))
+            .map(str::to_owned);
         let mut detection = detection.detector.open(allowed.into_iter().collect())?;
         // One request at a time: a busy detector skips windows instead of falling behind.
         // No queue either, so every answer is about the newest window.
