@@ -116,6 +116,7 @@ impl SpeechToText for Whisper {
                 state,
                 language,
                 utterance: None,
+                heard: None,
                 checked: false,
                 session: None,
                 settled: false,
@@ -133,6 +134,8 @@ struct Listen {
     language: Option<String>,
     /// With Auto, the current utterance's own language, when it is not the session's.
     utterance: Option<String>,
+    /// With Auto, the current utterance's language when it is detected `LIKELY` or more.
+    heard: Option<String>,
     /// The current utterance's language was detected.
     checked: bool,
     /// With Auto, the language this session settled on; utterances are heard in it, so a short
@@ -156,6 +159,10 @@ const DETECT_AFTER: usize = 16_000 * 3;
 /// An utterance detected this surely as another language is heard in it before the session
 /// switches, as in a meeting held in several languages (measured: real changes 93 to 100 %).
 const SURE: f32 = 0.9;
+/// An utterance detected this surely as another language is also heard in it, and the words
+/// Whisper is surer of are kept: the first sentence after a video changed language was
+/// detected at 89 % and, heard in the old language, came out as nothing or as a translation.
+const LIKELY: f32 = 0.6;
 const THREADS: usize = 4;
 
 /// The most likely of `allowed` languages in `samples`, with its chance.
@@ -185,25 +192,6 @@ fn max_tokens(samples: usize) -> i32 {
     const PER_SECOND: usize = 12;
     const SLACK: usize = 10;
     (samples / 16_000 * PER_SECOND + SLACK) as i32
-}
-
-/// OpenAI's rule for a segment nobody spoke: Whisper says nobody spoke and is unsure of the
-/// words. Over music it often says nobody spoke while it hears every word right.
-fn spoken(segment: &WhisperSegment) -> bool {
-    const NO_SPEECH: f32 = 0.6;
-    const UNSURE: f32 = -1.0;
-    segment.no_speech_probability() < NO_SPEECH || mean_log_probability(segment) > UNSURE
-}
-
-fn mean_log_probability(segment: &WhisperSegment) -> f32 {
-    let tokens: Vec<f32> = (0..segment.n_tokens())
-        .filter_map(|i| segment.get_token(i))
-        .map(|t| t.token_data().plog)
-        .collect();
-    if tokens.is_empty() {
-        return f32::NEG_INFINITY;
-    }
-    tokens.iter().sum::<f32>() / tokens.len() as f32
 }
 
 /// Sound Whisper cannot make out can send it round in a loop ("wait, wait, wait, ...", "But
@@ -252,6 +240,12 @@ fn before_loop(text: &str) -> &str {
     text
 }
 
+/// Words and how sure Whisper was of them: the mean log probability of their tokens.
+struct Decoded {
+    text: String,
+    sure: f32,
+}
+
 impl Listen {
     /// Names the utterance's language from enough of it; a final also votes on the session's.
     fn detect(&mut self, samples: &[f32], is_final: bool) -> Result<()> {
@@ -260,6 +254,7 @@ impl Listen {
         else {
             return Ok(());
         };
+        self.heard = (found.confidence >= LIKELY).then(|| found.language.clone());
         if is_final {
             match self
                 .votes
@@ -282,6 +277,60 @@ impl Listen {
         };
         Ok(())
     }
+
+    /// The words in `samples`, in `language` or the one Whisper detects. The voice stage
+    /// already decided this is speech, so Whisper's own guess that nobody spoke is not asked:
+    /// over music it said so of whole sentences it heard right.
+    fn decode(
+        &mut self,
+        samples: &[f32],
+        language: Option<&str>,
+        is_final: bool,
+    ) -> Result<Decoded> {
+        let mut p = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
+        p.set_language(Some(language.unwrap_or("auto")));
+        p.set_n_threads(THREADS as i32);
+        // Only partials: a final on a short window can lose words. Partials keep the whole
+        // 30 s encoder window: a shorter one (`audio_ctx`) turned fast speech into other words.
+        if !is_final {
+            p.set_single_segment(true);
+            p.set_max_tokens(max_tokens(samples.len()));
+        }
+        p.set_no_context(true);
+        p.set_suppress_nst(true);
+        p.set_temperature_inc(0.0);
+        p.set_print_special(false);
+        p.set_print_progress(false);
+        p.set_print_realtime(false);
+        p.set_print_timestamps(false);
+        self.state.full(p, samples).map_err(failed)?;
+        let mut text = String::new();
+        let mut chances = Vec::new();
+        for s in self.state.as_iter() {
+            let words = s.to_string();
+            let kept = before_loop(&words);
+            let whole = kept.len() == words.len() && !looping(&s);
+            // A loop with no words before it says nothing.
+            if whole || kept.len() < words.len() {
+                text.push_str(kept);
+            }
+            // A loop is sure of itself, so only segments without one count.
+            if whole {
+                chances.extend(
+                    (0..s.n_tokens()).filter_map(|i| Some(s.get_token(i)?.token_data().plog)),
+                );
+            }
+        }
+        let sure = if chances.is_empty() {
+            f32::NEG_INFINITY
+        } else {
+            chances.iter().sum::<f32>() / chances.len() as f32
+        };
+        Ok(Decoded {
+            text: text.trim().to_owned(),
+            sure,
+        })
+    }
 }
 
 impl Recognizer for Listen {
@@ -298,39 +347,19 @@ impl Recognizer for Listen {
         } else {
             samples
         };
-        let mut p = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
-        let known = self
+        let mut known = self
             .language
             .clone()
             .or_else(|| self.utterance.clone())
             .or_else(|| self.session.clone());
-        p.set_language(Some(known.as_deref().unwrap_or("auto")));
-        p.set_n_threads(THREADS as i32);
-        // Only partials: a final on a short window can lose words. Partials keep the whole
-        // 30 s encoder window: a shorter one (`audio_ctx`) turned fast speech into other words.
-        if !is_final {
-            p.set_single_segment(true);
-            p.set_max_tokens(max_tokens(samples.len()));
+        let mut decoded = self.decode(samples, known.as_deref(), is_final)?;
+        if is_final && let Some(heard) = self.heard.take().filter(|h| known.as_ref() != Some(h)) {
+            let other = self.decode(samples, Some(&heard), is_final)?;
+            if other.sure > decoded.sure {
+                decoded = other;
+                known = Some(heard);
+            }
         }
-        p.set_no_context(true);
-        p.set_suppress_nst(true);
-        p.set_temperature_inc(0.0);
-        p.set_print_special(false);
-        p.set_print_progress(false);
-        p.set_print_realtime(false);
-        p.set_print_timestamps(false);
-        self.state.full(p, samples).map_err(failed)?;
-        let text = self
-            .state
-            .as_iter()
-            .filter(|s| spoken(s))
-            .filter_map(|s| {
-                let text = s.to_string();
-                let kept = before_loop(&text);
-                // A loop with no words before it says nothing.
-                (kept.len() < text.len() || !looping(&s)).then(|| kept.to_owned())
-            })
-            .collect();
         let language = match (&self.language, known) {
             (Some(_), _) => None,
             (None, Some(heard)) => Some(heard),
@@ -338,9 +367,13 @@ impl Recognizer for Listen {
         };
         if is_final {
             self.utterance = None;
+            self.heard = None;
             self.checked = false;
         }
-        Ok(Heard { text, language })
+        Ok(Heard {
+            text: decoded.text,
+            language,
+        })
     }
 }
 
