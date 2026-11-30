@@ -179,14 +179,6 @@ fn detect_language(
     }))
 }
 
-/// Whisper encodes a 30 s window, 1500 positions, whatever the audio. Encoding only what was
-/// heard, plus a margin, makes a short utterance several times faster.
-fn audio_ctx(samples: usize) -> i32 {
-    const PER_POSITION: usize = 16_000 * 30 / 1500;
-    const MARGIN: usize = 64;
-    (samples / PER_POSITION + MARGIN).min(1500) as i32
-}
-
 /// A short window can make Whisper repeat itself. Chinese or Japanese speech takes about this
 /// many tokens per second at most.
 fn max_tokens(samples: usize) -> i32 {
@@ -314,9 +306,9 @@ impl Recognizer for Listen {
             .or_else(|| self.session.clone());
         p.set_language(Some(known.as_deref().unwrap_or("auto")));
         p.set_n_threads(THREADS as i32);
-        // Only partials: a final on a short window can lose words.
+        // Only partials: a final on a short window can lose words. Partials keep the whole
+        // 30 s encoder window: a shorter one (`audio_ctx`) turned fast speech into other words.
         if !is_final {
-            p.set_audio_ctx(audio_ctx(samples.len()));
             p.set_single_segment(true);
             p.set_max_tokens(max_tokens(samples.len()));
         }
