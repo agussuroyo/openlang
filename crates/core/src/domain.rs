@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 /// Bump when a serialized event changes shape, so stored history stays readable.
-pub const EVENT_SCHEMA: u32 = 2;
+pub const EVENT_SCHEMA: u32 = 3;
 
 macro_rules! id {
     ($name:ident) => {
@@ -82,19 +82,11 @@ pub struct Translation {
     pub text: String,
 }
 
-/// A translation plus how many leading words are no longer expected to change.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Caption {
-    pub translation: Translation,
-    pub stable_words: usize,
-}
-
 #[derive(Debug, Clone)]
 pub enum Packet {
     Audio(Arc<AudioChunk>),
     Transcript(Arc<Transcript>),
     Translation(Arc<Translation>),
-    Caption(Arc<Caption>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,7 +94,6 @@ pub enum PacketKind {
     Audio,
     Transcript,
     Translation,
-    Caption,
 }
 
 impl Packet {
@@ -111,7 +102,6 @@ impl Packet {
             Self::Audio(_) => PacketKind::Audio,
             Self::Transcript(_) => PacketKind::Transcript,
             Self::Translation(_) => PacketKind::Translation,
-            Self::Caption(_) => PacketKind::Caption,
         }
     }
 
@@ -120,7 +110,6 @@ impl Packet {
             Self::Audio(_) => None,
             Self::Transcript(p) => Some(&p.segment),
             Self::Translation(p) => Some(&p.segment),
-            Self::Caption(p) => Some(&p.translation.segment),
         }
     }
 
@@ -143,7 +132,6 @@ pub enum EventBody {
     Started(SessionInfo),
     Transcript(Transcript),
     Translation(Translation),
-    Caption(Caption),
     /// No sample above digital zero for a while. Normal when nothing is playing.
     Silent {
         origin: Origin,

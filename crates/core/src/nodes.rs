@@ -17,7 +17,6 @@ use crate::{
     domain::*,
     graph::{Emitter, Node, QueuePolicy, lock},
     ports::*,
-    stabilizer::Stabilizer,
     voice::{Framer, Heard},
 };
 
@@ -615,36 +614,6 @@ pub fn same_language(a: &str, b: &str) -> bool {
     primary(a).eq_ignore_ascii_case(primary(b)) && traditional_chinese(a) == traditional_chinese(b)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn chinese_scripts_are_different_languages() {
-        assert!(same_language("id-ID", "id"));
-        assert!(same_language("zh", "zh-Hans"));
-        assert!(same_language("zh-TW", "zh_Hant"));
-        assert!(!same_language("zh-CN", "zh-Hant"));
-        assert!(!same_language("en", "id"));
-    }
-
-    const PLANNED: Duration = Duration::from_millis(250);
-
-    #[test]
-    fn only_an_online_translator_slows_partials() {
-        assert_eq!(partial_interval(PLANNED, false), PLANNED);
-        assert_eq!(partial_interval(PLANNED, true), NETWORK_PARTIAL_INTERVAL);
-    }
-
-    #[test]
-    fn a_missing_model_is_tried_again_on_the_next_sentence() {
-        let missing = retry_preferred_at(&Error::ModelMissing("en to id".into()));
-        assert!(missing <= Instant::now());
-        let down = retry_preferred_at(&Error::Provider("down".into()));
-        assert!(down > Instant::now() + RETRY_PREFERRED / 2);
-    }
-}
-
 impl Node for TranslateNode {
     fn name(&self) -> String {
         "translate".into()
@@ -713,35 +682,6 @@ impl Node for TranslateNode {
     }
 }
 
-#[derive(Default)]
-pub struct StabilizeNode {
-    stabilizer: Stabilizer,
-    out: Option<Emitter>,
-}
-
-impl Node for StabilizeNode {
-    fn name(&self) -> String {
-        "stabilize".into()
-    }
-    fn accepts(&self) -> &'static [PacketKind] {
-        &[PacketKind::Translation]
-    }
-    fn emits(&self) -> &'static [PacketKind] {
-        &[PacketKind::Caption]
-    }
-    fn start(&mut self, out: Emitter) -> Result<()> {
-        self.out = Some(out);
-        Ok(())
-    }
-    fn handle(&mut self, packet: Packet) -> Result<()> {
-        if let Packet::Translation(t) = packet {
-            let caption = self.stabilizer.apply((*t).clone());
-            started(&self.out)?.emit(Packet::Caption(Arc::new(caption)));
-        }
-        Ok(())
-    }
-}
-
 pub struct SinkNode {
     sink: Arc<dyn EventSink>,
     session: SessionId,
@@ -758,11 +698,7 @@ impl Node for SinkNode {
         "sink".into()
     }
     fn accepts(&self) -> &'static [PacketKind] {
-        &[
-            PacketKind::Transcript,
-            PacketKind::Translation,
-            PacketKind::Caption,
-        ]
+        &[PacketKind::Transcript, PacketKind::Translation]
     }
     fn emits(&self) -> &'static [PacketKind] {
         &[]
@@ -775,12 +711,41 @@ impl Node for SinkNode {
             Packet::Audio(_) => return Ok(()),
             Packet::Transcript(p) => EventBody::Transcript((*p).clone()),
             Packet::Translation(p) => EventBody::Translation((*p).clone()),
-            Packet::Caption(p) => EventBody::Caption((*p).clone()),
         };
         self.sink.accept(&SessionEvent {
             schema: EVENT_SCHEMA,
             session: self.session,
             body,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chinese_scripts_are_different_languages() {
+        assert!(same_language("id-ID", "id"));
+        assert!(same_language("zh", "zh-Hans"));
+        assert!(same_language("zh-TW", "zh_Hant"));
+        assert!(!same_language("zh-CN", "zh-Hant"));
+        assert!(!same_language("en", "id"));
+    }
+
+    const PLANNED: Duration = Duration::from_millis(250);
+
+    #[test]
+    fn only_an_online_translator_slows_partials() {
+        assert_eq!(partial_interval(PLANNED, false), PLANNED);
+        assert_eq!(partial_interval(PLANNED, true), NETWORK_PARTIAL_INTERVAL);
+    }
+
+    #[test]
+    fn a_missing_model_is_tried_again_on_the_next_sentence() {
+        let missing = retry_preferred_at(&Error::ModelMissing("en to id".into()));
+        assert!(missing <= Instant::now());
+        let down = retry_preferred_at(&Error::Provider("down".into()));
+        assert!(down > Instant::now() + RETRY_PREFERRED / 2);
     }
 }

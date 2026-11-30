@@ -1,17 +1,23 @@
 import type { SubtitleShow } from '../shared/types';
+import type { Steady } from './steady';
 
 // Movie style subtitles: only the newest segment, its original above its translation.
-// Plain objects, not React state: partials arrive many times a second and only two text nodes change.
+// Plain objects, not React state: partials arrive many times a second and only a few text nodes change.
 const QUIET_AFTER = 6000; // ms with nothing new
 const KEEP = 40; // segments remembered, so a late result of an older one is known
 
 interface Lines {
-  original: HTMLElement;
-  translation: HTMLElement;
+  original: Steady;
+  translation: Steady;
+}
+
+interface Heard {
+  text: string;
+  final: boolean;
 }
 
 export function subtitles({ original, translation }: Lines, onQuiet: (quiet: boolean) => void) {
-  const originals = new Map<string, string>(); // segment id -> original text
+  const originals = new Map<string, Heard>(); // segment id -> original text
   // Segment ids are random, so their order is the order they were first seen. Two sources (system audio
   // and microphone) interleave, and a late result of an older segment must not pull the caption back.
   const order = new Map<string, number>(); // segment id -> sequence number
@@ -42,9 +48,11 @@ export function subtitles({ original, translation }: Lines, onQuiet: (quiet: boo
   function show(id: string) {
     if (id !== current) {
       current = id;
-      translation.textContent = '';
+      original.clear();
+      translation.clear();
     }
-    original.textContent = originals.get(id) ?? '';
+    const heard = originals.get(id);
+    original.write(heard?.text ?? '', heard?.final ?? false);
     wake();
   }
 
@@ -52,24 +60,25 @@ export function subtitles({ original, translation }: Lines, onQuiet: (quiet: boo
     follow(mode: SubtitleShow) {
       shown = mode;
     },
-    heard(id: string, text: string) {
-      originals.set(id, text);
+    heard(id: string, text: string, final: boolean) {
+      originals.set(id, { text, final });
       if (originals.size > KEEP) originals.delete(originals.keys().next().value as string);
       // Shown at once when the original is visible; the translation line stays empty until this
       // sentence's own translation. With translations only, the translation moves the caption on.
       if (shown !== 'translation' && !older(id)) show(id);
     },
-    said(id: string, text: string) {
+    said(id: string, text: string, final: boolean) {
       if (shown === 'original' || older(id)) return;
       show(id);
-      translation.textContent = text;
+      translation.write(text, final);
     },
     clear() {
       clearTimeout(timer);
       current = null;
       originals.clear();
       order.clear();
-      original.textContent = translation.textContent = '';
+      original.clear();
+      translation.clear();
       onQuiet(true);
     },
     dispose() {

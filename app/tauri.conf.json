@@ -25,6 +25,7 @@
         "label": "caption",
         "url": "caption/index.html",
         "title": "OpenLang subtitles",
+        "theme": "Dark",
         "width": 480,
         "height": 120,
         "minWidth": 240,

@@ -24,6 +24,7 @@ export interface SubtitleStyle {
   text_size: number;
   font: string | null;
   color: string;
+  backdrop: boolean;
 }
 export type IslandMode = 'always' | 'hide_listening' | 'problems';
 export interface Settings {
@@ -104,7 +105,7 @@ export interface Platform {
   privacy: PrivacyPane[];
 }
 
-/** `crates/core/src/domain.rs` `SessionEvent`, `EventBody` (EVENT_SCHEMA 2). Only the fields the windows read. */
+/** `crates/core/src/domain.rs` `SessionEvent`, `EventBody` (EVENT_SCHEMA 3). Only the fields the windows read. */
 export type Origin = 'system' | 'microphone';
 interface Segment {
   id: string;
@@ -114,8 +115,7 @@ interface Segment {
 export type EventBody =
   | { type: 'started'; data: unknown }
   | { type: 'transcript'; data: { segment: Segment; language: string; text: string } }
-  | { type: 'translation'; data: unknown }
-  | { type: 'caption'; data: { translation: { segment: Segment; text: string }; stable_words: number } }
+  | { type: 'translation'; data: { segment: Segment; text: string } }
   | { type: 'silent'; data: { origin: Origin; silent: boolean } }
   | { type: 'level'; data: { origin: Origin; level: number } }
   | { type: 'overrun'; data: { origin: Origin; lost_samples: number } }

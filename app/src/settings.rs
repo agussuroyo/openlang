@@ -47,6 +47,8 @@ pub struct SubtitleStyle {
     /// `None` uses the system font.
     pub font: Option<String>,
     pub color: String,
+    /// A blurred, see-through panel behind the text, so it reads over bright video too.
+    pub backdrop: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -64,6 +66,7 @@ impl Default for SubtitleStyle {
             text_size: 11,
             font: None,
             color: "#ffffff".into(),
+            backdrop: true,
         }
     }
 }

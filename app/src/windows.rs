@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{
     AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, PhysicalPosition, PhysicalSize,
     WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+    window::{Effect, EffectState, EffectsBuilder},
 };
 
 use crate::{
@@ -225,6 +226,29 @@ pub fn fit_caption(app: &AppHandle, height: f64) {
         let _ = w.set_min_size(Some(LogicalSize::new(240.0, height)));
         let _ = w.set_max_size(Some(LogicalSize::new(f64::from(u16::MAX), height)));
     }
+}
+
+/// Corner radius of the blur behind subtitles; `--backdrop-radius` in `ui/src/shared/tokens.css` matches it.
+const BACKDROP_RADIUS: f64 = 10.0;
+
+/// Puts the system blur behind the caption, or takes it away. Linux has none; the page's tint stands alone there.
+pub fn backdrop(app: &AppHandle, on: bool) {
+    let Some(w) = Floating::Caption.window(app) else {
+        return;
+    };
+    let effects = on.then(|| {
+        EffectsBuilder::new()
+            .effect(if cfg!(windows) {
+                Effect::Acrylic
+            } else {
+                Effect::HudWindow
+            })
+            // The caption never takes focus, so the blur must not wait for it.
+            .state(EffectState::Active)
+            .radius(BACKDROP_RADIUS)
+            .build()
+    });
+    let _ = w.set_effects(effects);
 }
 
 /// The caption window's size after the user resized it.
