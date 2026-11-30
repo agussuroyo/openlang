@@ -319,28 +319,12 @@ impl TranslatorChain {
             0
         };
         for i in first..self.providers.len() {
-            let mut attempt = || {
-                if self.session.is_none() || self.active != i {
-                    let (provider, job) = &self.providers[i];
-                    let job = Job {
-                        source: Some(source.to_owned()),
-                        ..job.clone()
-                    };
-                    self.session = Some(provider.open(&job)?);
-                    self.active = i;
-                }
-                match &mut self.session {
-                    Some(s) => s.translate(text, source),
-                    None => Err(Error::Graph("translator session missing".into())),
-                }
-            };
-            match attempt() {
+            match self.translate_with(i, text, source) {
                 Ok(t) => {
                     self.online.store(self.is_online(i), Relaxed);
                     return Ok(t);
                 }
                 Err(e) => {
-                    self.session = None;
                     if i == 0 {
                         self.retry_preferred_at = retry_preferred_at(&e);
                     }
@@ -354,6 +338,28 @@ impl TranslatorChain {
         // Start from the preferred provider again next time.
         self.active = 0;
         Err(last)
+    }
+
+    /// A provider that fails to open leaves the open session alone, so a fallback that answers
+    /// is not reopened each time the preferred one is tried again.
+    fn translate_with(&mut self, provider: usize, text: &str, source: &str) -> Result<String> {
+        if self.session.is_none() || self.active != provider {
+            let (translator, job) = &self.providers[provider];
+            let job = Job {
+                source: Some(source.to_owned()),
+                ..job.clone()
+            };
+            self.session = Some(translator.open(&job)?);
+            self.active = provider;
+        }
+        let Some(session) = &mut self.session else {
+            return Err(Error::Graph("translator session missing".into()));
+        };
+        let result = session.translate(text, source);
+        if result.is_err() {
+            self.session = None;
+        }
+        result
     }
 }
 

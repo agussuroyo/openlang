@@ -733,9 +733,17 @@ fn translate_slowly() -> (Graph, mpsc::Receiver<(Packet, Instant)>) {
             location: Location::OnDevice,
         },
     });
+    translating(vec![(slow, job())], Duration::ZERO)
+}
+
+/// A `TranslateNode` over `chain`, and the translations it emits.
+fn translating(
+    chain: Vec<(Arc<dyn Translator>, Job)>,
+    partial_interval: Duration,
+) -> (Graph, mpsc::Receiver<(Packet, Instant)>) {
     let (tx, rx) = mpsc::channel();
     let mut g = GraphBuilder::default();
-    let node = TranslateNode::new(vec![(slow, job())], "id".into(), Duration::ZERO);
+    let node = TranslateNode::new(chain, "id".into(), partial_interval);
     let root = g.root(Box::new(node)).unwrap();
     g.add(Box::new(Collect(tx, &[PacketKind::Translation])), &[root])
         .unwrap();
@@ -868,29 +876,58 @@ fn the_preferred_translator_answers_again_once_its_model_arrived() {
         arrived: arrived.clone(),
     });
     let cloud = registry().translator("cloud").unwrap().clone();
-    let (tx, rx) = mpsc::channel();
-    let mut g = GraphBuilder::default();
-    let chain = vec![(local, job()), (cloud, job())];
-    let root = g
-        .root(Box::new(TranslateNode::new(
-            chain,
-            "id".into(),
-            Duration::ZERO,
-        )))
-        .unwrap();
-    g.add(Box::new(Collect(tx, &[PacketKind::Translation])), &[root])
-        .unwrap();
-    let graph = g.start(Arc::new(|_, _| {})).unwrap();
-    let said = |text: &str| {
-        graph.input().emit(transcript(text, true));
-        match rx.recv_timeout(Duration::from_secs(1)).unwrap().0 {
-            Packet::Translation(t) => t.text.clone(),
-            other => panic!("{other:?}"),
-        }
-    };
+    let (graph, rx) = translating(vec![(local, job()), (cloud, job())], Duration::ZERO);
+    let said = |text: &str| said_finally(&graph, &rx, text);
     assert_eq!(said("one"), "cloud:one");
     *arrived.lock().unwrap() = true;
     assert_eq!(said("two"), "local:two");
+    graph.finish();
+}
+
+/// Says `text` as a final and waits for its translation.
+fn said_finally(graph: &Graph, rx: &mpsc::Receiver<(Packet, Instant)>, text: &str) -> String {
+    graph.input().emit(transcript(text, true));
+    match rx.recv_timeout(Duration::from_secs(1)).unwrap().0 {
+        Packet::Translation(t) => t.text.clone(),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Answers like "cloud", and counts how often it is opened.
+struct CountsOpens {
+    base: Base,
+    opens: Arc<Mutex<usize>>,
+}
+provider!(CountsOpens);
+impl Translator for CountsOpens {
+    fn open(&self, _: &Job) -> Result<Box<dyn TranslatorSession>> {
+        *self.opens.lock().unwrap() += 1;
+        Ok(Box::new(FakeTranslatorSession("cloud", false)))
+    }
+}
+
+#[test]
+fn a_fallback_stays_open_while_the_preferred_model_downloads() {
+    let local: Arc<dyn Translator> = Arc::new(Downloading {
+        base: Base {
+            d: descriptor("local"),
+            location: Location::OnDevice,
+        },
+        arrived: Arc::default(),
+    });
+    let opens = Arc::new(Mutex::new(0));
+    let cloud: Arc<dyn Translator> = Arc::new(CountsOpens {
+        base: Base {
+            d: descriptor("cloud"),
+            location: Location::OnDevice,
+        },
+        opens: opens.clone(),
+    });
+    let (graph, rx) = translating(vec![(local, job()), (cloud, job())], Duration::ZERO);
+    for text in ["one", "two", "three"] {
+        assert_eq!(said_finally(&graph, &rx, text), format!("cloud:{text}"));
+    }
+    assert_eq!(*opens.lock().unwrap(), 1);
     graph.finish();
 }
 
@@ -904,14 +941,8 @@ fn an_online_fallback_for_partials_slows_the_next_partials() {
         arrived: Arc::default(),
     });
     let cloud = registry().translator("cloud").unwrap().clone();
-    let (tx, rx) = mpsc::channel();
-    let mut g = GraphBuilder::default();
     let chain = vec![(local, job()), (cloud, job())];
-    let node = TranslateNode::new(chain, "id".into(), Duration::from_millis(10));
-    let root = g.root(Box::new(node)).unwrap();
-    g.add(Box::new(Collect(tx, &[PacketKind::Translation])), &[root])
-        .unwrap();
-    let graph = g.start(Arc::new(|_, _| {})).unwrap();
+    let (graph, rx) = translating(chain, Duration::from_millis(10));
     let id = SegmentId::new();
     let said = |text: &str| {
         let sent = Instant::now();
