@@ -41,20 +41,20 @@ runs:
     # whisper.cpp build (CMakeCache.txt) keep one absolute path: a junction makes both lead to it.
     - name: Vulkan SDK on C and D
       if: runner.os == 'Windows'
-      shell: bash
+      shell: pwsh
       run: |
-        found=
-        for drive in c d; do [ -d "/$drive/VulkanSDK" ] && [ ! -L "/$drive/VulkanSDK" ] && found=$drive; done
-        if [ -z "$found" ]; then echo "Vulkan SDK not found on C: or D:"; exit 1; fi
-        for drive in c d; do
-          if [ -d "/$drive" ] && [ ! -e "/$drive/VulkanSDK" ]; then
-            to=$(echo "$drive" | tr a-z A-Z) from=$(echo "$found" | tr a-z A-Z)
-            cmd //c mklink /J "$to:\\VulkanSDK" "$from:\\VulkanSDK"
-          fi
-        done
-        sdk=$(cygpath -w "$(ls -d /c/VulkanSDK/*/ | head -1)")
-        echo "VULKAN_SDK=${sdk%\\}" >> "$GITHUB_ENV"
-        echo "${sdk%\\}\\Bin" >> "$GITHUB_PATH"
+        $found = 'C:\VulkanSDK', 'D:\VulkanSDK' |
+          Where-Object { (Test-Path $_) -and -not (Get-Item $_).LinkType } |
+          Select-Object -Last 1
+        if (-not $found) { throw 'Vulkan SDK not found on C: or D:' }
+        foreach ($drive in 'C:', 'D:') {
+          if ((Test-Path "$drive\") -and -not (Test-Path "$drive\VulkanSDK")) {
+            New-Item -ItemType Junction -Path "$drive\VulkanSDK" -Target $found | Out-Null
+          }
+        }
+        $sdk = (Get-ChildItem 'C:\VulkanSDK' -Directory | Select-Object -First 1).FullName
+        "VULKAN_SDK=$sdk" >> $env:GITHUB_ENV
+        "$sdk\Bin" >> $env:GITHUB_PATH
 
     # Shipped next to the app, so it starts on a PC without a Vulkan driver and falls back to
     # the CPU. The tests run against it too, without any driver installed.
