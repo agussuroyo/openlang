@@ -37,6 +37,18 @@ runs:
         vulkan_version: 1.4.341.0
         cache: true
 
+    # The cache restores next to the workspace, on C: or D: by runner, and the action only looks
+    # on C:.
+    - name: Vulkan SDK on D
+      if: runner.os == 'Windows' && env.VULKAN_SDK == ''
+      shell: bash
+      run: |
+        sdk=$(ls -d /d/VulkanSDK/*/ 2>/dev/null | head -1)
+        if [ -z "$sdk" ]; then echo "Vulkan SDK not found on C: or D:"; exit 1; fi
+        sdk=$(cygpath -w "$sdk")
+        echo "VULKAN_SDK=${sdk%\\}" >> "$GITHUB_ENV"
+        echo "${sdk%\\}\\Bin" >> "$GITHUB_PATH"
+
     # Shipped next to the app, so it starts on a PC without a Vulkan driver and falls back to
     # the CPU. The tests run against it too, without any driver installed.
     - name: Vulkan loader
