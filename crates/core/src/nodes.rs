@@ -4,6 +4,7 @@ use std::{
     collections::VecDeque,
     sync::{
         Arc, Condvar, Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering::Relaxed},
         mpsc::{Sender, channel},
     },
     time::{Duration, Instant},
@@ -251,21 +252,42 @@ struct TranslatorChain {
     target: String,
     active: usize,
     session: Option<Box<dyn TranslatorSession>>,
+    /// The translator that answered last is online. Shared with the twin, whichever answers.
+    online: Arc<AtomicBool>,
 }
+
+/// Each request to an online translator may cost money, so unfinished speech is sent less often.
+const NETWORK_PARTIAL_INTERVAL: Duration = Duration::from_millis(1500);
 
 impl TranslatorChain {
     fn new(providers: Vec<(Arc<dyn Translator>, Job)>, target: String) -> Self {
-        Self {
+        let chain = Self {
             providers,
             target,
             active: 0,
             session: None,
-        }
+            online: Arc::default(),
+        };
+        chain.online.store(chain.is_online(0), Relaxed);
+        chain
+    }
+
+    fn is_online(&self, provider: usize) -> bool {
+        self.providers
+            .get(provider)
+            .is_some_and(|(p, job)| p.location(&job.options) == Location::Network)
+    }
+
+    fn online(&self) -> bool {
+        self.online.load(Relaxed)
     }
 
     /// The same translators with sessions of their own.
     fn twin(&self) -> Self {
-        Self::new(self.providers.clone(), self.target.clone())
+        Self {
+            online: self.online.clone(),
+            ..Self::new(self.providers.clone(), self.target.clone())
+        }
     }
 
     /// Opening early lets a provider load its model before the first word. A failure is not
@@ -302,7 +324,10 @@ impl TranslatorChain {
                 }
             };
             match attempt() {
-                Ok(t) => return Ok(t),
+                Ok(t) => {
+                    self.online.store(self.is_online(i), Relaxed);
+                    return Ok(t);
+                }
                 Err(e) => {
                     self.session = None;
                     if let Some(out) = report {
@@ -316,6 +341,14 @@ impl TranslatorChain {
         self.active = 0;
         Err(last)
     }
+}
+
+/// Online translators get unfinished speech less often.
+fn partial_interval(planned: Duration, online: bool) -> Duration {
+    if online {
+        return planned.max(NETWORK_PARTIAL_INTERVAL);
+    }
+    planned
 }
 
 fn translation(t: &Transcript, language: &str, text: String) -> Packet {
@@ -482,6 +515,14 @@ mod tests {
         assert!(!same_language("zh-CN", "zh-Hant"));
         assert!(!same_language("en", "id"));
     }
+
+    const PLANNED: Duration = Duration::from_millis(250);
+
+    #[test]
+    fn only_an_online_translator_slows_partials() {
+        assert_eq!(partial_interval(PLANNED, false), PLANNED);
+        assert_eq!(partial_interval(PLANNED, true), NETWORK_PARTIAL_INTERVAL);
+    }
 }
 
 impl Node for TranslateNode {
@@ -512,7 +553,8 @@ impl Node for TranslateNode {
             return Ok(());
         };
         if !t.segment.is_final {
-            self.next = Some(Instant::now() + self.interval);
+            self.next =
+                Some(Instant::now() + partial_interval(self.interval, self.finals.online()));
             partials.send(t);
             return Ok(());
         }
