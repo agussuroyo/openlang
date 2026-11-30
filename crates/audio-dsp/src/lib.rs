@@ -126,6 +126,7 @@ impl MonoResampler {
             samples,
             at,
             segment: None,
+            speech: None,
         })
     }
 }
@@ -198,6 +199,7 @@ mod tests {
             samples,
             at: Duration::from_secs(5),
             segment: None,
+            speech: None,
         }
     }
 

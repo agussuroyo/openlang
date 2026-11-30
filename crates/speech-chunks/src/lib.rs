@@ -12,6 +12,7 @@ use openlang_core::{
     Error, Result,
     domain::{AudioChunk, AudioFormat},
     ports::{SttOutput, SttSession, SttUpdate},
+    voice::{FRAME, Framer, Heard as Voiced, Speaking, level},
 };
 
 /// Text and, when the engine detects it, the language.
@@ -26,28 +27,24 @@ pub trait Recognizer: Send + 'static {
 }
 
 const RATE: usize = AudioFormat::SPEECH.sample_rate as usize;
-const FRAME: usize = RATE / 50;
+
+/// Frames covering `ms` milliseconds, rounded up.
+const fn frames(ms: usize) -> usize {
+    (ms * RATE / 1000).div_ceil(FRAME)
+}
+
 const PRE_ROLL: usize = RATE * 3 / 10;
-const PAUSE_FRAMES: usize = 30;
-const MIN_SPEECH_FRAMES: usize = 8;
+/// A pause this long ends an utterance.
+const PAUSE: usize = frames(600);
+/// Once someone has talked this long, a shorter pause ends the utterance too: conversation turns
+/// and one speaker's sentences are often only a few hundred milliseconds apart.
+const TALKING: usize = RATE * 4;
+const TURN_PAUSE: usize = frames(220);
+const MIN_SPEECH: usize = frames(160);
 const LONGEST: usize = RATE * 12;
-/// A long utterance is cut at the quietest frame of its last stretch, so words stay whole.
-const LOOK_BACK: usize = RATE * 3 / 2 / FRAME;
-/// The noise floor rises to the quietest frame of this stretch, so steady music becomes background.
-const NOISE_WINDOW: usize = RATE * 3 / 2 / FRAME;
-/// Quieter than this is never speech, whatever the noise floor.
-const FLOOR: f32 = 0.004;
-
-fn level(frame: &[f32]) -> f32 {
-    (frame.iter().map(|s| s * s).sum::<f32>() / frame.len() as f32).sqrt()
-}
-
-/// 16 kHz mono with at least one second of sound above silence.
-pub fn has_speech(samples: &[f32]) -> bool {
-    let (frames, _) = samples.as_chunks::<FRAME>();
-    let loud = frames.iter().filter(|f| level(*f) > FLOOR).count();
-    loud * FRAME >= RATE
-}
+/// A long utterance is cut at the least speech-like frame of its last stretch, so words stay
+/// whole.
+const LOOK_BACK: usize = frames(1500);
 
 /// Samples that end at `end` samples into the stream.
 #[derive(Debug, PartialEq)]
@@ -57,18 +54,31 @@ struct Cut {
     is_final: bool,
 }
 
-/// Energy-based: speech is what stands clearly above a slowly adapting noise floor.
+/// One frame of an utterance.
+struct Frame {
+    len: usize,
+    chance: f32,
+    level: f32,
+    /// Counted as speech, which the frames before it decide too (`Speaking`).
+    speaking: bool,
+}
+
+/// Cuts where the voice stage hears a pause. Speech is what it marked as speech, so music and
+/// effects neither start an utterance nor hide the pauses between sentences.
 struct Cutter {
-    pending: Vec<f32>,
+    /// Hears chunks the voice stage did not mark, such as audio pushed straight to a session.
+    unmarked: Framer,
+    speaking: Speaking,
     before: VecDeque<f32>,
     speech: Vec<f32>,
-    noise: f32,
-    /// Levels of the latest frames, up to `NOISE_WINDOW`.
-    recent: VecDeque<f32>,
+    /// The frames `speech` is made of.
+    frames: Vec<Frame>,
     quiet: usize,
     voiced: usize,
     partial_every: Option<usize>,
-    since_partial: usize,
+    /// Samples since the last partial; `None` before the utterance's first, which is asked as
+    /// soon as speech is sure, so the first words show without waiting `partial_every`.
+    since_partial: Option<usize>,
     /// Samples seen in total.
     position: usize,
 }
@@ -76,68 +86,98 @@ struct Cutter {
 impl Cutter {
     fn new(partial_every: Option<Duration>) -> Self {
         Self {
-            pending: Vec::new(),
+            unmarked: Framer::energy(),
+            speaking: Speaking::default(),
             before: VecDeque::new(),
             speech: Vec::new(),
-            noise: FLOOR / 2.0,
-            recent: VecDeque::new(),
+            frames: Vec::new(),
             quiet: 0,
             voiced: 0,
             partial_every: partial_every.map(|d| (d.as_secs_f64() * RATE as f64) as usize),
-            since_partial: 0,
+            since_partial: None,
             position: 0,
         }
     }
 
-    fn push(&mut self, samples: &[f32]) -> Vec<Cut> {
-        self.pending.extend_from_slice(samples);
-        let mut cuts = Vec::new();
-        let whole = self.pending.len() / FRAME * FRAME;
-        let frames: Vec<f32> = self.pending.drain(..whole).collect();
-        for frame in frames.chunks(FRAME) {
-            cuts.extend(self.frame(frame));
+    fn push(&mut self, chunk: &AudioChunk) -> Result<Vec<Cut>> {
+        if let Some(chance) = chunk.speech {
+            // Unmarked samples still waiting come first, so audio never changes order.
+            let waiting = self.unmarked.flush()?;
+            let mut cuts = self.frames(waiting);
+            cuts.extend(self.frame(&chunk.samples, chance));
+            return Ok(cuts);
         }
-        cuts
+        let heard = self.unmarked.push(&chunk.samples)?;
+        Ok(self.frames(heard))
     }
 
-    fn frame(&mut self, frame: &[f32]) -> Option<Cut> {
-        self.position += FRAME;
-        let level = level(frame);
-        let loud = level > (self.noise * 3.0).max(FLOOR);
-        if !loud {
-            self.noise += (level - self.noise) * 0.05;
-        }
-        self.recent.push_back(level);
-        if self.recent.len() > NOISE_WINDOW {
-            self.recent.pop_front();
-            let quietest = self.recent.iter().copied().fold(f32::MAX, f32::min);
-            self.noise = self.noise.max(quietest);
-        }
+    /// The last cuts once the audio ended.
+    fn end(&mut self) -> Result<Vec<Cut>> {
+        let heard = self.unmarked.flush()?;
+        let mut cuts = self.frames(heard);
+        cuts.extend(self.finish());
+        Ok(cuts)
+    }
+
+    fn frames(&mut self, heard: Vec<Voiced>) -> Vec<Cut> {
+        heard
+            .into_iter()
+            .filter_map(|(samples, chance)| self.frame(&samples, chance))
+            .collect()
+    }
+
+    fn frame(&mut self, samples: &[f32], chance: f32) -> Option<Cut> {
+        self.position += samples.len();
+        let speaking = self.speaking.hear(chance);
         if self.speech.is_empty() {
-            if !loud {
-                self.before.extend(frame);
+            if !speaking {
+                self.before.extend(samples);
                 let excess = self.before.len().saturating_sub(PRE_ROLL);
                 self.before.drain(..excess);
                 return None;
             }
-            self.speech.extend(self.before.drain(..));
+            let before: Vec<f32> = self.before.drain(..).collect();
+            if !before.is_empty() {
+                self.frames.push(Frame {
+                    len: before.len(),
+                    chance: 0.0,
+                    level: level(&before),
+                    speaking: false,
+                });
+                self.speech = before;
+            }
         }
-        self.speech.extend_from_slice(frame);
-        self.since_partial += FRAME;
-        self.voiced += usize::from(loud);
-        self.quiet = if loud { 0 } else { self.quiet + 1 };
-        if self.quiet >= PAUSE_FRAMES {
+        self.speech.extend_from_slice(samples);
+        self.frames.push(Frame {
+            len: samples.len(),
+            chance,
+            level: level(samples),
+            speaking,
+        });
+        if let Some(since) = &mut self.since_partial {
+            *since += samples.len();
+        }
+        self.voiced += usize::from(speaking);
+        self.quiet = if speaking { 0 } else { self.quiet + 1 };
+        let pause = if self.speech.len() >= TALKING {
+            TURN_PAUSE
+        } else {
+            PAUSE
+        };
+        if self.quiet >= pause {
             return self.finish();
         }
         if self.speech.len() >= LONGEST {
             return self.cut_long();
         }
         // A partial asked during a pause would make the coming final wait behind it.
-        if loud
-            && self.voiced >= MIN_SPEECH_FRAMES
-            && self.partial_every.is_some_and(|n| self.since_partial >= n)
+        if speaking
+            && self.voiced >= MIN_SPEECH
+            && self
+                .partial_every
+                .is_some_and(|n| self.since_partial.is_none_or(|since| since >= n))
         {
-            self.since_partial = 0;
+            self.since_partial = Some(0);
             return Some(Cut {
                 samples: self.speech.clone(),
                 end: self.position,
@@ -150,36 +190,41 @@ impl Cutter {
     fn finish(&mut self) -> Option<Cut> {
         let speech = std::mem::take(&mut self.speech);
         let voiced = std::mem::take(&mut self.voiced);
+        self.frames.clear();
         self.quiet = 0;
-        self.since_partial = 0;
-        (voiced >= MIN_SPEECH_FRAMES).then_some(Cut {
+        self.since_partial = None;
+        (voiced >= MIN_SPEECH).then_some(Cut {
             samples: speech,
             end: self.position,
             is_final: true,
         })
     }
 
-    /// Ends the utterance after its quietest recent frame; what follows starts the next one.
+    /// Ends the utterance after its least speech-like recent frame, the quietest of equals;
+    /// what follows starts the next one.
     fn cut_long(&mut self) -> Option<Cut> {
-        let frames = self.speech.len() / FRAME;
-        let from = frames.saturating_sub(LOOK_BACK);
-        let quietest = (from..frames)
-            .min_by(|a, b| {
-                let level = |i: usize| level(&self.speech[i * FRAME..(i + 1) * FRAME]);
-                level(*a).total_cmp(&level(*b))
+        let count = self.frames.len();
+        let quietest = (count.saturating_sub(LOOK_BACK)..count)
+            .min_by(|&a, &b| {
+                let (a, b) = (&self.frames[a], &self.frames[b]);
+                a.chance
+                    .total_cmp(&b.chance)
+                    .then(a.level.total_cmp(&b.level))
             })
-            .unwrap_or(frames - 1);
-        let rest = self.speech.split_off((quietest + 1) * FRAME);
-        let threshold = (self.noise * 3.0).max(FLOOR);
-        let rest_voiced = rest.chunks(FRAME).filter(|f| level(f) > threshold).count();
-        let end = self.position - rest.len();
-        let quiet = self.quiet.min(rest.len() / FRAME);
+            .unwrap_or(count - 1);
+        let rest_frames = self.frames.split_off(quietest + 1);
+        let rest_len: usize = rest_frames.iter().map(|f| f.len).sum();
+        let rest = self.speech.split_off(self.speech.len() - rest_len);
+        let rest_voiced = rest_frames.iter().filter(|f| f.speaking).count();
+        let end = self.position - rest_len;
+        let quiet = self.quiet.min(rest_frames.len());
         self.voiced = self.voiced.saturating_sub(rest_voiced);
         let mut cut = self.finish();
         if let Some(cut) = &mut cut {
             cut.end = end;
         }
         self.speech = rest;
+        self.frames = rest_frames;
         self.voiced = rest_voiced;
         self.quiet = quiet;
         cut
@@ -242,8 +287,7 @@ fn merge(finals: Vec<Cut>) -> Option<Job> {
     let mut finals = finals.into_iter().map(Job::from);
     let mut job = finals.next()?;
     for next in finals {
-        job.samples
-            .extend(std::iter::repeat_n(0.0, PAUSE_FRAMES * FRAME));
+        job.samples.extend(std::iter::repeat_n(0.0, PAUSE * FRAME));
         job.samples.extend(next.samples);
         job.end = next.end;
     }
@@ -303,14 +347,14 @@ fn recognize(recognizer: &mut impl Recognizer, job: &Job) -> Result<SttUpdate> {
 
 impl SttSession for ChunkedSession {
     fn push(&mut self, chunk: &AudioChunk) -> Result<()> {
-        for cut in self.cutter.push(&chunk.samples) {
+        for cut in self.cutter.push(chunk)? {
             self.send(cut)?;
         }
         Ok(())
     }
 
     fn finish(&mut self) -> Result<()> {
-        if let Some(cut) = self.cutter.finish() {
+        for cut in self.cutter.end()? {
             self.send(cut)?;
         }
         self.jobs = None;
@@ -349,10 +393,29 @@ mod tests {
             .collect()
     }
 
-    #[test]
-    fn speech_needs_one_loud_second() {
-        assert!(has_speech(&[silence(2000), voice(1000)].concat()));
-        assert!(!has_speech(&[silence(2000), voice(900)].concat()));
+    fn chunk(samples: &[f32], speech: Option<f32>) -> AudioChunk {
+        AudioChunk {
+            format: AudioFormat::SPEECH,
+            samples: samples.to_vec(),
+            at: Duration::ZERO,
+            segment: None,
+            speech,
+        }
+    }
+    /// Audio the voice stage did not mark, so loudness decides.
+    fn unmarked(c: &mut Cutter, audio: &[f32]) -> Vec<Cut> {
+        audio
+            .chunks(777)
+            .flat_map(|p| c.push(&chunk(p, None)).unwrap())
+            .collect()
+    }
+    /// Frames as the voice stage sends them, each with the chance `chance` gives its start.
+    fn marked(c: &mut Cutter, audio: &[f32], chance: impl Fn(usize) -> f32) -> Vec<Cut> {
+        audio
+            .chunks(FRAME)
+            .enumerate()
+            .flat_map(|(i, f)| c.push(&chunk(f, Some(chance(i * FRAME)))).unwrap())
+            .collect()
     }
     fn finals(c: &[Cut]) -> usize {
         c.iter().filter(|c| c.is_final).count()
@@ -371,7 +434,7 @@ mod tests {
             silence(900),
         ]
         .concat();
-        let cuts: Vec<_> = audio.chunks(777).flat_map(|p| c.push(p)).collect();
+        let cuts = unmarked(&mut c, &audio);
         assert_eq!(finals(&cuts), 2);
         assert_eq!(cuts.len(), 2);
     }
@@ -379,7 +442,7 @@ mod tests {
     #[test]
     fn keeps_the_start_of_the_first_word() {
         let mut c = Cutter::new(None);
-        let cuts = c.push(&[silence(1000), voice(1000), silence(900)].concat());
+        let cuts = unmarked(&mut c, &[silence(1000), voice(1000), silence(900)].concat());
         let Some(Cut {
             samples: s,
             is_final: true,
@@ -394,7 +457,7 @@ mod tests {
     #[test]
     fn long_speech_is_cut_and_partials_arrive() {
         let mut c = Cutter::new(Some(Duration::from_secs(1)));
-        let cuts = c.push(&words(25_000));
+        let cuts = unmarked(&mut c, &words(25_000));
         assert_eq!(finals(&cuts), 2);
         assert!(cuts.len() > 10);
     }
@@ -403,7 +466,7 @@ mod tests {
     fn long_speech_is_cut_between_words_without_losing_audio() {
         let mut c = Cutter::new(None);
         let audio = words(25_000);
-        let cuts = c.push(&audio);
+        let cuts = unmarked(&mut c, &audio);
         assert_eq!(finals(&cuts), 2);
         let mut start = 0;
         for cut in &cuts {
@@ -412,10 +475,12 @@ mod tests {
             assert_eq!(cut.end - cut.samples.len(), start, "gap or overlap");
             assert_eq!(cut.samples, audio[start..cut.end]);
             let last = &cut.samples[cut.samples.len() - FRAME..];
-            assert!(level(last) < FLOOR, "cut inside a word");
+            assert!(level(last) < 0.004, "cut inside a word");
             start = cut.end;
         }
-        assert_eq!(c.speech, audio[start..c.position]);
+        let waiting = c.unmarked.flush().unwrap();
+        let heard: Vec<f32> = waiting.into_iter().flat_map(|(s, _)| s).collect();
+        assert_eq!([c.speech.clone(), heard].concat(), audio[start..]);
     }
 
     #[test]
@@ -440,7 +505,7 @@ mod tests {
             }
         }
         let mut c = Cutter::new(None);
-        let cuts: Vec<_> = audio.chunks(777).flat_map(|p| c.push(p)).collect();
+        let cuts = unmarked(&mut c, &audio);
         for b in burst_ends {
             assert!(
                 cuts.iter()
@@ -449,6 +514,56 @@ mod tests {
                 cuts.iter().map(|c| c.end).collect::<Vec<_>>()
             );
         }
+    }
+
+    #[test]
+    fn the_voice_stage_decides_not_loudness() {
+        // Loud music with a quiet voice over it, then the same music alone: the voice stage
+        // hears the voice from 1 s to 3 s.
+        let music: Vec<f32> = (0..RATE * 5)
+            .map(|i| (i as f32 * 0.05).sin() * 0.5)
+            .collect();
+        let voiced = |at: usize| (RATE..RATE * 3).contains(&at);
+        let mut c = Cutter::new(Some(Duration::from_millis(300)));
+        let cuts = marked(&mut c, &music, |at| if voiced(at) { 0.9 } else { 0.05 });
+        assert_eq!(
+            finals(&cuts),
+            1,
+            "one utterance, ended by the pause under the music"
+        );
+        let last = cuts.last().unwrap();
+        assert!(last.end >= RATE * 3 && last.end <= RATE * 3 + RATE * 7 / 10);
+        assert!(
+            cuts.iter().filter(|c| !c.is_final).count() >= 4,
+            "partials while speaking"
+        );
+    }
+
+    #[test]
+    fn unmarked_audio_waiting_for_a_frame_keeps_its_place() {
+        let mut c = Cutter::new(None);
+        let loud = voice(1_000);
+        let mut cuts = unmarked(&mut c, &loud[..700]);
+        cuts.extend(marked(&mut c, &loud[700..], |_| 0.9));
+        cuts.extend(c.end().unwrap());
+        let [cut] = &cuts[..] else {
+            panic!("{} cuts", cuts.len())
+        };
+        assert_eq!(cut.samples, loud);
+    }
+
+    #[test]
+    fn a_quick_turn_ends_a_long_utterance_but_not_a_short_one() {
+        let audio = voice(9_000);
+        // Talk from 0 s, a 300 ms gap at 2 s and another at 5 s.
+        let gap = |at: usize| {
+            (RATE * 2..RATE * 23 / 10).contains(&at) || (RATE * 5..RATE * 53 / 10).contains(&at)
+        };
+        let mut c = Cutter::new(None);
+        let cuts = marked(&mut c, &audio, |at| if gap(at) { 0.1 } else { 0.9 });
+        let ends: Vec<usize> = cuts.iter().filter(|c| c.is_final).map(|c| c.end).collect();
+        assert_eq!(ends.len(), 1, "{ends:?}");
+        assert!(ends[0] > RATE * 5 && ends[0] < RATE * 53 / 10, "{ends:?}");
     }
 
     struct Slow;
@@ -472,9 +587,9 @@ mod tests {
         let job = merge(vec![cut(0, 100), cut(900, 1000)]).unwrap();
         assert_eq!(job.start, 0);
         assert_eq!(job.end, 1000);
-        assert_eq!(job.samples.len(), 200 + PAUSE_FRAMES * FRAME);
+        assert_eq!(job.samples.len(), 200 + PAUSE * FRAME);
         assert!(
-            job.samples[100..100 + PAUSE_FRAMES * FRAME]
+            job.samples[100..100 + PAUSE * FRAME]
                 .iter()
                 .all(|s| *s == 0.0)
         );
@@ -497,6 +612,7 @@ mod tests {
                     samples,
                     at: Duration::ZERO,
                     segment: None,
+                    speech: None,
                 })
                 .unwrap();
             }

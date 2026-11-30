@@ -42,3 +42,7 @@ fxtranslate = { path = "vendor/fxtranslate" }
 # Translation decodes far too slowly unoptimized, even while developing.
 [profile.dev.package.fxtranslate]
 opt-level = 3
+
+# whisper.cpp follows this level (cmake Release), so tests and `make dev` hear as fast as the app.
+[profile.dev.package.whisper-rs-sys]
+opt-level = 3

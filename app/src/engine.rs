@@ -157,6 +157,11 @@ impl Engine {
             check_consent(p.as_ref(), &c.options, plan.allow_network)?;
             self.prepare(p.as_ref(), &job(&c.options))?;
         }
+        // Every recognizer hears through it; under a megabyte. Without it captions still run on
+        // loudness, and the voice stage reports why.
+        if let Some(voice) = &self.registry.voice {
+            let _ = self.prepare(voice.as_ref(), &Job::default());
+        }
         Session::start(
             &self.registry,
             &plan,

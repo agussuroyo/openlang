@@ -94,6 +94,7 @@ fn hear(stt: &dyn SpeechToText, job: &Job) -> Vec<SttUpdate> {
         samples,
         at: Duration::ZERO,
         segment: None,
+        speech: None,
     })
     .unwrap();
     s.finish().unwrap();
