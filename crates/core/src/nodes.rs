@@ -78,6 +78,8 @@ impl Node for TransformNode {
 pub struct EnhanceNode {
     enhancer: Arc<dyn Enhancer>,
     session: Option<Box<dyn EnhanceSession>>,
+    /// Audio given to the session and not returned yet, sent on as it came if the session fails.
+    held: VecDeque<f32>,
     /// Where the next sample sits in the session.
     at: Option<Duration>,
     out: Option<Emitter>,
@@ -88,6 +90,7 @@ impl EnhanceNode {
         Self {
             enhancer,
             session: None,
+            held: VecDeque::new(),
             at: None,
             out: None,
         }
@@ -112,7 +115,8 @@ impl EnhanceNode {
         Ok(())
     }
 
-    /// The enhanced audio, or after a failure, which is reported once, the audio as it came.
+    /// The enhanced audio, or after a failure, which is reported once, the audio it still held
+    /// and then all audio as it came.
     fn lift(
         &mut self,
         result: impl FnOnce(&mut dyn EnhanceSession) -> Result<Vec<f32>>,
@@ -121,12 +125,16 @@ impl EnhanceNode {
         let Some(session) = self.session.as_deref_mut() else {
             return Ok(raw.to_vec());
         };
+        self.held.extend(raw);
         match result(session) {
-            Ok(samples) => Ok(samples),
+            Ok(samples) => {
+                self.held.drain(..samples.len().min(self.held.len()));
+                Ok(samples)
+            }
             Err(e) => {
                 self.session = None;
                 started(&self.out)?.report(e);
-                Ok(raw.to_vec())
+                Ok(self.held.drain(..).collect())
             }
         }
     }

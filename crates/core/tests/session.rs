@@ -1206,7 +1206,18 @@ fn a_broken_enhancer_is_reported_once_and_the_audio_goes_on() {
     let (seen, chunks) = run_audio(Box::new(EnhanceNode::new(enhancer(true, 2_000))), &audio);
     assert_eq!(seen, ["enhance"]);
     let out = joined(&chunks);
-    assert_eq!(out.last(), audio.last(), "the rest passes as it came");
+    // Chunks of 700: the enhancer answered 1,300 of the first 1,400 samples, then failed while
+    // holding the last 100 of them.
+    let halved: Vec<f32> = audio[..1_300].iter().map(|s| s / 2.0).collect();
+    assert_eq!(
+        out,
+        [&halved[..], &audio[1_300..]].concat(),
+        "nothing lost or doubled"
+    );
+    assert_eq!(
+        chunks.last().unwrap().at,
+        Duration::from_secs_f64(2.0 + 4_900.0 / 16_000.0)
+    );
     let (seen, chunks) = run_audio(Box::new(EnhanceNode::new(enhancer(false, 0))), &audio);
     assert_eq!(seen, ["enhance"]);
     assert_eq!(joined(&chunks), audio);
