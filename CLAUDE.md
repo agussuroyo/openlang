@@ -42,7 +42,7 @@ Test notes:
 
 **Graph (`core/src/graph.rs`).** A session builds one typed graph per audio source:
 
-`TransformNode` (resample to 16 kHz mono) → `VoiceNode` → `SttNode` → `TranslateNode` → `StabilizeNode` → `SinkNode`s.
+`TransformNode` (resample to 16 kHz mono) → `VoiceNode` → `SttNode` → `TranslateNode` → `SinkNode`s.
 
 - Every node runs on its own thread behind its own queue.
 - Edges are type-checked when the graph is built, and inputs must already exist, so there are no cycles.
@@ -51,9 +51,9 @@ Test notes:
 - A node that errors or panics is reported and stopped. Other branches keep running.
 - `Session::stop` drains finals but is bounded by `Graph::finish_within(STOP_LIMIT)`. Never add an unbounded wait on stop: the "Stop button does nothing" bug came from Apple Speech never finishing when no audio had arrived.
 
-**Extending without touching the pipeline.** `session::Extension::attach` gets `Taps` (node ids for audio/transcript/translation/caption) to add branches, such as future TTS or history. An `EventSink` receives serializable `SessionEvent`s (versioned by `EVENT_SCHEMA`). `core/tests/session.rs` shows both, using test-only nodes.
+**Extending without touching the pipeline.** `session::Extension::attach` gets `Taps` (node ids for audio/transcript/translation) to add branches, such as future TTS or history. An `EventSink` receives serializable `SessionEvent`s (versioned by `EVENT_SCHEMA`). `core/tests/session.rs` shows both, using test-only nodes.
 
-**Segments.** Providers only emit `SttUpdate { text, start, end, is_final }`. `SttNode`'s segmenter assigns `SegmentId` and revision. Partials and the final of one utterance share an id, and the UI updates the text in place by that id. `Stabilizer` marks the common word prefix of consecutive revisions as stable (`Caption::stable_words`); the subtitle UI does not use it now.
+**Segments.** Providers only emit `SttUpdate { text, start, end, is_final }`. `SttNode`'s segmenter assigns `SegmentId` and revision. Partials and the final of one utterance share an id, and the UI updates the text in place by that id. The caption dims the words a partial may still rewrite (`ui/src/caption/steady.ts`): settled is what two revisions in a row agree on, whole words (characters for scripts without spaces); a final settles all.
 
 **Realtime audio.** Audio callbacks only write to an `rtrb` ring via `realtime::AudioWriter`: no locks, allocation or logging. Lost samples are counted. A source calls `Invalidator::invalidate` on device change; the session pump then reopens the source.
 
@@ -84,7 +84,7 @@ Test notes:
 ## App shell (`app/`)
 
 - Windows:
-  - `caption`: Subtitles on a transparent window, newest sentence only: original and translation each in a fixed two-line slot, left aligned, same size. The page asks for its height (`fit_caption`); people resize only its width. It hides itself when quiet so it never blocks clicks. Look comes from `Settings::subtitle` (`SubtitleStyle`): `ui/src/caption/style.ts` maps each field to a CSS variable, so a new option is one Rust field, one mapping line and one Settings control.
+  - `caption`: Subtitles on a transparent window, newest sentence only: original and translation each in a fixed two-line slot, left aligned, same size. The page asks for its height (`fit_caption`); people resize only its width. It hides itself when quiet so it never blocks clicks. Look comes from `Settings::subtitle` (`SubtitleStyle`): `ui/src/caption/style.ts` maps each field to a CSS variable, so a new option is one Rust field, one mapping line and one Settings control. `backdrop` puts the system blur behind the window (`windows::backdrop`: `HudWindow` on macOS, `Acrylic` on Windows, none on Linux) under a light tint (`--backdrop`).
   - `island`: Morph island controls. The window is resized to the island shape and grows away from the screen edge it is anchored to.
   - `settings`: created on demand, destroyed on close. A labelled sidebar; each area is one entry in `VIEWS` (`ui/src/settings/App.tsx`), shown by URL hash.
 - Placement is pure geometry in `placement.rs` (multi-monitor, snap, never overlap) and has unit tests. It works in desktop units: points on macOS and Linux, pixels on Windows, where displays have their own scale (`Monitor::scale`); window sizes are points. `windows.rs` applies it. Dragging is manual (`ui/src/shared/useDrag.ts` → `drag_start/move/end`), not Tauri drag regions. `watch_displays` re-arranges when displays change or wake; while every display sleeps the monitor list is empty.
@@ -95,7 +95,7 @@ Test notes:
 - `commands::platform` tells the UI the OS and which privacy pages exist (`PRIVACY`); the UI never guesses from the user agent.
 - Every settings change goes through `Engine::update(|s| ...)`: read, save and the `settings` event happen under one lock, so a change built on what it read never undoes another, and an unchanged result saves nothing. Never call it on the main thread (`hotkey::replace` may need it); commands that change settings are async and use `background`. The `save` command keeps the window places and caption size the Rust side owns.
 - `engine.rs` serializes start/stop through one mutex. `toggle` uses `try_lock` so presses made while start waits on a macOS permission dialog do not pile up.
-- Events: `status` (to all windows), `session` (caption/transcript to `caption`, the rest to `island`), `settings`, `preview`, `edges`.
+- Events: `status` (to all windows), `session` (transcript/translation to `caption`, the rest to `island`), `settings`, `preview`, `edges`.
 
 ## UI (`ui/`)
 

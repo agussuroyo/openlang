@@ -54,11 +54,8 @@ struct Windows(AppHandle);
 
 impl EventSink for Windows {
     fn accept(&self, event: &SessionEvent) -> Result<()> {
-        if matches!(event.body, EventBody::Translation(_)) {
-            return Ok(()); // The caption carries the same text.
-        }
         let target = match event.body {
-            EventBody::Transcript(_) | EventBody::Caption(_) => Floating::Caption,
+            EventBody::Transcript(_) | EventBody::Translation(_) => Floating::Caption,
             _ => Floating::Island,
         };
         self.0
@@ -259,6 +256,10 @@ impl Engine {
         };
         // Outside the lock, placing windows may wait for the main thread; it reads the newest settings.
         windows::arrange(&self.app, &self.settings());
+        // Each call adds or removes a native view, so only when the switch moved.
+        if old.subtitle.backdrop != new.subtitle.backdrop {
+            windows::backdrop(&self.app, new.subtitle.backdrop);
+        }
         let running = lock(&self.session).is_some();
         if running && old.pipeline_differs(&new) {
             self.stop();

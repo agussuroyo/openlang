@@ -78,6 +78,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     app.manage::<commands::Shared>(engine);
     windows::float(app.handle());
     windows::arrange(app.handle(), &settings);
+    windows::backdrop(app.handle(), settings.subtitle.backdrop);
     windows::watch_displays(app.handle());
 
     let toggle = MenuItem::with_id(app, "toggle", "Start / Stop", true, None::<&str>)?;

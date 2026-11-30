@@ -44,7 +44,6 @@ pub struct Taps {
     pub audio: NodeId,
     pub transcript: NodeId,
     pub translation: NodeId,
-    pub caption: NodeId,
 }
 
 /// Adds branches, such as spoken output or note taking, without touching the live pipeline.
@@ -162,11 +161,10 @@ impl Session {
                 )),
                 &[transcript],
             )?;
-            let caption = b.add(Box::new(StabilizeNode::default()), &[translation])?;
             for sink in &session.sinks {
                 b.add(
                     Box::new(SinkNode::new(sink.clone(), session.id)),
-                    &[transcript, translation, caption],
+                    &[transcript, translation],
                 )?;
             }
             let taps = Taps {
@@ -175,7 +173,6 @@ impl Session {
                 audio,
                 transcript,
                 translation,
-                caption,
             };
             for e in extensions {
                 e.attach(&mut b, &taps)?;

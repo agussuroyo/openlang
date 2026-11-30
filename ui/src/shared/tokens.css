@@ -52,6 +52,10 @@
     var(--sub-edge) calc(var(--sub-edge) * -1) 0 var(--sub-ink),
     calc(var(--sub-edge) * -1) var(--sub-edge) 0 var(--sub-ink),
     var(--sub-edge) var(--sub-edge) 0 var(--sub-ink), 0 0.05em 0.12em rgb(0 0 0 / 0.5);
+  /* Tint over the system blur behind subtitles (windows::backdrop), so white text holds on white video.
+     Linux has no system blur; the tint alone is the panel there. Radius matches windows::BACKDROP_RADIUS. */
+  --backdrop: rgb(0 0 0 / 0.25);
+  --backdrop-radius: 10px;
   --font: -apple-system, BlinkMacSystemFont, 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif;
   /* Springs, read by motion.ts. */
   --island-w: 380 24;

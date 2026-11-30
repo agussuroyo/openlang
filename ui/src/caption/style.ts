@@ -18,4 +18,5 @@ export function applyStyle(style: SubtitleStyle) {
     else root.removeProperty(name);
   }
   document.body.dataset.show = style.show;
+  document.body.dataset.backdrop = String(style.backdrop);
 }

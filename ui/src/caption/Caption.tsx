@@ -4,6 +4,7 @@ import type { SessionEvent, Settings, Status } from '../shared/types';
 import { useDrag } from '../shared/useDrag';
 import { useTauriEvents } from '../shared/useTauriEvents';
 import { newestLines } from './newestLines';
+import { steady } from './steady';
 import { applyStyle } from './style';
 import { subtitles, type Subtitles } from './subtitles';
 
@@ -49,7 +50,7 @@ export function Caption() {
           void commands.setVisible('caption', false);
         }, HIDE_AFTER);
     };
-    const sub = subtitles({ original: o, translation: t }, (quiet) => {
+    const sub = subtitles({ original: steady(o), translation: steady(t) }, (quiet) => {
       show(!quiet || (s.previewing && !s.live));
     });
     subtitle.current = sub;
@@ -65,8 +66,8 @@ export function Caption() {
   }, []);
 
   function sample() {
-    subtitle.current?.heard('sample', 'Original text');
-    subtitle.current?.said('sample', 'Drag me anywhere on the screen.');
+    subtitle.current?.heard('sample', 'Original text', true);
+    subtitle.current?.said('sample', 'Drag me anywhere on the screen.', true);
   }
 
   function applySettings(settings: Settings) {
@@ -88,10 +89,10 @@ export function Caption() {
     const sub = subtitle.current;
     if (!state.current.live || !sub) return;
     if (body.type === 'transcript') {
-      const mic = body.data.segment.origin === 'microphone';
-      sub.heard(body.data.segment.id, mic ? `You: ${body.data.text}` : body.data.text);
-    } else if (body.type === 'caption') {
-      sub.said(body.data.translation.segment.id, body.data.translation.text);
+      const { segment, text } = body.data;
+      sub.heard(segment.id, segment.origin === 'microphone' ? `You: ${text}` : text, segment.is_final);
+    } else if (body.type === 'translation') {
+      sub.said(body.data.segment.id, body.data.text, body.data.segment.is_final);
     }
   }
 

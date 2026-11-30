@@ -13,14 +13,14 @@ const SHOW: [SubtitleShow, string][] = [
   ['original', 'Original'],
 ];
 
-function Preview({ size, show }: { size: number; show: SubtitleShow }) {
+function Preview({ size, show, backdrop }: { size: number; show: SubtitleShow; backdrop: boolean }) {
   return (
     <div
       aria-hidden="true"
       className="sticky top-0 z-10 flex aspect-16/6 items-end justify-center rounded-row bg-screen p-4"
     >
       <p
-        className="flex flex-col items-start gap-[.35em] text-start leading-[1.3] font-semibold text-white [text-shadow:var(--sub-shadow)]"
+        className={`flex flex-col items-start gap-[.35em] rounded-(--backdrop-radius) p-1.5 text-start leading-[1.3] font-semibold text-white [text-shadow:var(--sub-shadow)] ${backdrop ? 'bg-(--backdrop)' : ''}`}
         style={{ fontSize: `${size}px` }}
       >
         {show !== 'translation' && <span className="opacity-85">Where is the nearest station?</span>}
@@ -38,7 +38,7 @@ export function Subtitles() {
 
   return (
     <>
-      <Preview size={size} show={s.subtitle.show} />
+      <Preview size={size} show={s.subtitle.show} backdrop={s.subtitle.backdrop} />
       <Group title="Look">
         <div className="flex flex-col gap-2.5 px-4 pt-3.5 pb-4">
           <Slider
@@ -64,6 +64,17 @@ export function Subtitles() {
             }}
           />
         </div>
+        <Row
+          title="Background blur"
+          note="A see-through panel behind the text, easier to read on bright video."
+        >
+          <Switch
+            checked={s.subtitle.backdrop}
+            onChange={(v) => {
+              saveSubtitle({ backdrop: v });
+            }}
+          />
+        </Row>
       </Group>
       <Group title="Behaviour">
         <Row title="Click through subtitles" note="Clicks go to the app underneath.">

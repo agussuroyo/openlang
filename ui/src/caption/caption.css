@@ -1,4 +1,4 @@
-/* Movie subtitles: no panel. The outline comes from --sub-shadow in tokens.css. */
+/* Movie subtitles. The outline comes from --sub-shadow in tokens.css; the optional panel behind is --backdrop. */
 @layer base {
   html,
   body {
@@ -11,6 +11,16 @@
   #root {
     display: flex;
   }
+}
+
+/* Fills the window exactly like the system blur under it; a pseudo element so the layout stays as it is. */
+body[data-backdrop='true']::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  border-radius: var(--backdrop-radius);
+  background: var(--backdrop);
 }
 
 .subtitle {
@@ -50,17 +60,21 @@ body.dragging .subtitle {
   flex-shrink: 100;
   opacity: 0.85;
 }
-.original span,
-.translation span {
+.original > span,
+.translation > span {
   display: block;
   unicode-bidi: plaintext;
   text-align: start;
   transition: transform 0.18s var(--ease-out);
 }
-.original:has(span:empty),
-.translation:has(span:empty),
+.original:has(> span:empty),
+.translation:has(> span:empty),
 .cramped {
   visibility: hidden;
+}
+/* Words a partial may still rewrite (steady.ts). */
+.unsettled {
+  opacity: 0.55;
 }
 body[data-show='translation'] .original,
 body[data-show='original'] .translation {

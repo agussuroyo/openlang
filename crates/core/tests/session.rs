@@ -451,10 +451,10 @@ impl Extension for SpokenOutput {
 struct CaptionTime(Mutex<Option<(SegmentId, Instant)>>);
 impl EventSink for CaptionTime {
     fn accept(&self, e: &SessionEvent) -> Result<()> {
-        if let EventBody::Caption(c) = &e.body
-            && c.translation.segment.is_final
+        if let EventBody::Translation(t) = &e.body
+            && t.segment.is_final
         {
-            *self.0.lock().unwrap() = Some((c.translation.segment.id, Instant::now()));
+            *self.0.lock().unwrap() = Some((t.segment.id, Instant::now()));
         }
         Ok(())
     }
