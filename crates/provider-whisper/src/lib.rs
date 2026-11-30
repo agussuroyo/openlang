@@ -111,7 +111,7 @@ impl SpeechToText for Whisper {
                 heard: None,
             },
             out,
-            Some(Duration::from_millis(1200)),
+            Some(Duration::from_millis(500)),
         )))
     }
 }
@@ -128,6 +128,22 @@ const SHORTEST: usize = 17_600;
 /// Enough sound to trust the detected language for the rest of the utterance.
 const DETECT_AFTER: usize = 16_000 * 3;
 
+/// Whisper encodes a 30 s window, 1500 positions, whatever the audio. Encoding only what was
+/// heard, plus a margin, makes a short utterance several times faster.
+fn audio_ctx(samples: usize) -> i32 {
+    const PER_POSITION: usize = 16_000 * 30 / 1500;
+    const MARGIN: usize = 64;
+    (samples / PER_POSITION + MARGIN).min(1500) as i32
+}
+
+/// A short window can make Whisper repeat itself. Chinese or Japanese speech takes about this
+/// many tokens per second at most.
+fn max_tokens(samples: usize) -> i32 {
+    const PER_SECOND: usize = 12;
+    const SLACK: usize = 10;
+    (samples / 16_000 * PER_SECOND + SLACK) as i32
+}
+
 impl Recognizer for Listen {
     fn recognize(&mut self, samples: &[f32], is_final: bool) -> Result<Heard> {
         let heard_enough = samples.len() >= DETECT_AFTER;
@@ -141,9 +157,17 @@ impl Recognizer for Listen {
         };
         let mut p = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
         // Detecting runs the encoder twice, and partials of one utterance must not switch language.
-        let known = self.language.clone().or_else(|| self.heard.clone());
+        // A final detects again on the whole window: a partial's short window can guess wrong.
+        let heard = self.heard.clone().filter(|_| !is_final);
+        let known = self.language.clone().or(heard);
         p.set_language(Some(known.as_deref().unwrap_or("auto")));
         p.set_n_threads(4);
+        // Only partials: a final on a short window can lose words.
+        if !is_final {
+            p.set_audio_ctx(audio_ctx(samples.len()));
+            p.set_single_segment(true);
+            p.set_max_tokens(max_tokens(samples.len()));
+        }
         p.set_no_context(true);
         p.set_suppress_nst(true);
         p.set_temperature_inc(0.0);
