@@ -3,8 +3,8 @@ use std::sync::Arc;
 use crate::{
     Error, Result,
     ports::{
-        AudioSource, LanguageDetector, Location, Options, Provider, SpeechToText, TransformFactory,
-        Translator, VoiceDetector,
+        AudioSource, Enhancer, LanguageDetector, Location, Options, Provider, SpeechToText,
+        TransformFactory, Translator, VoiceDetector,
     },
 };
 
@@ -18,6 +18,8 @@ pub struct Registry {
     pub detector: Option<Arc<dyn LanguageDetector>>,
     /// Without one, loudness decides what is speech.
     pub voice: Option<Arc<dyn VoiceDetector>>,
+    /// Without one, recognizers hear the audio as it came.
+    pub enhancer: Option<Arc<dyn Enhancer>>,
 }
 
 fn find<'a, T: ?Sized>(

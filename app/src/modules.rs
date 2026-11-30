@@ -16,6 +16,8 @@ pub fn registry(models: &Path) -> Registry {
     openlang_audio_coreaudio::register(&mut r);
     #[cfg(feature = "cpal")]
     openlang_audio_cpal::register(&mut r);
+    #[cfg(feature = "dialogue")]
+    openlang_audio_dialogue::register(&mut r);
     #[cfg(all(feature = "apple", target_os = "macos"))]
     openlang_provider_apple::register(&mut r);
     #[cfg(feature = "bergamot")]

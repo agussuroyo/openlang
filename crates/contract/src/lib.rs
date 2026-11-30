@@ -120,6 +120,56 @@ pub fn voice(detector: &dyn VoiceDetector, speech: Option<&[f32]>) -> f32 {
     heard as f32 / voiced.iter().filter(|v| **v).count().max(1) as f32
 }
 
+/// An enhancer returns every sample once and on time, lowers music by at least 10 dB, and keeps
+/// `speech` (16 kHz, when given) within 3 dB.
+pub fn enhancement(enhancer: &dyn Enhancer, speech: Option<&[f32]>) {
+    let format = enhancer.format();
+    assert_eq!(format.channels, 1);
+    let ratio = format.sample_rate as usize / RATE;
+    let lift = |samples: &[f32]| {
+        let mut session = enhancer.open().unwrap();
+        let mut out: Vec<f32> = samples
+            .chunks(1000)
+            .flat_map(|part| session.process(part).unwrap())
+            .collect();
+        out.extend(session.flush().unwrap());
+        assert_eq!(out.len(), samples.len(), "every sample returned once");
+        out
+    };
+    let db = |a: &[f32], b: &[f32]| 20.0 * (loudness(b) / loudness(a)).log10();
+    let music: Vec<f32> = soundtrack(format.sample_rate as usize * 6)
+        .iter()
+        .map(|s| s * 0.2)
+        .collect();
+    let change = db(&music, &lift(&music));
+    assert!(change < -10.0, "music only {change:.1} dB lower");
+    let Some(speech) = speech else {
+        return;
+    };
+    // To the enhancer's rate, each sample held.
+    let voice: Vec<f32> = speech
+        .iter()
+        .flat_map(|s| std::iter::repeat_n(*s, ratio))
+        .collect();
+    let out = lift(&voice);
+    let change = db(&voice, &out);
+    assert!(change > -3.0, "voice {change:.1} dB lower");
+    let lag = |shift: isize| -> f32 {
+        voice
+            .iter()
+            .enumerate()
+            .filter_map(|(i, v)| Some(v * out.get(usize::try_from(i as isize + shift).ok()?)?))
+            .sum()
+    };
+    let best = (-480..=480)
+        .step_by(8)
+        .max_by(|a, b| lag(*a).total_cmp(&lag(*b)));
+    assert!(
+        best.is_some_and(|b: isize| b.abs() <= 48),
+        "voice comes back {best:?} samples late"
+    );
+}
+
 /// Plays `samples` at real-time speed and returns the final text and detected language.
 pub fn speech(stt: &dyn SpeechToText, job: &Job, samples: &[f32]) -> (String, Option<String>) {
     make_ready(stt, job);
@@ -252,6 +302,8 @@ pub struct Engines {
     pub detection: Option<Detection>,
     /// Without one, loudness decides what is speech.
     pub voice: Option<Arc<dyn VoiceDetector>>,
+    /// Without one, recognizers hear the audio as it came.
+    pub enhancer: Option<Arc<dyn Enhancer>>,
 }
 
 /// One person's turn in a `Talk`.
@@ -397,6 +449,7 @@ fn play(engines: &Engines, job: &Job, samples: &[f32], stress: bool) -> (Instant
     let mut registry = Registry {
         detector: engines.detection.clone().map(|d| d.detector),
         voice: engines.voice.clone(),
+        enhancer: engines.enhancer.clone(),
         ..Registry::default()
     };
     registry.sources.push(Arc::new(Player {
@@ -408,7 +461,8 @@ fn play(engines: &Engines, job: &Job, samples: &[f32], stress: bool) -> (Instant
         },
         samples: samples.to_vec().into(),
     }));
-    registry.resampler = Some(Arc::new(Passthrough));
+    // The app's resampler, so an enhancer gets its own rate.
+    openlang_audio_dsp::register(&mut registry);
     let choice = |id: &str| Choice {
         id: id.into(),
         options: job.options.clone(),
@@ -610,23 +664,5 @@ impl AudioSource for Player {
             }
         });
         Ok((reader, Box::new(Playing(stopped))))
-    }
-}
-
-/// Test audio is already 16 kHz mono.
-struct Passthrough;
-
-impl AudioTransform for Passthrough {
-    fn process(&mut self, chunk: &AudioChunk) -> Result<Option<AudioChunk>> {
-        Ok(Some(chunk.clone()))
-    }
-    fn flush(&mut self) -> Result<Option<AudioChunk>> {
-        Ok(None)
-    }
-}
-
-impl TransformFactory for Passthrough {
-    fn create(&self, _: AudioFormat) -> Box<dyn AudioTransform> {
-        Box::new(Passthrough)
     }
 }

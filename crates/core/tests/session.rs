@@ -7,7 +7,7 @@ use openlang_core::{
     Error, Result,
     domain::*,
     graph::{Emitter, Graph, GraphBuilder, Node},
-    nodes::{SttNode, TranslateNode, VoiceNode},
+    nodes::{EnhanceNode, SttNode, TranslateNode, VoiceNode},
     ports::*,
     realtime::{self, AudioReader},
     registry::Registry,
@@ -1027,12 +1027,18 @@ impl VoiceSession for FakeVoiceSession {
 
 /// Runs a `VoiceNode` alone on `audio`. Returns the reported nodes and the marked chunks.
 fn hear(voice: Option<FakeVoice>, audio: &[f32]) -> (Vec<String>, Vec<AudioChunk>) {
+    let detector = voice.map(|v| Arc::new(v) as Arc<dyn VoiceDetector>);
+    run_audio(Box::new(VoiceNode::new(detector)), audio)
+}
+
+/// Runs one audio node alone on `audio`, 16 kHz from 2 s on. Returns the reported nodes and
+/// what it sent on.
+fn run_audio(node: Box<dyn Node>, audio: &[f32]) -> (Vec<String>, Vec<AudioChunk>) {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let log = seen.clone();
     let (tx, rx) = mpsc::channel();
     let mut g = GraphBuilder::default();
-    let detector = voice.map(|v| Arc::new(v) as Arc<dyn VoiceDetector>);
-    let root = g.root(Box::new(VoiceNode::new(detector))).unwrap();
+    let root = g.root(node).unwrap();
     g.add(Box::new(Collect(tx, &[PacketKind::Audio])), &[root])
         .unwrap();
     let graph = g
@@ -1117,4 +1123,91 @@ fn without_a_voice_detector_loudness_decides() {
     whole(&audio, &chunks);
     let chances: Vec<f32> = chunks.iter().filter_map(|c| c.speech).collect();
     assert_eq!(chances, [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]);
+}
+
+/// Halves the audio and answers 100 samples late; fails to open, or once it heard `fails_after`
+/// samples.
+struct FakeEnhancer {
+    base: Base,
+    opens: bool,
+    fails_after: usize,
+}
+provider!(FakeEnhancer);
+impl Enhancer for FakeEnhancer {
+    fn format(&self) -> AudioFormat {
+        AudioFormat::SPEECH
+    }
+    fn open(&self) -> Result<Box<dyn EnhanceSession>> {
+        if !self.opens {
+            return Err(Error::Provider("no model".into()));
+        }
+        Ok(Box::new(FakeLift {
+            held: vec![0.0; 100],
+            skip: 100,
+            heard: 0,
+            fails_after: self.fails_after,
+        }))
+    }
+}
+struct FakeLift {
+    held: Vec<f32>,
+    skip: usize,
+    heard: usize,
+    fails_after: usize,
+}
+impl EnhanceSession for FakeLift {
+    fn process(&mut self, samples: &[f32]) -> Result<Vec<f32>> {
+        self.heard += samples.len();
+        if self.heard > self.fails_after {
+            return Err(Error::Provider("enhancer broke".into()));
+        }
+        self.held.extend(samples.iter().map(|s| s / 2.0));
+        let out: Vec<f32> = self.held.drain(..samples.len()).collect();
+        let drop = self.skip.min(out.len());
+        self.skip -= drop;
+        Ok(out[drop..].to_vec())
+    }
+    fn flush(&mut self) -> Result<Vec<f32>> {
+        Ok(std::mem::take(&mut self.held))
+    }
+}
+
+fn enhancer(opens: bool, fails_after: usize) -> Arc<dyn Enhancer> {
+    Arc::new(FakeEnhancer {
+        base: Base {
+            d: descriptor("enhancer"),
+            location: Location::OnDevice,
+        },
+        opens,
+        fails_after,
+    })
+}
+
+fn joined(chunks: &[AudioChunk]) -> Vec<f32> {
+    chunks.iter().flat_map(|c| c.samples.clone()).collect()
+}
+
+#[test]
+fn enhanced_audio_comes_out_whole_and_on_the_session_clock() {
+    let audio: Vec<f32> = (0..5_000).map(|i| i as f32).collect();
+    let (seen, chunks) = run_audio(
+        Box::new(EnhanceNode::new(enhancer(true, usize::MAX))),
+        &audio,
+    );
+    assert!(seen.is_empty());
+    let halved: Vec<f32> = audio.iter().map(|s| s / 2.0).collect();
+    assert_eq!(joined(&chunks), halved);
+    assert_eq!(chunks[0].at, Duration::from_secs(2));
+}
+
+#[test]
+fn a_broken_enhancer_is_reported_once_and_the_audio_goes_on() {
+    let audio: Vec<f32> = (0..5_000).map(|i| i as f32).collect();
+    let (seen, chunks) = run_audio(Box::new(EnhanceNode::new(enhancer(true, 2_000))), &audio);
+    assert_eq!(seen, ["enhance"]);
+    let out = joined(&chunks);
+    assert_eq!(out.last(), audio.last(), "the rest passes as it came");
+    let (seen, chunks) = run_audio(Box::new(EnhanceNode::new(enhancer(false, 0))), &audio);
+    assert_eq!(seen, ["enhance"]);
+    assert_eq!(joined(&chunks), audio);
 }
