@@ -252,10 +252,15 @@ struct TranslatorChain {
     target: String,
     active: usize,
     session: Option<Box<dyn TranslatorSession>>,
+    /// A fallback answers until then; the preferred translator is tried again afterwards.
+    retry_preferred_at: Instant,
     /// The translator that answered last is online. Shared with the twin, whichever answers.
     online: Arc<AtomicBool>,
 }
 
+/// How long a fallback answers after the preferred translator failed, so a slow failure does not
+/// hold every sentence. A missing model fails at once and is tried again on the next sentence.
+const RETRY_PREFERRED: Duration = Duration::from_secs(10);
 /// Each request to an online translator may cost money, so unfinished speech is sent less often.
 const NETWORK_PARTIAL_INTERVAL: Duration = Duration::from_millis(1500);
 
@@ -266,6 +271,7 @@ impl TranslatorChain {
             target,
             active: 0,
             session: None,
+            retry_preferred_at: Instant::now(),
             online: Arc::default(),
         };
         chain.online.store(chain.is_online(0), Relaxed);
@@ -307,7 +313,12 @@ impl TranslatorChain {
             return Ok(text.to_owned());
         }
         let mut last = Error::Config("no translator selected".into());
-        for i in self.active..self.providers.len() {
+        let first = if Instant::now() < self.retry_preferred_at {
+            self.active
+        } else {
+            0
+        };
+        for i in first..self.providers.len() {
             let mut attempt = || {
                 if self.session.is_none() || self.active != i {
                     let (provider, job) = &self.providers[i];
@@ -330,6 +341,9 @@ impl TranslatorChain {
                 }
                 Err(e) => {
                     self.session = None;
+                    if i == 0 {
+                        self.retry_preferred_at = retry_preferred_at(&e);
+                    }
                     if let Some(out) = report {
                         out.report(e.clone());
                     }
@@ -341,6 +355,13 @@ impl TranslatorChain {
         self.active = 0;
         Err(last)
     }
+}
+
+fn retry_preferred_at(failure: &Error) -> Instant {
+    if matches!(failure, Error::ModelMissing(_)) {
+        return Instant::now();
+    }
+    Instant::now() + RETRY_PREFERRED
 }
 
 /// Online translators get unfinished speech less often.
@@ -522,6 +543,14 @@ mod tests {
     fn only_an_online_translator_slows_partials() {
         assert_eq!(partial_interval(PLANNED, false), PLANNED);
         assert_eq!(partial_interval(PLANNED, true), NETWORK_PARTIAL_INTERVAL);
+    }
+
+    #[test]
+    fn a_missing_model_is_tried_again_on_the_next_sentence() {
+        let missing = retry_preferred_at(&Error::ModelMissing("en to id".into()));
+        assert!(missing <= Instant::now());
+        let down = retry_preferred_at(&Error::Provider("down".into()));
+        assert!(down > Instant::now() + RETRY_PREFERRED / 2);
     }
 }
 

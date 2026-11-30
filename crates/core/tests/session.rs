@@ -858,6 +858,43 @@ impl Translator for Downloading {
 }
 
 #[test]
+fn the_preferred_translator_answers_again_once_its_model_arrived() {
+    let arrived = Arc::new(Mutex::new(false));
+    let local: Arc<dyn Translator> = Arc::new(Downloading {
+        base: Base {
+            d: descriptor("local"),
+            location: Location::OnDevice,
+        },
+        arrived: arrived.clone(),
+    });
+    let cloud = registry().translator("cloud").unwrap().clone();
+    let (tx, rx) = mpsc::channel();
+    let mut g = GraphBuilder::default();
+    let chain = vec![(local, job()), (cloud, job())];
+    let root = g
+        .root(Box::new(TranslateNode::new(
+            chain,
+            "id".into(),
+            Duration::ZERO,
+        )))
+        .unwrap();
+    g.add(Box::new(Collect(tx, &[PacketKind::Translation])), &[root])
+        .unwrap();
+    let graph = g.start(Arc::new(|_, _| {})).unwrap();
+    let said = |text: &str| {
+        graph.input().emit(transcript(text, true));
+        match rx.recv_timeout(Duration::from_secs(1)).unwrap().0 {
+            Packet::Translation(t) => t.text.clone(),
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(said("one"), "cloud:one");
+    *arrived.lock().unwrap() = true;
+    assert_eq!(said("two"), "local:two");
+    graph.finish();
+}
+
+#[test]
 fn an_online_fallback_for_partials_slows_the_next_partials() {
     let local: Arc<dyn Translator> = Arc::new(Downloading {
         base: Base {
