@@ -77,15 +77,24 @@ fn run() {
          Saturday afternoon free, so we talked about it over breakfast, and in the end we chose \
          the park, because the weather was perfect and we had not been outside all week.",
     );
-    for stress in [false, true] {
+    // Auto language needs a detector, which the app takes from Whisper.
+    let models = std::env::temp_dir().join("openlang-test-models");
+    let mut whisper = Registry::default();
+    openlang_provider_whisper::register(&mut whisper, models);
+    for (detector, stress) in [
+        (None, false),
+        (None, true),
+        (whisper.detector.clone(), false),
+    ] {
         let report = contract::latency(
             registry.stt("apple-speech").unwrap().clone(),
             registry.translator("apple-translate").unwrap().clone(),
+            detector.clone(),
             &job,
             &talk,
             stress,
         );
-        println!("stress {stress}: {report:#?}");
+        println!("auto {}, stress {stress}: {report:#?}", detector.is_some());
     }
     let bad = Job {
         source: Some("tlh".into()),

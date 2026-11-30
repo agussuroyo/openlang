@@ -29,15 +29,20 @@ fn whisper_and_bergamot_keep_up_with_speech() {
          Last weekend we had Saturday afternoon free, so we talked about it over breakfast, and in \
          the end we chose the park, because the weather was perfect.",
     );
-    for stress in [false, true] {
+    for (detector, stress) in [
+        (None, false),
+        (None, true),
+        (registry.detector.clone(), false),
+    ] {
         let report = contract::latency(
             registry.stt("whisper").unwrap().clone(),
             registry.translator("bergamot").unwrap().clone(),
+            detector.clone(),
             &job,
             &talk,
             stress,
         );
-        println!("stress {stress}: {report:#?}");
+        println!("auto {}, stress {stress}: {report:#?}", detector.is_some());
         let gap = report
             .translation
             .median

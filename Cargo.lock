@@ -3080,6 +3080,7 @@ dependencies = [
  "openlang-apple-bridge",
  "openlang-contract",
  "openlang-core",
+ "openlang-provider-whisper",
 ]
 
 [[package]]
