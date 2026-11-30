@@ -17,6 +17,8 @@ pub struct Settings {
     pub sources: Vec<String>,
     /// `None` asks the recognizer to detect the language.
     pub source_language: Option<String>,
+    /// The language heard last. With Auto, recognition starts in it before detection.
+    pub heard_language: Option<String>,
     pub target_language: String,
     /// In order of preference; the rest are fallbacks.
     pub stt: Vec<String>,
@@ -113,6 +115,7 @@ impl Default for Settings {
         Self {
             sources: vec![],
             source_language: None,
+            heard_language: None,
             target_language: "id".into(),
             stt: vec![],
             translators: vec![],
@@ -190,6 +193,7 @@ impl Settings {
         let look = |s: &Self| {
             let d = Self::default();
             Self {
+                heard_language: d.heard_language,
                 subtitle: d.subtitle,
                 click_through: d.click_through,
                 caption_place: d.caption_place,
@@ -224,6 +228,7 @@ impl Settings {
                 .map(|id| choose(id, r.translator(id)?.descriptor()))
                 .collect::<Result<_>>()?,
             source_language: self.source_language.clone(),
+            language_hint: self.heard_language.clone(),
             target_language: self.target_language.clone(),
             allow_network: self.allow_network,
             partial_interval: Duration::from_millis(250),

@@ -3,7 +3,7 @@
 #![cfg(target_os = "macos")]
 
 use openlang_contract as contract;
-use openlang_core::{ports::*, registry::Registry};
+use openlang_core::{auto_language::Detection, ports::*, registry::Registry};
 
 #[test]
 fn whisper_and_bergamot_keep_up_with_speech() {
@@ -29,15 +29,25 @@ fn whisper_and_bergamot_keep_up_with_speech() {
          Last weekend we had Saturday afternoon free, so we talked about it over breakfast, and in \
          the end we chose the park, because the weather was perfect.",
     );
-    for stress in [false, true] {
+    // Whisper detects the language itself, so Auto needs no hint.
+    let auto = registry.detector.clone().map(|detector| Detection {
+        detector,
+        hint: None,
+    });
+    for (case, detection, stress) in [
+        ("en", None, false),
+        ("en, busy", None, true),
+        ("auto", auto, false),
+    ] {
         let report = contract::latency(
             registry.stt("whisper").unwrap().clone(),
             registry.translator("bergamot").unwrap().clone(),
+            detection,
             &job,
             &talk,
             stress,
         );
-        println!("stress {stress}: {report:#?}");
+        println!("{case}: {report:#?}");
         let gap = report
             .translation
             .median
@@ -47,8 +57,13 @@ fn whisper_and_bergamot_keep_up_with_speech() {
             report.partial_lag.median < contract::budget(600),
             "{report:#?}"
         );
+        // Both include 300 ms of sound before speech.
         assert!(
-            report.first_text.median < contract::budget(1500),
+            report.first_original.median < contract::budget(1000),
+            "{report:#?}"
+        );
+        assert!(
+            report.first_text.median < contract::budget(1000),
             "{report:#?}"
         );
     }

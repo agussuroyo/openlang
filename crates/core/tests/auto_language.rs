@@ -6,7 +6,7 @@ use std::{
 
 use openlang_core::{
     Result,
-    auto_language::{AutoLanguage, needs_detector},
+    auto_language::{AutoLanguage, Detection, needs_detector},
     domain::*,
     ports::*,
 };
@@ -162,13 +162,19 @@ struct Run {
 }
 
 fn run(answers: Vec<(&'static str, f32)>) -> Run {
-    run_with(answers, None, Duration::from_millis(50))
+    run_with(answers, None, Duration::from_millis(50), None)
+}
+
+/// Heard `hint` last time.
+fn run_hinted(answers: Vec<(&'static str, f32)>, hint: &str) -> Run {
+    run_with(answers, None, Duration::from_millis(50), Some(hint.into()))
 }
 
 fn run_with(
     answers: Vec<(&'static str, f32)>,
     download: Option<Duration>,
     last_words: Duration,
+    hint: Option<String>,
 ) -> Run {
     let opened = Arc::new(Mutex::default());
     let heard = Arc::new(Mutex::new(Vec::new()));
@@ -182,12 +188,15 @@ fn run_with(
         download,
         last_words,
     });
-    let detector = Detector {
-        descriptor: descriptor(),
-        answers,
-        detections: detections.clone(),
+    let detection = Detection {
+        detector: Arc::new(Detector {
+            descriptor: descriptor(),
+            answers,
+            detections: detections.clone(),
+        }),
+        hint,
     };
-    let auto = AutoLanguage::open(stt, Job::default(), &detector, out).unwrap();
+    let auto = AutoLanguage::open(stt, Job::default(), &detection, out).unwrap();
     Run {
         auto,
         opened,
@@ -310,6 +319,7 @@ fn a_recognizer_that_never_finishes_cannot_hold_up_the_new_language() {
         vec![("id", 0.9), ("en", 0.9), ("en", 0.9)],
         None,
         Duration::from_secs(60),
+        None,
     );
     r.speak(11);
     // The new recognizer's words wait for the old one's last words at most 3 s.
@@ -329,6 +339,7 @@ fn a_slow_download_never_holds_up_the_audio() {
         vec![("id", 0.9)],
         Some(Duration::from_secs(2)),
         Duration::from_millis(50),
+        None,
     );
     r.speak(8);
     assert!(r.slowest < Duration::from_millis(100), "{:?}", r.slowest);
@@ -360,4 +371,46 @@ fn stops_at_once_when_nobody_spoke() {
     let started = Instant::now();
     r.auto.finish().unwrap();
     assert!(started.elapsed() < Duration::from_millis(50));
+}
+
+#[test]
+fn starts_in_the_language_heard_last_time_before_any_detection() {
+    let mut r = run_hinted(vec![("en", 0.9)], "en-US");
+    // The first answer can only be read on second 3.
+    r.speak(3);
+    let opened = r.opened();
+    assert_eq!(opened.len(), 1);
+    assert_eq!(opened[0].0, "en");
+    assert!(opened[0].1 >= RATE * 2, "{opened:?}");
+    assert!(!r.heard.lock().unwrap().is_empty());
+    // The detector agrees, so nothing is opened again.
+    r.speak(3);
+    assert_eq!(r.opened().len(), 1);
+}
+
+#[test]
+fn one_sure_answer_replaces_a_wrong_hint_from_the_first_word() {
+    let mut r = run_hinted(vec![("id", 0.9)], "en");
+    r.speak(5);
+    r.auto.finish().unwrap();
+    let opened = r.opened();
+    let languages: Vec<&str> = opened.iter().map(|(l, _)| l.as_str()).collect();
+    assert_eq!(languages, ["en", "id"]);
+    // The window that voted began on second 0, so "id" heard everything again.
+    assert_eq!(opened[1].1, RATE * 5);
+}
+
+#[test]
+fn a_confirmed_hint_is_detected_less_often() {
+    let mut r = run_hinted(vec![("en", 0.9); 20], "en");
+    r.speak(10);
+    // Seconds 2 and 7: every 5 s once the detector agreed.
+    assert_eq!(*r.detections.lock().unwrap(), 2);
+}
+
+#[test]
+fn a_hint_the_recognizer_cannot_hear_is_ignored() {
+    let mut r = run_hinted(vec![], "fr");
+    r.speak(2);
+    assert!(r.opened().is_empty());
 }

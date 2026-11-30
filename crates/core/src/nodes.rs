@@ -12,7 +12,7 @@ use std::{
 
 use crate::{
     Error, Result,
-    auto_language::{AutoLanguage, needs_detector},
+    auto_language::{AutoLanguage, Detection, needs_detector},
     clauses::Clauses,
     domain::*,
     graph::{Emitter, Node, QueuePolicy, lock},
@@ -122,7 +122,7 @@ impl Segmenter {
 
 pub struct SttNode {
     providers: Vec<(Arc<dyn SpeechToText>, Job)>,
-    detector: Option<Arc<dyn LanguageDetector>>,
+    detection: Option<Detection>,
     segmenter: Arc<Mutex<Segmenter>>,
     session: Option<Box<dyn SttSession>>,
     out: Option<Emitter>,
@@ -131,10 +131,10 @@ pub struct SttNode {
 }
 
 impl SttNode {
-    /// Providers are tried in order until one opens. `detector` serves those that cannot detect.
+    /// Providers are tried in order until one opens. `detection` serves those that cannot detect.
     pub fn new(
         providers: Vec<(Arc<dyn SpeechToText>, Job)>,
-        detector: Option<Arc<dyn LanguageDetector>>,
+        detection: Option<Detection>,
         origin: Origin,
     ) -> Self {
         let language = providers
@@ -151,7 +151,7 @@ impl SttNode {
         };
         Self {
             providers,
-            detector,
+            detection,
             segmenter: Arc::new(Mutex::new(segmenter)),
             session: None,
             out: None,
@@ -165,14 +165,14 @@ impl SttNode {
         job: &Job,
         out: SttOutput,
     ) -> Result<Box<dyn SttSession>> {
-        let Some(detector) = self
-            .detector
-            .as_deref()
+        let Some(detection) = self
+            .detection
+            .as_ref()
             .filter(|_| needs_detector(provider.as_ref(), job))
         else {
             return provider.open(job, out);
         };
-        let auto = AutoLanguage::open(provider.clone(), job.clone(), detector, out)?;
+        let auto = AutoLanguage::open(provider.clone(), job.clone(), detection, out)?;
         Ok(Box::new(auto))
     }
 }

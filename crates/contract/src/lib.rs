@@ -10,6 +10,7 @@ use std::{
 
 use openlang_core::{
     Result,
+    auto_language::Detection,
     domain::*,
     ports::*,
     realtime::{self, AudioReader},
@@ -193,22 +194,38 @@ pub struct Report {
     /// From an unfinished transcript to its translation.
     pub partial_lag: Latency,
     /// From the start of a segment, which includes a little sound before speech, to its first
+    /// transcript.
+    pub first_original: Latency,
+    /// From the start of a segment, which includes a little sound before speech, to its first
     /// translation.
     pub first_text: Latency,
 }
 
 /// Plays `samples` in real time through a whole session, as the app runs it, and measures what
-/// a listener waits for. `stress` keeps every core busy meanwhile.
+/// a listener waits for. `stress` keeps every core busy meanwhile. With a `detection` the spoken
+/// language is Auto; `job.source` is then only used to make the providers ready.
 pub fn latency(
     stt: Arc<dyn SpeechToText>,
     translator: Arc<dyn Translator>,
+    detection: Option<Detection>,
     job: &Job,
     samples: &[f32],
     stress: bool,
 ) -> Report {
     make_ready(stt.as_ref(), job);
     make_ready(translator.as_ref(), job);
-    let mut registry = Registry::default();
+    if let Some(d) = &detection {
+        make_ready(d.detector.as_ref(), job);
+    }
+    let source_language = match &detection {
+        Some(_) => None,
+        None => job.source.clone(),
+    };
+    let language_hint = detection.as_ref().and_then(|d| d.hint.clone());
+    let mut registry = Registry {
+        detector: detection.map(|d| d.detector),
+        ..Registry::default()
+    };
     registry.sources.push(Arc::new(Player {
         descriptor: Descriptor {
             id: "player",
@@ -227,7 +244,8 @@ pub fn latency(
         sources: vec!["player".into()],
         stt: vec![choice(stt.descriptor().id)],
         translators: vec![choice(translator.descriptor().id)],
-        source_language: job.source.clone(),
+        source_language,
+        language_hint,
         target_language: job.target.clone(),
         allow_network: false,
         partial_interval: Duration::from_millis(250),
@@ -278,17 +296,21 @@ pub fn latency(
         .filter(|a| a.2 && !a.1.is_final)
         .filter_map(|(at, s, _)| Some(at.duration_since(heard_at(s)?)))
         .collect();
-    let mut seen = Vec::new();
-    let mut first_text = Vec::new();
-    for (at, s, translated) in arrivals.iter() {
-        if !translated || seen.contains(&s.id) {
-            continue;
+    let first = |translated: bool| {
+        let mut seen = Vec::new();
+        let mut late = Vec::new();
+        for (at, s, _) in arrivals.iter().filter(|a| a.2 == translated) {
+            if seen.contains(&s.id) {
+                continue;
+            }
+            seen.push(s.id);
+            late.push(at.duration_since(began).saturating_sub(s.start));
         }
-        seen.push(s.id);
-        first_text.push(at.duration_since(began).saturating_sub(s.start));
-    }
+        Latency::of(late)
+    };
     Report {
-        first_text: Latency::of(first_text),
+        first_original: first(false),
+        first_text: first(true),
         transcript: after_speech(false),
         translation: after_speech(true),
         partial_lag: Latency::of(partial_lag),

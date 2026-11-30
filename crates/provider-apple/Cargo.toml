@@ -11,6 +11,7 @@ openlang-apple-bridge.workspace = true
 
 [dev-dependencies]
 openlang-contract.workspace = true
+openlang-provider-whisper.workspace = true
 
 # Needs a live main run loop, which the standard harness does not provide.
 [[test]]

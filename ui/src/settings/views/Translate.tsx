@@ -47,7 +47,9 @@ export function Translate() {
     <>
       <Group
         note={
-          s.source_language ? undefined : 'Listens for a few seconds first, then picks the language it hears.'
+          s.source_language
+            ? undefined
+            : 'Listens for a few seconds the first time; later it starts in the language it heard last.'
         }
       >
         <div className="grid grid-cols-[1fr_auto_1fr] items-end gap-3 p-4">

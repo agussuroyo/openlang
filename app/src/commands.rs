@@ -137,6 +137,7 @@ pub async fn save(engine: State<'_, Shared>, settings: Settings) -> Result<()> {
                 caption_place: s.caption_place.clone(),
                 caption_size: s.caption_size,
                 island_place: s.island_place.clone(),
+                heard_language: s.heard_language.clone(),
                 ..settings
             }
         })

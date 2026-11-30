@@ -9,6 +9,7 @@ use std::{
 
 use crate::{
     Error, Result,
+    auto_language::Detection,
     domain::*,
     graph::{Graph, GraphBuilder, NodeId, Reporter},
     nodes::*,
@@ -29,6 +30,8 @@ pub struct Plan {
     pub stt: Vec<Choice>,
     pub translators: Vec<Choice>,
     pub source_language: Option<String>,
+    /// With Auto, the language heard last time: recognition starts in it at once.
+    pub language_hint: Option<String>,
     pub target_language: String,
     pub allow_network: bool,
     pub partial_interval: Duration,
@@ -134,6 +137,10 @@ impl Session {
                 translators: plan.translators.iter().map(|c| c.id.clone()).collect(),
             }),
         );
+        let detection = registry.detector.clone().map(|detector| Detection {
+            detector,
+            hint: plan.language_hint.clone(),
+        });
         // One clock for all lanes keeps the conversation in order.
         let clock = Instant::now();
         for source in sources {
@@ -143,7 +150,7 @@ impl Session {
                 resampler.create(AudioFormat::SPEECH),
             )))?;
             let transcript = b.add(
-                Box::new(SttNode::new(stt.clone(), registry.detector.clone(), origin)),
+                Box::new(SttNode::new(stt.clone(), detection.clone(), origin)),
                 &[audio],
             )?;
             let translation = b.add(
