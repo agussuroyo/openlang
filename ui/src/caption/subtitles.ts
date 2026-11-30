@@ -1,3 +1,5 @@
+import type { SubtitleShow } from '../shared/types';
+
 // Movie style subtitles: only the newest segment, its original above its translation.
 // Plain objects, not React state: partials arrive many times a second and only two text nodes change.
 const QUIET_AFTER = 6000; // ms with nothing new
@@ -14,7 +16,7 @@ export function subtitles({ original, translation }: Lines, onQuiet: (quiet: boo
   // and microphone) interleave, and a late result of an older segment must not pull the caption back.
   const order = new Map<string, number>(); // segment id -> sequence number
   let current: string | null = null;
-  let translated = true;
+  let shown: SubtitleShow = 'both';
   let timer: ReturnType<typeof setTimeout> | undefined;
   let seq = 0;
 
@@ -47,18 +49,18 @@ export function subtitles({ original, translation }: Lines, onQuiet: (quiet: boo
   }
 
   return {
-    /** Translations are shown unless only the original is. */
-    follow(mode: string) {
-      translated = mode !== 'original';
+    follow(mode: SubtitleShow) {
+      shown = mode;
     },
     heard(id: string, text: string) {
       originals.set(id, text);
       if (originals.size > KEEP) originals.delete(originals.keys().next().value as string);
-      // Shown at once; the translation line stays empty until this sentence's own translation.
-      if (!older(id)) show(id);
+      // Shown at once when the original is visible; the translation line stays empty until this
+      // sentence's own translation. With translations only, the translation moves the caption on.
+      if (shown !== 'translation' && !older(id)) show(id);
     },
     said(id: string, text: string) {
-      if (!translated || older(id)) return;
+      if (shown === 'original' || older(id)) return;
       show(id);
       translation.textContent = text;
     },
