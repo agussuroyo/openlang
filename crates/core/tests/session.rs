@@ -196,6 +196,15 @@ impl Recorder {
             .map(|e| e.body.clone())
             .collect()
     }
+    fn transcripts(&self) -> Vec<Transcript> {
+        self.events()
+            .into_iter()
+            .filter_map(|e| match e {
+                EventBody::Transcript(t) => Some(t),
+                _ => None,
+            })
+            .collect()
+    }
     fn finals(&self) -> Vec<Translation> {
         self.events()
             .into_iter()
@@ -287,14 +296,23 @@ fn final_words_are_delivered_before_the_session_ends() {
 #[test]
 fn partial_and_final_share_a_segment() {
     let rec = Arc::new(Recorder::default());
-    run(plan(&["stt"], &["good"]), vec![rec.clone()], &[]);
+    let s = Session::start(
+        &registry(),
+        &plan(&["stt"], &["good"]),
+        vec![rec.clone()],
+        &[],
+    )
+    .unwrap();
+    // A final replaces its partial still waiting in the queue, so the partial must arrive first.
+    let waited = Instant::now();
+    while rec.transcripts().is_empty() && waited.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    s.stop();
     let ids: Vec<_> = rec
-        .events()
+        .transcripts()
         .into_iter()
-        .filter_map(|e| match e {
-            EventBody::Transcript(t) => Some((t.segment.id, t.segment.revision)),
-            _ => None,
-        })
+        .map(|t| (t.segment.id, t.segment.revision))
         .collect();
     assert_eq!(ids.len(), 2);
     assert_eq!(ids[0].0, ids[1].0);
