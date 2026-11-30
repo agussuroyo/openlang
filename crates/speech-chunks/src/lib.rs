@@ -132,7 +132,9 @@ impl Cutter {
         if self.speech.len() >= LONGEST {
             return self.cut_long();
         }
-        if self.voiced >= MIN_SPEECH_FRAMES
+        // A partial asked during a pause would make the coming final wait behind it.
+        if loud
+            && self.voiced >= MIN_SPEECH_FRAMES
             && self.partial_every.is_some_and(|n| self.since_partial >= n)
         {
             self.since_partial = 0;

@@ -192,6 +192,9 @@ pub struct Report {
     pub translation: Latency,
     /// From an unfinished transcript to its translation.
     pub partial_lag: Latency,
+    /// From the start of a segment, which includes a little sound before speech, to its first
+    /// translation.
+    pub first_text: Latency,
 }
 
 /// Plays `samples` in real time through a whole session, as the app runs it, and measures what
@@ -275,7 +278,17 @@ pub fn latency(
         .filter(|a| a.2 && !a.1.is_final)
         .filter_map(|(at, s, _)| Some(at.duration_since(heard_at(s)?)))
         .collect();
+    let mut seen = Vec::new();
+    let mut first_text = Vec::new();
+    for (at, s, translated) in arrivals.iter() {
+        if !translated || seen.contains(&s.id) {
+            continue;
+        }
+        seen.push(s.id);
+        first_text.push(at.duration_since(began).saturating_sub(s.start));
+    }
     Report {
+        first_text: Latency::of(first_text),
         transcript: after_speech(false),
         translation: after_speech(true),
         partial_lag: Latency::of(partial_lag),

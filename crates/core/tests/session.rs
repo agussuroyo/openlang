@@ -841,3 +841,87 @@ fn a_failed_final_translation_closes_with_the_original_text() {
         .count();
     assert_eq!(failures, 1, "the failed partial is not reported");
 }
+
+/// Its model is missing until `arrived`, as while a model downloads.
+struct Downloading {
+    base: Base,
+    arrived: Arc<Mutex<bool>>,
+}
+provider!(Downloading);
+impl Translator for Downloading {
+    fn open(&self, _: &Job) -> Result<Box<dyn TranslatorSession>> {
+        if !*self.arrived.lock().unwrap() {
+            return Err(Error::ModelMissing("downloading".into()));
+        }
+        Ok(Box::new(FakeTranslatorSession("local", false)))
+    }
+}
+
+#[test]
+fn the_preferred_translator_answers_again_once_its_model_arrived() {
+    let arrived = Arc::new(Mutex::new(false));
+    let local: Arc<dyn Translator> = Arc::new(Downloading {
+        base: Base {
+            d: descriptor("local"),
+            location: Location::OnDevice,
+        },
+        arrived: arrived.clone(),
+    });
+    let cloud = registry().translator("cloud").unwrap().clone();
+    let (tx, rx) = mpsc::channel();
+    let mut g = GraphBuilder::default();
+    let chain = vec![(local, job()), (cloud, job())];
+    let root = g
+        .root(Box::new(TranslateNode::new(
+            chain,
+            "id".into(),
+            Duration::ZERO,
+        )))
+        .unwrap();
+    g.add(Box::new(Collect(tx, &[PacketKind::Translation])), &[root])
+        .unwrap();
+    let graph = g.start(Arc::new(|_, _| {})).unwrap();
+    let said = |text: &str| {
+        graph.input().emit(transcript(text, true));
+        match rx.recv_timeout(Duration::from_secs(1)).unwrap().0 {
+            Packet::Translation(t) => t.text.clone(),
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(said("one"), "cloud:one");
+    *arrived.lock().unwrap() = true;
+    assert_eq!(said("two"), "local:two");
+    graph.finish();
+}
+
+#[test]
+fn an_online_fallback_for_partials_slows_the_next_partials() {
+    let local: Arc<dyn Translator> = Arc::new(Downloading {
+        base: Base {
+            d: descriptor("local"),
+            location: Location::OnDevice,
+        },
+        arrived: Arc::default(),
+    });
+    let cloud = registry().translator("cloud").unwrap().clone();
+    let (tx, rx) = mpsc::channel();
+    let mut g = GraphBuilder::default();
+    let chain = vec![(local, job()), (cloud, job())];
+    let node = TranslateNode::new(chain, "id".into(), Duration::from_millis(10));
+    let root = g.root(Box::new(node)).unwrap();
+    g.add(Box::new(Collect(tx, &[PacketKind::Translation])), &[root])
+        .unwrap();
+    let graph = g.start(Arc::new(|_, _| {})).unwrap();
+    let id = SegmentId::new();
+    let said = |text: &str| {
+        let sent = Instant::now();
+        graph.input().emit(transcript_of(id, text, false));
+        let (_, at) = rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        at.duration_since(sent)
+    };
+    // The first partial finds the local model missing and is answered online.
+    said("one");
+    said("one two");
+    assert!(said("one two three") >= Duration::from_secs(1));
+    graph.finish();
+}

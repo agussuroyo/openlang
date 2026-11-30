@@ -4,6 +4,7 @@ use std::{
     collections::VecDeque,
     sync::{
         Arc, Condvar, Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering::Relaxed},
         mpsc::{Sender, channel},
     },
     time::{Duration, Instant},
@@ -251,21 +252,48 @@ struct TranslatorChain {
     target: String,
     active: usize,
     session: Option<Box<dyn TranslatorSession>>,
+    /// A fallback answers until then; the preferred translator is tried again afterwards.
+    retry_preferred_at: Instant,
+    /// The translator that answered last is online. Shared with the twin, whichever answers.
+    online: Arc<AtomicBool>,
 }
+
+/// How long a fallback answers after the preferred translator failed, so a slow failure does not
+/// hold every sentence. A missing model fails at once and is tried again on the next sentence.
+const RETRY_PREFERRED: Duration = Duration::from_secs(10);
+/// Each request to an online translator may cost money, so unfinished speech is sent less often.
+const NETWORK_PARTIAL_INTERVAL: Duration = Duration::from_millis(1500);
 
 impl TranslatorChain {
     fn new(providers: Vec<(Arc<dyn Translator>, Job)>, target: String) -> Self {
-        Self {
+        let chain = Self {
             providers,
             target,
             active: 0,
             session: None,
-        }
+            retry_preferred_at: Instant::now(),
+            online: Arc::default(),
+        };
+        chain.online.store(chain.is_online(0), Relaxed);
+        chain
+    }
+
+    fn is_online(&self, provider: usize) -> bool {
+        self.providers
+            .get(provider)
+            .is_some_and(|(p, job)| p.location(&job.options) == Location::Network)
+    }
+
+    fn online(&self) -> bool {
+        self.online.load(Relaxed)
     }
 
     /// The same translators with sessions of their own.
     fn twin(&self) -> Self {
-        Self::new(self.providers.clone(), self.target.clone())
+        Self {
+            online: self.online.clone(),
+            ..Self::new(self.providers.clone(), self.target.clone())
+        }
     }
 
     /// Opening early lets a provider load its model before the first word. A failure is not
@@ -285,7 +313,12 @@ impl TranslatorChain {
             return Ok(text.to_owned());
         }
         let mut last = Error::Config("no translator selected".into());
-        for i in self.active..self.providers.len() {
+        let first = if Instant::now() < self.retry_preferred_at {
+            self.active
+        } else {
+            0
+        };
+        for i in first..self.providers.len() {
             let mut attempt = || {
                 if self.session.is_none() || self.active != i {
                     let (provider, job) = &self.providers[i];
@@ -302,9 +335,15 @@ impl TranslatorChain {
                 }
             };
             match attempt() {
-                Ok(t) => return Ok(t),
+                Ok(t) => {
+                    self.online.store(self.is_online(i), Relaxed);
+                    return Ok(t);
+                }
                 Err(e) => {
                     self.session = None;
+                    if i == 0 {
+                        self.retry_preferred_at = retry_preferred_at(&e);
+                    }
                     if let Some(out) = report {
                         out.report(e.clone());
                     }
@@ -316,6 +355,21 @@ impl TranslatorChain {
         self.active = 0;
         Err(last)
     }
+}
+
+fn retry_preferred_at(failure: &Error) -> Instant {
+    if matches!(failure, Error::ModelMissing(_)) {
+        return Instant::now();
+    }
+    Instant::now() + RETRY_PREFERRED
+}
+
+/// Online translators get unfinished speech less often.
+fn partial_interval(planned: Duration, online: bool) -> Duration {
+    if online {
+        return planned.max(NETWORK_PARTIAL_INTERVAL);
+    }
+    planned
 }
 
 fn translation(t: &Transcript, language: &str, text: String) -> Packet {
@@ -482,6 +536,22 @@ mod tests {
         assert!(!same_language("zh-CN", "zh-Hant"));
         assert!(!same_language("en", "id"));
     }
+
+    const PLANNED: Duration = Duration::from_millis(250);
+
+    #[test]
+    fn only_an_online_translator_slows_partials() {
+        assert_eq!(partial_interval(PLANNED, false), PLANNED);
+        assert_eq!(partial_interval(PLANNED, true), NETWORK_PARTIAL_INTERVAL);
+    }
+
+    #[test]
+    fn a_missing_model_is_tried_again_on_the_next_sentence() {
+        let missing = retry_preferred_at(&Error::ModelMissing("en to id".into()));
+        assert!(missing <= Instant::now());
+        let down = retry_preferred_at(&Error::Provider("down".into()));
+        assert!(down > Instant::now() + RETRY_PREFERRED / 2);
+    }
 }
 
 impl Node for TranslateNode {
@@ -512,7 +582,8 @@ impl Node for TranslateNode {
             return Ok(());
         };
         if !t.segment.is_final {
-            self.next = Some(Instant::now() + self.interval);
+            self.next =
+                Some(Instant::now() + partial_interval(self.interval, self.finals.online()));
             partials.send(t);
             return Ok(());
         }

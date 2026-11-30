@@ -105,13 +105,9 @@ impl Session {
             stt.push((p, job(c)));
         }
         let mut translators = Vec::new();
-        let mut partial_interval = plan.partial_interval;
         for c in &plan.translators {
             let p = registry.translator(&c.id)?.clone();
             check_consent(p.as_ref(), &c.options, plan.allow_network)?;
-            if p.location(&c.options) == Location::Network {
-                partial_interval = partial_interval.max(NETWORK_PARTIAL_INTERVAL);
-            }
             translators.push((p, job(c)));
         }
         let sources = plan
@@ -154,7 +150,7 @@ impl Session {
                 Box::new(TranslateNode::new(
                     translators.clone(),
                     plan.target_language.clone(),
-                    partial_interval,
+                    plan.partial_interval,
                 )),
                 &[transcript],
             )?;
@@ -247,8 +243,6 @@ const STOP_LIMIT: Duration = Duration::from_secs(6);
 const TICK: Duration = Duration::from_millis(20);
 /// Sound bars move at this rate, whatever the tick.
 const LEVEL_EVERY: Duration = Duration::from_millis(50);
-/// Each request to an online translator may cost money, so unfinished speech is sent less often.
-const NETWORK_PARTIAL_INTERVAL: Duration = Duration::from_millis(1500);
 const SILENCE_AFTER: Duration = Duration::from_secs(8);
 const RETRY: Duration = Duration::from_secs(1);
 
