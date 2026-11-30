@@ -10,7 +10,12 @@ use std::{
     time::Duration,
 };
 
-use openlang_core::{Error, Result, ports::*, registry::Registry};
+use openlang_core::{
+    Error, Result,
+    auto_language::{Verdict, Votes},
+    ports::*,
+    registry::Registry,
+};
 use openlang_speech_chunks::{ChunkedSession, Heard, Recognizer};
 use whisper_rs::{
     FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperSegment,
@@ -110,7 +115,12 @@ impl SpeechToText for Whisper {
             Listen {
                 state,
                 language,
-                heard: None,
+                utterance: None,
+                checked: false,
+                session: None,
+                settled: false,
+                votes: Votes::new(),
+                languages: (0..=get_lang_max_id()).collect(),
             },
             out,
             Some(PARTIAL_EVERY),
@@ -121,8 +131,18 @@ impl SpeechToText for Whisper {
 struct Listen {
     state: WhisperState,
     language: Option<String>,
-    /// Detected for the current utterance, when no language is fixed.
-    heard: Option<String>,
+    /// With Auto, the current utterance's own language, when it is not the session's.
+    utterance: Option<String>,
+    /// The current utterance's language was detected.
+    checked: bool,
+    /// With Auto, the language this session settled on; utterances are heard in it, so a short
+    /// or fast one is never taken for a neighbouring language.
+    session: Option<String>,
+    /// `session` was confirmed by a sure detection.
+    settled: bool,
+    votes: Votes<()>,
+    /// Every language Whisper knows.
+    languages: Vec<i32>,
 }
 
 /// A partial takes about 80 ms with Metal on an M1 (140 ms at the 90th percentile, all cores
@@ -133,6 +153,31 @@ const PARTIAL_EVERY: Duration = Duration::from_millis(300);
 const SHORTEST: usize = 17_600;
 /// Enough sound to trust the detected language for the rest of the utterance.
 const DETECT_AFTER: usize = 16_000 * 3;
+/// An utterance detected this surely as another language is heard in it before the session
+/// switches, as in a meeting held in several languages (measured: real changes 93 to 100 %).
+const SURE: f32 = 0.9;
+const THREADS: usize = 4;
+
+/// The most likely of `allowed` languages in `samples`, with its chance.
+fn detect_language(
+    state: &mut WhisperState,
+    samples: &[f32],
+    allowed: &[i32],
+    threads: usize,
+) -> Result<Option<Detected>> {
+    state.pcm_to_mel(samples, threads).map_err(failed)?;
+    let (_, chances) = state.lang_detect(0, threads).map_err(failed)?;
+    let best = allowed
+        .iter()
+        .filter_map(|&id| Some((id, *chances.get(usize::try_from(id).ok()?)?)))
+        .max_by(|a, b| a.1.total_cmp(&b.1));
+    Ok(best.and_then(|(id, confidence)| {
+        Some(Detected {
+            language: get_lang_str(id)?.to_owned(),
+            confidence,
+        })
+    }))
+}
 
 /// Whisper encodes a 30 s window, 1500 positions, whatever the audio. Encoding only what was
 /// heard, plus a margin, makes a short utterance several times faster.
@@ -183,9 +228,76 @@ fn looping(segment: &WhisperSegment) -> bool {
     count >= SHORTEST_LOOP && ids.len() * 10 < count * 3
 }
 
+/// Text up to where a run of one to four words starts repeating itself four times or more,
+/// the way Whisper loops on sound it cannot make out. A loop usually follows real words.
+fn before_loop(text: &str) -> &str {
+    const TIMES: usize = 4;
+    let words: Vec<(usize, String)> = text
+        .split_whitespace()
+        .map(|w| {
+            let end = w.as_ptr() as usize - text.as_ptr() as usize + w.len();
+            let key = w
+                .chars()
+                .filter(|c| c.is_alphanumeric())
+                .flat_map(char::to_lowercase)
+                .collect();
+            (end, key)
+        })
+        .collect();
+    for start in 0..words.len() {
+        for n in 1..=4 {
+            let first = &words[start..(start + n).min(words.len())];
+            let repeats = (1..TIMES).all(|k| {
+                words
+                    .get(start + k * n..start + (k + 1) * n)
+                    .is_some_and(|w| w.iter().zip(first).all(|(a, b)| a.1 == b.1))
+            });
+            if first.len() == n && repeats {
+                return &text[..first[n - 1].0];
+            }
+        }
+    }
+    text
+}
+
+impl Listen {
+    /// Names the utterance's language from enough of it; a final also votes on the session's.
+    fn detect(&mut self, samples: &[f32], is_final: bool) -> Result<()> {
+        self.checked = true;
+        let Some(found) = detect_language(&mut self.state, samples, &self.languages, THREADS)?
+        else {
+            return Ok(());
+        };
+        if is_final {
+            match self
+                .votes
+                .hear(&found, (), self.session.as_deref(), self.settled)
+            {
+                Verdict::Wait => {}
+                Verdict::Agreed => self.settled = true,
+                Verdict::Switch(language, ()) => {
+                    self.session = Some(language);
+                    self.settled = true;
+                }
+            }
+        }
+        self.utterance = match &self.session {
+            None => Some(found.language),
+            Some(session) if *session != found.language && found.confidence >= SURE => {
+                Some(found.language)
+            }
+            Some(_) => None,
+        };
+        Ok(())
+    }
+}
+
 impl Recognizer for Listen {
     fn recognize(&mut self, samples: &[f32], is_final: bool) -> Result<Heard> {
         let heard_enough = samples.len() >= DETECT_AFTER;
+        if self.language.is_none() && heard_enough && (is_final || !self.checked) {
+            self.detect(samples, is_final)?;
+        }
         let mut padded;
         let samples = if samples.len() < SHORTEST {
             padded = samples.to_vec();
@@ -195,12 +307,13 @@ impl Recognizer for Listen {
             samples
         };
         let mut p = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
-        // Detecting runs the encoder twice, and partials of one utterance must not switch language.
-        // A final detects again on the whole window: a partial's short window can guess wrong.
-        let heard = self.heard.clone().filter(|_| !is_final);
-        let known = self.language.clone().or(heard);
+        let known = self
+            .language
+            .clone()
+            .or_else(|| self.utterance.clone())
+            .or_else(|| self.session.clone());
         p.set_language(Some(known.as_deref().unwrap_or("auto")));
-        p.set_n_threads(4);
+        p.set_n_threads(THREADS as i32);
         // Only partials: a final on a short window can lose words.
         if !is_final {
             p.set_audio_ctx(audio_ctx(samples.len()));
@@ -218,8 +331,13 @@ impl Recognizer for Listen {
         let text = self
             .state
             .as_iter()
-            .filter(|s| spoken(s) && !looping(s))
-            .map(|s| s.to_string())
+            .filter(|s| spoken(s))
+            .filter_map(|s| {
+                let text = s.to_string();
+                let kept = before_loop(&text);
+                // A loop with no words before it says nothing.
+                (kept.len() < text.len() || !looping(&s)).then(|| kept.to_owned())
+            })
             .collect();
         let language = match (&self.language, known) {
             (Some(_), _) => None,
@@ -227,10 +345,41 @@ impl Recognizer for Listen {
             (None, None) => get_lang_str(self.state.full_lang_id_from_state()).map(str::to_owned),
         };
         if is_final {
-            self.heard = None;
-        } else if heard_enough {
-            self.heard.clone_from(&language);
+            self.utterance = None;
+            self.checked = false;
         }
         Ok(Heard { text, language })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::before_loop;
+
+    #[test]
+    fn a_loop_keeps_the_words_before_it() {
+        assert_eq!(
+            before_loop(" Wait, wait, wait, wait, wait, wait,"),
+            " Wait,"
+        );
+        assert_eq!(
+            before_loop(" I don't have the streams again. I can I can I can I can I can"),
+            " I don't have the streams again. I can"
+        );
+        assert_eq!(
+            before_loop(" Wait. But you. But you. But you. But you. But you."),
+            " Wait. But you."
+        );
+    }
+
+    #[test]
+    fn speech_that_repeats_a_little_stays_whole() {
+        for text in [
+            " No, no, no, that is not it.",
+            " Very very very good.",
+            " Did you finish the report for the meeting tomorrow morning?",
+        ] {
+            assert_eq!(before_loop(text), text);
+        }
     }
 }

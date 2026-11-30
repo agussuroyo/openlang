@@ -415,3 +415,45 @@ fn a_hint_the_recognizer_cannot_hear_is_ignored() {
     r.speak(2);
     assert!(r.opened().is_empty());
 }
+
+fn found(language: &str, confidence: f32) -> Detected {
+    Detected {
+        language: language.into(),
+        confidence,
+    }
+}
+
+#[test]
+fn one_sure_answer_sets_the_language_and_a_switch_needs_two() {
+    use openlang_core::auto_language::{Verdict, Votes};
+    let mut votes = Votes::new();
+    assert_eq!(votes.hear(&found("ms", 0.4), 0, None, false), Verdict::Wait);
+    assert_eq!(
+        votes.hear(&found("id", 0.7), 1, None, false),
+        Verdict::Switch("id".into(), 1)
+    );
+    assert_eq!(
+        votes.hear(&found("id", 0.9), 2, Some("id"), true),
+        Verdict::Agreed
+    );
+    // A neighbouring language once, even sure, does not move a settled one.
+    assert_eq!(
+        votes.hear(&found("ms", 0.8), 3, Some("id"), true),
+        Verdict::Wait
+    );
+    assert!(votes.pending());
+    // An unsure answer in between starts the count again.
+    assert_eq!(
+        votes.hear(&found("ms", 0.3), 4, Some("id"), true),
+        Verdict::Wait
+    );
+    assert!(!votes.pending());
+    assert_eq!(
+        votes.hear(&found("en", 0.8), 5, Some("id"), true),
+        Verdict::Wait
+    );
+    assert_eq!(
+        votes.hear(&found("en", 0.8), 6, Some("id"), true),
+        Verdict::Switch("en".into(), 5)
+    );
+}
