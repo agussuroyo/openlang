@@ -37,17 +37,24 @@ runs:
         vulkan_version: 1.4.341.0
         cache: true
 
-    # The cache restores next to the workspace, on C: or D: by runner, and the action only looks
-    # on C:.
-    - name: Vulkan SDK on D
-      if: runner.os == 'Windows' && env.VULKAN_SDK == ''
-      shell: bash
+    # The SDK lands next to the workspace, on C: or D: by runner, while the action and the cached
+    # whisper.cpp build (CMakeCache.txt) keep one absolute path: a junction makes both lead to it.
+    - name: Vulkan SDK on C and D
+      if: runner.os == 'Windows'
+      shell: pwsh
       run: |
-        sdk=$(ls -d /d/VulkanSDK/*/ 2>/dev/null | head -1)
-        if [ -z "$sdk" ]; then echo "Vulkan SDK not found on C: or D:"; exit 1; fi
-        sdk=$(cygpath -w "$sdk")
-        echo "VULKAN_SDK=${sdk%\\}" >> "$GITHUB_ENV"
-        echo "${sdk%\\}\\Bin" >> "$GITHUB_PATH"
+        $found = 'C:\VulkanSDK', 'D:\VulkanSDK' |
+          Where-Object { (Test-Path $_) -and -not (Get-Item $_).LinkType } |
+          Select-Object -Last 1
+        if (-not $found) { throw 'Vulkan SDK not found on C: or D:' }
+        foreach ($drive in 'C:', 'D:') {
+          if ((Test-Path "$drive\") -and -not (Test-Path "$drive\VulkanSDK")) {
+            New-Item -ItemType Junction -Path "$drive\VulkanSDK" -Target $found | Out-Null
+          }
+        }
+        $sdk = (Get-ChildItem 'C:\VulkanSDK' -Directory | Select-Object -First 1).FullName
+        "VULKAN_SDK=$sdk" >> $env:GITHUB_ENV
+        "$sdk\Bin" >> $env:GITHUB_PATH
 
     # Shipped next to the app, so it starts on a PC without a Vulkan driver and falls back to
     # the CPU. The tests run against it too, without any driver installed.

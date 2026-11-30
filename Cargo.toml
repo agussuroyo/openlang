@@ -14,6 +14,7 @@ openlang-core = { path = "crates/core" }
 openlang-apple-bridge = { path = "crates/apple-bridge" }
 openlang-audio-coreaudio = { path = "crates/audio-coreaudio" }
 openlang-audio-cpal = { path = "crates/audio-cpal" }
+openlang-audio-dialogue = { path = "crates/audio-dialogue" }
 openlang-audio-dsp = { path = "crates/audio-dsp" }
 openlang-contract = { path = "crates/contract" }
 openlang-models = { path = "crates/models" }
@@ -45,4 +46,20 @@ opt-level = 3
 
 # whisper.cpp follows this level (cmake Release), so tests and `make dev` hear as fast as the app.
 [profile.dev.package.whisper-rs-sys]
+opt-level = 3
+
+# DeepFilterNet runs every 10 ms of audio; unoptimized it falls behind real time.
+[profile.dev.package.deep-filter-rt]
+opt-level = 3
+[profile.dev.package.tract-core]
+opt-level = 3
+[profile.dev.package.tract-linalg]
+opt-level = 3
+[profile.dev.package.tract-data]
+opt-level = 3
+[profile.dev.package.ndarray]
+opt-level = 3
+[profile.dev.package.rustfft]
+opt-level = 3
+[profile.dev.package.realfft]
 opt-level = 3

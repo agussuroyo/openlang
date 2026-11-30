@@ -145,9 +145,21 @@ impl Session {
         for source in sources {
             let origin = source.origin();
             let mut b = GraphBuilder::default();
-            let audio = b.root(Box::new(TransformNode::new(
-                resampler.create(AudioFormat::SPEECH),
-            )))?;
+            let audio = match &registry.enhancer {
+                Some(enhancer) => {
+                    let raw = b.root(Box::new(TransformNode::new(
+                        resampler.create(enhancer.format()),
+                    )))?;
+                    let lifted = b.add(Box::new(EnhanceNode::new(enhancer.clone())), &[raw])?;
+                    b.add(
+                        Box::new(TransformNode::new(resampler.create(AudioFormat::SPEECH))),
+                        &[lifted],
+                    )?
+                }
+                None => b.root(Box::new(TransformNode::new(
+                    resampler.create(AudioFormat::SPEECH),
+                )))?,
+            };
             let voice = b.add(Box::new(VoiceNode::new(registry.voice.clone())), &[audio])?;
             let transcript = b.add(
                 Box::new(SttNode::new(stt.clone(), detection.clone(), origin)),

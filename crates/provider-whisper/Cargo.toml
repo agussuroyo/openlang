@@ -20,3 +20,4 @@ whisper-rs = { version = "0.16", features = ["vulkan"] }
 [dev-dependencies]
 openlang-contract.workspace = true
 openlang-provider-bergamot.workspace = true
+openlang-audio-dialogue.workspace = true

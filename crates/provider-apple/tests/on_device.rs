@@ -97,6 +97,7 @@ fn run() {
             translator: registry.translator("apple-translate").unwrap().clone(),
             detection,
             voice: whisper.voice.clone(),
+            enhancer: None,
         };
         let report = contract::latency(&engines, &job, &talk, stress);
         println!("{case}: {report:#?}");

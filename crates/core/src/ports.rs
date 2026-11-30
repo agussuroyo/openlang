@@ -150,6 +150,20 @@ pub trait DetectorSession: Send {
     fn detect(&mut self, samples: &[f32]) -> Result<Option<Detected>>;
 }
 
+/// Lifts voices out of music and effects before speech is looked for.
+pub trait Enhancer: Provider {
+    /// Mono at the rate the model works in; the session converts to it.
+    fn format(&self) -> AudioFormat;
+    fn open(&self) -> Result<Box<dyn EnhanceSession>>;
+}
+
+pub trait EnhanceSession: Send {
+    /// Audio in `Enhancer::format`, in order. Returns as many samples as it was given over the
+    /// whole stream, a little late; `flush` returns the rest.
+    fn process(&mut self, samples: &[f32]) -> Result<Vec<f32>>;
+    fn flush(&mut self) -> Result<Vec<f32>>;
+}
+
 /// Tells speech from music, effects and silence, for every recognizer.
 pub trait VoiceDetector: Provider {
     fn open(&self) -> Result<Box<dyn VoiceSession>>;

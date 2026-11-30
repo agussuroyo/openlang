@@ -181,6 +181,7 @@ fn whisper_and_bergamot_keep_up_with_speech() {
     let mut registry = Registry::default();
     openlang_provider_whisper::register(&mut registry, models.clone());
     openlang_provider_bergamot::register(&mut registry, models);
+    openlang_audio_dialogue::register(&mut registry);
     let job = Job {
         source: Some("en-US".into()),
         target: "id".into(),
@@ -191,6 +192,7 @@ fn whisper_and_bergamot_keep_up_with_speech() {
         translator: registry.translator("bergamot").unwrap().clone(),
         detection: None,
         voice: registry.voice.clone(),
+        enhancer: registry.enhancer.clone(),
     };
     // Whisper detects the language itself, so Auto needs no hint.
     let auto = Engines {
@@ -232,13 +234,19 @@ fn whisper_and_bergamot_keep_up_with_speech() {
                 conversation(false).with_music(-6.0),
             )
         },
+        // Daniel, 12 dB under the others, sits about 6 dB under the music: dialogue extraction
+        // lifts him out of it.
+        Case {
+            recall: conversation_recall.clone(),
+            ..Case::over_music(
+                "soft voice under louder music",
+                &auto,
+                conversation(true).with_music(-6.0),
+            )
+        },
     ] {
         case.check(&job);
     }
-    // Known limit, measured and not asserted: Daniel sits about 6 dB under the music here, and
-    // the voice detector does not hear him.
-    let soft = contract::latency(&auto, &job, &conversation(true).with_music(-6.0), false);
-    println!("soft voice under louder music (known limit): {soft:#?}");
     // Music alone is nobody talking.
     let music = contract::soundtrack(16_000 * 12);
     let heard = contract::transcribe(&engines, &job, &music);
