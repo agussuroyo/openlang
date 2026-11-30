@@ -36,10 +36,10 @@ const fn frames(ms: usize) -> usize {
 const PRE_ROLL: usize = RATE * 3 / 10;
 /// A pause this long ends an utterance.
 const PAUSE: usize = frames(600);
-/// Once someone has talked this long, a shorter pause ends the utterance too: conversation turns
-/// and one speaker's sentences are often only a few hundred milliseconds apart.
-const TALKING: usize = RATE * 4;
-const TURN_PAUSE: usize = frames(220);
+/// Once someone has talked this long, a shorter pause ends the utterance too: turns in a
+/// conversation are farther apart than the pauses inside one speaker's sentences.
+const TALKING: usize = RATE * 3 / 2;
+const TURN_PAUSE: usize = frames(300);
 const MIN_SPEECH: usize = frames(160);
 const LONGEST: usize = RATE * 12;
 /// A long utterance is cut at the least speech-like frame of its last stretch, so words stay
@@ -555,15 +555,15 @@ mod tests {
     #[test]
     fn a_quick_turn_ends_a_long_utterance_but_not_a_short_one() {
         let audio = voice(9_000);
-        // Talk from 0 s, a 300 ms gap at 2 s and another at 5 s.
+        // Talk from 0 s, a 350 ms gap at 1 s and another at 5 s.
         let gap = |at: usize| {
-            (RATE * 2..RATE * 23 / 10).contains(&at) || (RATE * 5..RATE * 53 / 10).contains(&at)
+            (RATE..RATE * 135 / 100).contains(&at) || (RATE * 5..RATE * 535 / 100).contains(&at)
         };
         let mut c = Cutter::new(None);
         let cuts = marked(&mut c, &audio, |at| if gap(at) { 0.1 } else { 0.9 });
         let ends: Vec<usize> = cuts.iter().filter(|c| c.is_final).map(|c| c.end).collect();
         assert_eq!(ends.len(), 1, "{ends:?}");
-        assert!(ends[0] > RATE * 5 && ends[0] < RATE * 53 / 10, "{ends:?}");
+        assert!(ends[0] > RATE * 5 && ends[0] < RATE * 535 / 100, "{ends:?}");
     }
 
     struct Slow;

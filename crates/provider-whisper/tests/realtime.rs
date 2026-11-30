@@ -200,9 +200,9 @@ fn whisper_and_bergamot_keep_up_with_speech() {
         }),
         ..engines.clone()
     };
-    // One word in a short turn may go. Daniel speaks 12 dB under the others and Moira starts
-    // over Fred's last words.
-    let conversation_recall = vec![0.85; CONVERSATION.len()];
+    // One word in a short turn may go. Moira starts over Fred's last words: two voices at once
+    // are written as one, so those two turns may lose two.
+    let conversation_recall = vec![0.85, 0.85, 0.85, 0.75, 0.75, 0.85];
     for case in [
         Case::new("en", &engines, monologue()),
         Case {
