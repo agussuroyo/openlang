@@ -57,8 +57,13 @@ fn whisper_and_bergamot_keep_up_with_speech() {
             report.partial_lag.median < contract::budget(600),
             "{report:#?}"
         );
+        // Both include 300 ms of sound before speech.
         assert!(
-            report.first_text.median < contract::budget(1500),
+            report.first_original.median < contract::budget(1000),
+            "{report:#?}"
+        );
+        assert!(
+            report.first_text.median < contract::budget(1000),
             "{report:#?}"
         );
     }

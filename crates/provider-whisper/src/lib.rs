@@ -111,7 +111,7 @@ impl SpeechToText for Whisper {
                 heard: None,
             },
             out,
-            Some(Duration::from_millis(500)),
+            Some(PARTIAL_EVERY),
         )))
     }
 }
@@ -122,6 +122,10 @@ struct Listen {
     /// Detected for the current utterance, when no language is fixed.
     heard: Option<String>,
 }
+
+/// A partial takes about 80 ms with Metal on an M1 (140 ms at the 90th percentile, all cores
+/// busy). A slower machine skips partials instead of falling behind.
+const PARTIAL_EVERY: Duration = Duration::from_millis(300);
 
 /// Whisper rejects anything shorter than a second.
 const SHORTEST: usize = 17_600;
