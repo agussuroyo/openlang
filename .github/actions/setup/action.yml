@@ -37,15 +37,22 @@ runs:
         vulkan_version: 1.4.341.0
         cache: true
 
-    # The cache restores next to the workspace, on C: or D: by runner, and the action only looks
-    # on C:.
-    - name: Vulkan SDK on D
-      if: runner.os == 'Windows' && env.VULKAN_SDK == ''
+    # The SDK lands next to the workspace, on C: or D: by runner, while the action and the cached
+    # whisper.cpp build (CMakeCache.txt) keep one absolute path: a junction makes both lead to it.
+    - name: Vulkan SDK on C and D
+      if: runner.os == 'Windows'
       shell: bash
       run: |
-        sdk=$(ls -d /d/VulkanSDK/*/ 2>/dev/null | head -1)
-        if [ -z "$sdk" ]; then echo "Vulkan SDK not found on C: or D:"; exit 1; fi
-        sdk=$(cygpath -w "$sdk")
+        found=
+        for drive in c d; do [ -d "/$drive/VulkanSDK" ] && [ ! -L "/$drive/VulkanSDK" ] && found=$drive; done
+        if [ -z "$found" ]; then echo "Vulkan SDK not found on C: or D:"; exit 1; fi
+        for drive in c d; do
+          if [ -d "/$drive" ] && [ ! -e "/$drive/VulkanSDK" ]; then
+            to=$(echo "$drive" | tr a-z A-Z) from=$(echo "$found" | tr a-z A-Z)
+            cmd //c mklink /J "$to:\\VulkanSDK" "$from:\\VulkanSDK"
+          fi
+        done
+        sdk=$(cygpath -w "$(ls -d /c/VulkanSDK/*/ | head -1)")
         echo "VULKAN_SDK=${sdk%\\}" >> "$GITHUB_ENV"
         echo "${sdk%\\}\\Bin" >> "$GITHUB_PATH"
 
