@@ -1,5 +1,6 @@
 //! Automatic spoken language for recognizers that cannot detect it: a detector names the
-//! language, then the recognizer opens for it.
+//! language, then the recognizer opens for it. With a hint, the recognizer opens at once in the
+//! language heard last time, and the detector only corrects it.
 
 use std::{
     collections::{BTreeSet, VecDeque},
@@ -55,6 +56,14 @@ struct Vote {
     times: u32,
 }
 
+/// What Auto language needs besides the recognizer.
+#[derive(Clone)]
+pub struct Detection {
+    pub detector: Arc<dyn LanguageDetector>,
+    /// The language heard last time. Recognition starts in it before the first detection.
+    pub hint: Option<String>,
+}
+
 /// Auto was asked for, and the recognizer cannot do it itself.
 pub fn needs_detector(stt: &dyn Provider, job: &Job) -> bool {
     job.source.is_none() && !stt.languages().can_detect
@@ -103,6 +112,8 @@ pub struct AutoLanguage {
     first_at: Option<Duration>,
     /// Language, votes, and where the first window that voted for it began.
     candidate: Option<(String, u32, Duration)>,
+    /// The detector agreed with the recognizer's language, which may have been only a hint.
+    confirmed: bool,
     requests: SyncSender<(Duration, Vec<f32>)>,
     answers: Receiver<(Duration, Result<Option<Detected>>)>,
 }
@@ -119,7 +130,7 @@ impl AutoLanguage {
     pub fn open(
         provider: Arc<dyn SpeechToText>,
         job: Job,
-        detector: &dyn LanguageDetector,
+        detection: &Detection,
         out: SttOutput,
     ) -> Result<Self> {
         let allowed: BTreeSet<String> = provider
@@ -128,7 +139,11 @@ impl AutoLanguage {
             .iter()
             .map(|t| primary(t).to_owned())
             .collect();
-        let mut detection = detector.open(allowed.into_iter().collect())?;
+        let hint = detection
+            .hint
+            .clone()
+            .filter(|h| allowed.contains(primary(h)));
+        let mut detection = detection.detector.open(allowed.into_iter().collect())?;
         // One request at a time: a busy detector skips windows instead of falling behind.
         // No queue either, so every answer is about the newest window.
         let (requests, inbox) = sync_channel::<(Duration, Vec<f32>)>(0);
@@ -140,7 +155,7 @@ impl AutoLanguage {
                 }
             }
         });
-        Ok(Self {
+        let mut auto = Self {
             provider,
             job,
             out,
@@ -156,9 +171,15 @@ impl AutoLanguage {
             since_detection: 0,
             first_at: None,
             candidate: None,
+            confirmed: true,
             requests,
             answers,
-        })
+        };
+        if let Some(hint) = hint {
+            auto.confirmed = false;
+            auto.switch(hint, Duration::ZERO);
+        }
+        Ok(auto)
     }
 
     fn listen(&mut self, chunk: &AudioChunk) {
@@ -166,8 +187,9 @@ impl AutoLanguage {
         let excess = self.window.len().saturating_sub(WINDOW);
         self.window.drain(..excess);
         self.since_detection += chunk.samples.len();
-        let locked =
-            self.candidate.is_none() && (self.recognizer.is_some() || self.opening.is_some());
+        let locked = self.confirmed
+            && self.candidate.is_none()
+            && (self.recognizer.is_some() || self.opening.is_some());
         let step = if locked { LOCKED_STEP } else { STEP };
         if self.since_detection < step || self.window.len() < WINDOW {
             return;
@@ -197,13 +219,18 @@ impl AutoLanguage {
         if self.opening.is_some() {
             return;
         }
-        let rule = if self.recognizer.is_some() {
+        // A hint is not known yet, so one sure answer replaces it, as when nothing is open.
+        let rule = if self.recognizer.is_some() && self.confirmed {
             SWITCH
         } else {
             FIRST
         };
-        let current = lock(&self.current).language.clone();
-        if found.language == current || found.confidence < rule.confidence {
+        if found.confidence < rule.confidence {
+            self.candidate = None;
+            return;
+        }
+        if found.language == lock(&self.current).language {
+            self.confirmed = true;
             self.candidate = None;
             return;
         }
@@ -216,6 +243,7 @@ impl AutoLanguage {
             return;
         }
         self.candidate = None;
+        self.confirmed = true;
         self.switch(found.language, from);
     }
 

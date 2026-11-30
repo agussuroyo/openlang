@@ -19,7 +19,7 @@ fn main() {
 #[cfg(target_os = "macos")]
 fn run() {
     use openlang_contract as contract;
-    use openlang_core::{ports::*, registry::Registry};
+    use openlang_core::{auto_language::Detection, ports::*, registry::Registry};
     use std::sync::Arc;
 
     let mut registry = Registry::default();
@@ -81,20 +81,27 @@ fn run() {
     let models = std::env::temp_dir().join("openlang-test-models");
     let mut whisper = Registry::default();
     openlang_provider_whisper::register(&mut whisper, models);
-    for (detector, stress) in [
-        (None, false),
-        (None, true),
-        (whisper.detector.clone(), false),
+    let auto = |hint: Option<&str>| {
+        whisper.detector.clone().map(|detector| Detection {
+            detector,
+            hint: hint.map(str::to_owned),
+        })
+    };
+    for (case, detection, stress) in [
+        ("en", None, false),
+        ("en, busy", None, true),
+        ("auto", auto(None), false),
+        ("auto, heard en last time", auto(Some("en")), false),
     ] {
         let report = contract::latency(
             registry.stt("apple-speech").unwrap().clone(),
             registry.translator("apple-translate").unwrap().clone(),
-            detector.clone(),
+            detection,
             &job,
             &talk,
             stress,
         );
-        println!("auto {}, stress {stress}: {report:#?}", detector.is_some());
+        println!("{case}: {report:#?}");
     }
     let bad = Job {
         source: Some("tlh".into()),

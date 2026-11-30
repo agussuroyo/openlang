@@ -41,6 +41,8 @@ pub struct Engine {
     status: Mutex<Status>,
     /// Held while starting or stopping, so the two never overlap.
     session: Mutex<Option<Session>>,
+    /// The language of the last final transcript of the running session.
+    heard: Arc<Mutex<Option<String>>>,
     app: AppHandle,
 }
 
@@ -65,6 +67,21 @@ impl EventSink for Windows {
     }
 }
 
+/// Keeps the language of each final transcript.
+struct HeardLanguage(Arc<Mutex<Option<String>>>);
+
+impl EventSink for HeardLanguage {
+    fn accept(&self, event: &SessionEvent) -> Result<()> {
+        if let EventBody::Transcript(t) = &event.body
+            && t.segment.is_final
+            && t.language != "und"
+        {
+            *lock(&self.0) = Some(t.language.clone());
+        }
+        Ok(())
+    }
+}
+
 impl Engine {
     pub fn new(
         app: AppHandle,
@@ -81,6 +98,7 @@ impl Engine {
             writing: Mutex::new(()),
             status: Mutex::new(Status::Idle),
             session: Mutex::new(None),
+            heard: Arc::default(),
             app,
         }
     }
@@ -142,7 +160,10 @@ impl Engine {
         Session::start(
             &self.registry,
             &plan,
-            vec![Arc::new(Windows(self.app.clone()))],
+            vec![
+                Arc::new(Windows(self.app.clone())),
+                Arc::new(HeardLanguage(self.heard.clone())),
+            ],
             &[],
         )
     }
@@ -170,12 +191,24 @@ impl Engine {
     }
 
     pub fn stop(&self) {
-        let mut session = lock(&self.session);
-        if let Some(s) = session.take() {
-            self.set_status(Status::Stopping);
-            s.stop();
+        {
+            let mut session = lock(&self.session);
+            if let Some(s) = session.take() {
+                self.set_status(Status::Stopping);
+                s.stop();
+            }
+            self.set_status(Status::Idle);
         }
-        self.set_status(Status::Idle);
+        self.remember_heard_language();
+    }
+
+    /// Next time Auto starts in it. Outside the session lock, which `update` takes.
+    fn remember_heard_language(&self) {
+        let Some(language) = lock(&self.heard).take() else {
+            return;
+        };
+        // Not saving only costs the head start next time.
+        let _ = self.update(|s| s.heard_language = Some(language));
     }
 
     pub fn toggle(&self) {

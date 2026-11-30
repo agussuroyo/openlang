@@ -29,6 +29,7 @@ export type IslandMode = 'always' | 'hide_listening' | 'problems';
 export interface Settings {
   sources: string[];
   source_language: string | null;
+  heard_language: string | null;
   target_language: string;
   stt: string[];
   translators: string[];

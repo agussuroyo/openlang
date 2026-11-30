@@ -10,6 +10,7 @@ use std::{
 
 use openlang_core::{
     Result,
+    auto_language::Detection,
     domain::*,
     ports::*,
     realtime::{self, AudioReader},
@@ -201,28 +202,28 @@ pub struct Report {
 }
 
 /// Plays `samples` in real time through a whole session, as the app runs it, and measures what
-/// a listener waits for. `stress` keeps every core busy meanwhile. With a `detector` the spoken
+/// a listener waits for. `stress` keeps every core busy meanwhile. With a `detection` the spoken
 /// language is Auto; `job.source` is then only used to make the providers ready.
 pub fn latency(
     stt: Arc<dyn SpeechToText>,
     translator: Arc<dyn Translator>,
-    detector: Option<Arc<dyn LanguageDetector>>,
+    detection: Option<Detection>,
     job: &Job,
     samples: &[f32],
     stress: bool,
 ) -> Report {
     make_ready(stt.as_ref(), job);
     make_ready(translator.as_ref(), job);
-    if let Some(detector) = &detector {
-        make_ready(detector.as_ref(), job);
+    if let Some(d) = &detection {
+        make_ready(d.detector.as_ref(), job);
     }
-    let source_language = if detector.is_some() {
-        None
-    } else {
-        job.source.clone()
+    let source_language = match &detection {
+        Some(_) => None,
+        None => job.source.clone(),
     };
+    let language_hint = detection.as_ref().and_then(|d| d.hint.clone());
     let mut registry = Registry {
-        detector,
+        detector: detection.map(|d| d.detector),
         ..Registry::default()
     };
     registry.sources.push(Arc::new(Player {
@@ -244,6 +245,7 @@ pub fn latency(
         stt: vec![choice(stt.descriptor().id)],
         translators: vec![choice(translator.descriptor().id)],
         source_language,
+        language_hint,
         target_language: job.target.clone(),
         allow_network: false,
         partial_interval: Duration::from_millis(250),

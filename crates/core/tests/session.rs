@@ -262,6 +262,7 @@ fn plan(stt: &[&str], translators: &[&str]) -> Plan {
         stt: stt.iter().map(choice).collect(),
         translators: translators.iter().map(choice).collect(),
         source_language: Some("en-US".into()),
+        language_hint: None,
         target_language: "id".into(),
         allow_network: false,
         partial_interval: Duration::from_millis(10),
