@@ -1,8 +1,7 @@
 // Movie style subtitles: only the newest segment, its original above its translation.
 // Plain objects, not React state: partials arrive many times a second and only two text nodes change.
 const QUIET_AFTER = 6000; // ms with nothing new
-const KEEP = 40; // originals kept while their translation is on the way
-const WAIT_TRANSLATION = 1500; // ms a newer original waits for its translation before it is shown alone
+const KEEP = 40; // segments remembered, so a late result of an older one is known
 
 interface Lines {
   original: HTMLElement;
@@ -15,10 +14,8 @@ export function subtitles({ original, translation }: Lines, onQuiet: (quiet: boo
   // and microphone) interleave, and a late result of an older segment must not pull the caption back.
   const order = new Map<string, number>(); // segment id -> sequence number
   let current: string | null = null;
-  let lead: 'original' | 'translation' = 'translation';
+  let translated = true;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let waiting: ReturnType<typeof setTimeout> | undefined;
-  let latest: string | null = null;
   let seq = 0;
 
   function rank(id: string): number {
@@ -50,39 +47,24 @@ export function subtitles({ original, translation }: Lines, onQuiet: (quiet: boo
   }
 
   return {
-    /** Translation leads unless only the original is shown, so both lines stay on the same sentence. */
+    /** Translations are shown unless only the original is. */
     follow(mode: string) {
-      lead = mode === 'original' ? 'original' : 'translation';
+      translated = mode !== 'original';
     },
     heard(id: string, text: string) {
       originals.set(id, text);
       if (originals.size > KEEP) originals.delete(originals.keys().next().value as string);
-      if (older(id)) return;
-      if (lead === 'original' || id === current) {
-        show(id);
-        return;
-      }
-      // A slow or failed translation must not leave the caption on the previous sentence.
-      latest = id;
-      waiting ??= setTimeout(() => {
-        waiting = undefined;
-        if (latest !== null && latest !== current && !older(latest)) show(latest);
-      }, WAIT_TRANSLATION);
+      // Shown at once; the translation line stays empty until this sentence's own translation.
+      if (!older(id)) show(id);
     },
     said(id: string, text: string) {
-      if (lead === 'original' || older(id)) return;
-      if (latest === null || rank(id) >= (order.get(latest) ?? 0)) {
-        clearTimeout(waiting);
-        waiting = undefined;
-      }
+      if (!translated || older(id)) return;
       show(id);
       translation.textContent = text;
     },
     clear() {
       clearTimeout(timer);
-      clearTimeout(waiting);
-      waiting = undefined;
-      latest = current = null;
+      current = null;
       originals.clear();
       order.clear();
       original.textContent = translation.textContent = '';
@@ -90,7 +72,6 @@ export function subtitles({ original, translation }: Lines, onQuiet: (quiet: boo
     },
     dispose() {
       clearTimeout(timer);
-      clearTimeout(waiting);
     },
   };
 }
