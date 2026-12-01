@@ -339,7 +339,9 @@ impl AutoLanguage {
         let provider = self.provider.clone();
         let (answer, done) = channel();
         std::thread::spawn(move || {
-            let opened = prepare(provider.as_ref(), &job).and_then(|()| provider.open(&job, out));
+            let opened = provider
+                .ensure(&job, &Progress::silent())
+                .and_then(|()| provider.open(&job, out));
             // Nobody waits any more: the session stopped first.
             if let Err(SendError(Ok(mut late))) = answer.send(opened) {
                 let _ = late.finish();
@@ -485,13 +487,6 @@ fn output(current: &Arc<Mutex<Current>>, out: SttOutput) -> SttOutput {
             None => out(update),
         }
     })
-}
-
-fn prepare(provider: &dyn SpeechToText, job: &Job) -> Result<()> {
-    if matches!(provider.readiness(job), Readiness::NeedsDownload { .. }) {
-        provider.prepare(job, &Progress::silent())?;
-    }
-    Ok(())
 }
 
 fn end(chunk: &AudioChunk) -> Duration {

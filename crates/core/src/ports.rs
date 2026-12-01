@@ -115,6 +115,13 @@ pub trait Provider: Send + Sync {
     fn prepare(&self, _job: &Job, _progress: &Progress) -> Result<()> {
         Ok(())
     }
+    /// Downloads what `readiness` asks for, if anything, then says whether it is ready.
+    fn ensure(&self, job: &Job, progress: &Progress) -> Result<()> {
+        if matches!(self.readiness(job), Readiness::NeedsDownload { .. }) {
+            self.prepare(job, progress)?;
+        }
+        self.readiness(job).into_result()
+    }
     /// True when `prepare` stops on `Progress::halt`.
     fn can_halt(&self) -> bool {
         false

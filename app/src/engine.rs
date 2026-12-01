@@ -286,33 +286,30 @@ impl Engine {
 
     /// A download that pauses is kept with its job, so Cancel later throws away this one.
     fn prepare(&self, provider: Arc<dyn Provider>, job: &Job, halt: &HaltFlag) -> Result<()> {
-        let readiness = provider.readiness(job);
-        if !matches!(readiness, Readiness::NeedsDownload { .. }) {
-            return readiness.into_result();
-        }
         let name = provider.descriptor().name.to_owned();
         let can_halt = provider.can_halt();
-        let reached = Cell::new(0.0);
+        let reached = Cell::new(None);
         let report = |progress| {
-            reached.set(progress);
+            reached.set(Some(progress));
             self.set_status(Status::Preparing {
                 name: name.clone(),
                 progress,
                 can_halt,
             });
         };
-        let prepared = provider.prepare(job, &Progress::new(&report, halt));
+        let prepared = provider.ensure(job, &Progress::new(&report, halt));
         if let Err(Error::Paused(_)) = prepared {
             self.start_download.pause(Paused {
                 provider: provider.clone(),
                 job: job.clone(),
                 name: name.clone(),
-                progress: reached.get(),
+                progress: reached.get().unwrap_or(0.0),
             });
         }
-        prepared?;
-        self.set_status(Status::Starting);
-        provider.readiness(job).into_result()
+        if prepared.is_ok() && reached.get().is_some() {
+            self.set_status(Status::Starting);
+        }
+        prepared
     }
 
     fn tells_voices_apart(&self, plan: &Plan) -> bool {
@@ -526,7 +523,9 @@ impl Engine {
         let progress = Progress::new(&show, self.speakers.halt_flag());
         let share = 1.0 / models.len().max(1) as f32;
         let fetched = models.iter().enumerate().try_for_each(|(done, model)| {
-            progress.part(done as f32 * share, share, |part| fetch(*model, part))
+            progress.part(done as f32 * share, share, |part| {
+                model.ensure(&Job::default(), part)
+            })
         });
         self.speakers.finished(&fetched, shown.get());
         match fetched {
@@ -598,12 +597,4 @@ fn job(source: &Option<String>, target: &str, options: &Options) -> Job {
 
 fn needs_download(model: &dyn Provider, job: &Job) -> bool {
     matches!(model.readiness(job), Readiness::NeedsDownload { .. })
-}
-
-fn fetch(model: &dyn Provider, progress: &Progress) -> Result<()> {
-    let job = Job::default();
-    if needs_download(model, &job) {
-        model.prepare(&job, progress)?;
-    }
-    model.readiness(&job).into_result()
 }

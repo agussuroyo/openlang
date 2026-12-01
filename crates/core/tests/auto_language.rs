@@ -1,6 +1,7 @@
 use std::{
     sync::{
         Arc, Mutex,
+        atomic::{AtomicBool, Ordering::SeqCst},
         mpsc::{Receiver, channel},
     },
     thread,
@@ -50,6 +51,7 @@ struct Stt {
     opened: Arc<Mutex<Vec<(String, usize)>>>,
     /// `prepare` waits until the test lets it go; `None` means nothing to download.
     download: Option<Mutex<Receiver<()>>>,
+    downloaded: AtomicBool,
     /// How long a session takes to say its last words.
     last_words: Duration,
 }
@@ -68,8 +70,8 @@ impl Provider for Stt {
     }
     fn readiness(&self, _: &Job) -> Readiness {
         match self.download {
-            Some(_) => Readiness::NeedsDownload { bytes: None },
-            None => Readiness::Ready,
+            Some(_) if !self.downloaded.load(SeqCst) => Readiness::NeedsDownload { bytes: None },
+            _ => Readiness::Ready,
         }
     }
     fn prepare(&self, _: &Job, _: &Progress) -> Result<()> {
@@ -78,7 +80,10 @@ impl Provider for Stt {
         };
         let wait = Duration::from_secs(10);
         match gate.lock().unwrap().recv_timeout(wait) {
-            Ok(()) => Ok(()),
+            Ok(()) => {
+                self.downloaded.store(true, SeqCst);
+                Ok(())
+            }
             Err(_) => Err(Error::Graph("the download was never let go".into())),
         }
     }
@@ -193,6 +198,7 @@ fn run_with(
         descriptor: descriptor(),
         opened: opened.clone(),
         download,
+        downloaded: AtomicBool::new(false),
         last_words,
     });
     let detection = Detection {
@@ -242,6 +248,7 @@ fn only_auto_on_a_recognizer_that_cannot_detect_needs_the_detector() {
         descriptor: descriptor(),
         opened: Arc::default(),
         download: None,
+        downloaded: AtomicBool::new(false),
         last_words: Duration::ZERO,
     };
     assert!(needs_detector(&stt, &Job::default()));
