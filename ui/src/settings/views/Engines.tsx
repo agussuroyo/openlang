@@ -1,9 +1,9 @@
 import { useState } from 'react';
 // The engines that hear and translate: one list per kind; the engine in use shows its own settings below.
 import type { Field as FieldInfo, ProviderInfo } from '../../shared/types';
+import { Icon } from '../../shared/icons';
 import { commands } from '../../shared/tauri';
 import { Badge, CommitInput, Select, Switch } from '../components/Controls';
-import { Glyph } from '../components/Glyph';
 import { Field, Group, Row, Words } from '../components/Layout';
 import { provider, readiness } from '../providers';
 import { useStore } from '../useSettings';
@@ -43,7 +43,7 @@ function EngineList({ title, kind, list }: { title: string; kind: Kind; list: Pr
                 {p.location === 'network' && <Badge tone="wait">Online</Badge>}
                 <Badge tone={r.tone}>{r.label}</Badge>
               </span>
-              <Glyph
+              <Icon
                 name="check"
                 className="text-text opacity-0 transition-opacity peer-checked:opacity-100"
               />

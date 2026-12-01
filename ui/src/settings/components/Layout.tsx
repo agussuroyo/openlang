@@ -1,6 +1,6 @@
 // Building blocks for a view. Each makes one kind of thing and knows nothing about settings.
 import { useId, type ReactNode } from 'react';
-import { Glyph } from './Glyph';
+import { Icon } from '../../shared/icons';
 
 export function Heading({ title, text }: { title: string; text: string }) {
   return (
@@ -73,7 +73,7 @@ export function LinkRow(props: {
     <button type="button" className={`${rowClass} ${hover}`} onClick={props.onClick}>
       <Words title={props.title} note={props.note} />
       {props.end}
-      <Glyph name="chevron" />
+      <Icon name="chevron" className="text-muted" />
     </button>
   );
 }

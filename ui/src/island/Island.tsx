@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { Icon, type IconName } from '../shared/icons';
 import { explain, short, usePlatform, type Explained } from '../shared/platform';
 import { commands } from '../shared/tauri';
 import type {
@@ -14,7 +15,6 @@ import { useDrag } from '../shared/useDrag';
 import { useTauriEvents } from '../shared/useTauriEvents';
 import { soundBars, type SoundBars } from './bars';
 import { Clock } from './Clock';
-import { Icon, type IconName } from './icons';
 import { shape, type Shape, type View } from './shape';
 
 const PAD = 10; // room around the island for its overshoot

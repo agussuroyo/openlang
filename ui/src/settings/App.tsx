@@ -1,6 +1,7 @@
 // The settings window: a labelled sidebar, the chosen view beside it.
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { useBlendedChrome } from '../shared/chrome';
+import { Icon, type IconName } from '../shared/icons';
 import { explain } from '../shared/platform';
 import { commands } from '../shared/tauri';
 import { Heading } from './components/Layout';
@@ -12,21 +13,11 @@ import { Listen } from './views/Listen';
 import { Subtitles } from './views/Subtitles';
 import { Translate } from './views/Translate';
 
-const icon = (d: string) => (
-  <svg
-    viewBox="0 0 24 24"
-    aria-hidden="true"
-    className="size-4 flex-none fill-none stroke-current stroke-[1.8] [stroke-linecap:round] [stroke-linejoin:round]"
-  >
-    <path d={d} />
-  </svg>
-);
-
 interface View {
   id: string;
   title: string;
   text: string;
-  icon: ReactNode;
+  icon: IconName;
   Body: () => ReactNode;
   /** A sample subtitle shows where the real one will be while this view is open. */
   preview?: boolean;
@@ -35,48 +26,46 @@ interface View {
 const VIEWS: View[] = [
   {
     id: 'translate',
+    icon: 'translate',
     title: 'Translate',
     text: 'What you hear and what you read.',
     Body: Translate,
-    icon: icon(
-      'M3 6h9M7.5 3.5V6M10.5 6c-.8 4-3.3 7-7 9M5 9c1.2 2.7 3.2 4.6 6 5.8M12.5 20.5l4-10 4 10M14 17h5',
-    ),
   },
   {
     id: 'listen',
+    icon: 'listen',
     title: 'Listen',
     text: 'What OpenLang listens to. Audio is never saved.',
     Body: Listen,
-    icon: icon('M4 10v4M8 7v10M12 4v16M16 8v8M20 10.5v3'),
   },
   {
     id: 'subtitles',
+    icon: 'subtitles',
     title: 'Subtitles',
     text: 'How subtitles look and where they sit.',
     Body: Subtitles,
     preview: true,
-    icon: icon('M4 19 10 5l6 14M6.2 14h7.6M16 19l3-7 3 7M17 17h4'),
   },
   {
     id: 'controls',
+    icon: 'controls',
     title: 'Controls',
     text: 'The floating controls and the shortcut.',
     Body: Controls,
-    icon: icon('M7 8h10a4 4 0 0 1 0 8H7a4 4 0 0 1 0-8zM8 12h.01'),
   },
   {
     id: 'history',
+    icon: 'history',
     title: 'History',
     text: 'What was said, kept on this computer.',
     Body: History,
-    icon: icon('M3.5 12a8.5 8.5 0 1 0 2.5-6L3.5 8.5M3.5 4v4.5H8M12 7.5V12l3 2'),
   },
   {
     id: 'engines',
+    icon: 'engines',
     title: 'Engines',
     text: 'The engines that hear and translate.',
     Body: Engines,
-    icon: icon('M7 7h10v10H7zM10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4'),
   },
 ];
 
@@ -146,7 +135,7 @@ export function App() {
               aria-current={i === index ? 'page' : undefined}
               className="flex h-8 items-center gap-2.5 rounded-control px-2.5 text-sm text-text-2 no-underline transition-colors duration-150 ease-out aria-[current=page]:bg-fill-3 aria-[current=page]:font-medium aria-[current=page]:text-text [@media(hover:hover)]:hover:bg-fill-2"
             >
-              {v.icon}
+              <Icon name={v.icon} thin />
               {v.title}
             </a>
           ))}
