@@ -41,6 +41,9 @@ pub const ALL: &[Model] = &[
     },
 ];
 
+/// The default model, also the language detector's.
+pub const BASE: &Model = &ALL[0];
+
 /// Silero VAD, converted for whisper.cpp. Hears voices through music and effects.
 pub const SILERO: Model = Model {
     id: "ggml-silero-v6.2.0",

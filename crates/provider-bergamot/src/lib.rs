@@ -302,7 +302,6 @@ impl Provider for Bergamot {
         }
     }
     fn prepare(&self, job: &Job, progress: &Progress) -> Result<()> {
-        cpu::check(cpu::Baseline::Gemmology)?;
         download(&needed(job)?, &self.shared.root, progress)
     }
     fn can_halt(&self) -> bool {

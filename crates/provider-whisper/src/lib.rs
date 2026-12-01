@@ -43,7 +43,7 @@ pub fn register(registry: &mut Registry, models: PathBuf) {
                         })
                         .collect(),
                 },
-                default: models::ALL[0].id,
+                default: models::BASE.id,
             }],
         },
         models: models.clone(),
@@ -107,8 +107,8 @@ struct Loaded {
 /// Models in use, by file. Two lanes and the language detector share one copy.
 static MODELS: Mutex<Vec<(PathBuf, Weak<WhisperContext>)>> = Mutex::new(Vec::new());
 
+/// Callers check the model's readiness first, which also checks the processor.
 fn load(model: &Path) -> Result<Loaded> {
-    openlang_core::cpu::check(openlang_core::cpu::Baseline::Ggml)?;
     let mut models = MODELS.lock().unwrap_or_else(PoisonError::into_inner);
     models.retain(|(_, shared)| shared.strong_count() > 0);
     let found = models
@@ -172,7 +172,6 @@ struct Listen {
     /// `session` was confirmed by a sure detection.
     settled: bool,
     votes: Votes<()>,
-    /// Every language Whisper knows.
     languages: Vec<i32>,
 }
 

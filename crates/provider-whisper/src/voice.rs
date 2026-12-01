@@ -3,7 +3,7 @@
 
 use std::{collections::VecDeque, path::PathBuf};
 
-use openlang_core::{Error, Result, cpu, ports::*, voice::FRAME};
+use openlang_core::{Error, Result, ports::*, voice::FRAME};
 use whisper_rs::{WhisperVadContext, WhisperVadContextParams};
 
 use crate::{failed, models::SILERO};
@@ -53,8 +53,7 @@ impl Provider for Silero {
 
 impl VoiceDetector for Silero {
     fn open(&self) -> Result<Box<dyn VoiceSession>> {
-        self.readiness(&Job::default()).into_result()?;
-        cpu::check(cpu::Baseline::Ggml)?;
+        SILERO.readiness(&self.models).into_result()?;
         let path = SILERO.path(&self.models);
         let path = path
             .to_str()
