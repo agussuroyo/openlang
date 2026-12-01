@@ -1415,7 +1415,7 @@ struct ToneSeparatorSession {
     late: VecDeque<f32>,
 }
 impl SeparatorSession for ToneSeparatorSession {
-    fn extract(&mut self, samples: &[f32]) -> Result<Vec<f32>> {
+    fn extract(&mut self, samples: &[f32], voice: &mut Vec<f32>) -> Result<()> {
         std::thread::sleep(self.slow);
         let hz = self.hz;
         let fit = |f: fn(f32) -> f32| {
@@ -1432,7 +1432,8 @@ impl SeparatorSession for ToneSeparatorSession {
             (0..samples.len())
                 .map(|i| sine * wave(i, hz, f32::sin) + cosine * wave(i, hz, f32::cos)),
         );
-        Ok(self.late.drain(..samples.len()).collect())
+        voice.extend(self.late.drain(..samples.len()));
+        Ok(())
     }
 
     fn delay(&self) -> usize {

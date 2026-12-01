@@ -215,9 +215,9 @@ pub trait VoiceSeparator: Provider {
 }
 
 pub trait SeparatorSession: Send {
-    /// 16 kHz mono, in order; state carries over between calls. Returns the target voice alone,
-    /// as many samples as given, `delay` samples late.
-    fn extract(&mut self, samples: &[f32]) -> Result<Vec<f32>>;
+    /// 16 kHz mono, in order; state carries over between calls. Adds the target voice alone to
+    /// `voice`, as many samples as given, `delay` samples late.
+    fn extract(&mut self, samples: &[f32], voice: &mut Vec<f32>) -> Result<()>;
     /// Samples the voice comes out late; the first ones out are silence.
     fn delay(&self) -> usize;
 }

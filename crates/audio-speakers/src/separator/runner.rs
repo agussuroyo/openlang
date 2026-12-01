@@ -9,7 +9,7 @@ use openlang_core::Result;
 use ort::{
     environment::Environment,
     session::Session,
-    value::{DynValue, Tensor},
+    value::{DynValue, Tensor, TensorRef},
 };
 
 use crate::module::failed;
@@ -77,7 +77,7 @@ impl Runner {
     /// Hears `audio` after what it heard before; adds the voice's frames, one after another, to
     /// `frames`.
     pub fn run(&mut self, audio: &[f32], frames: &mut Vec<f32>) -> Result<()> {
-        let wav = Tensor::from_array(([1, audio.len()], audio.to_vec())).map_err(failed)?;
+        let wav = TensorRef::from_array_view(([1, audio.len()], audio)).map_err(failed)?;
         let [enroll, k, v] = &self.voice;
         let [h, c] = &self.memory;
         let mut chunk = self.chunk.lock().unwrap_or_else(|e| e.into_inner());

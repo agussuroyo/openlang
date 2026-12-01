@@ -55,7 +55,7 @@ impl Kind for Separator {
             &Self::FILES[0].path(directory),
             &Self::FILES[1].path(directory),
         )?;
-        Lift::new(&model, &[0.0; ENROLLMENT])?.extract(&[0.0; 2 * ADVANCE])?;
+        Lift::new(&model, &[0.0; ENROLLMENT])?.extract(&[0.0; 2 * ADVANCE], &mut Vec::new())?;
         Ok(model)
     }
 }
@@ -167,7 +167,7 @@ fn loudest(target: &[f32]) -> Result<Vec<f32>> {
 
 impl SeparatorSession for Lift {
     /// Comes out `DELAY` samples late: the first `DELAY` are silence.
-    fn extract(&mut self, samples: &[f32]) -> Result<Vec<f32>> {
+    fn extract(&mut self, samples: &[f32], voice: &mut Vec<f32>) -> Result<()> {
         if !self.raised {
             priority::raise();
             self.raised = true;
@@ -181,9 +181,8 @@ impl SeparatorSession for Lift {
         while self.started && self.heard.len() >= RUN {
             self.run()?;
         }
-        Ok((0..samples.len())
-            .map(|_| self.ready.pop_front().unwrap_or(0.0))
-            .collect())
+        voice.extend((0..samples.len()).map(|_| self.ready.pop_front().unwrap_or(0.0)));
+        Ok(())
     }
 
     fn delay(&self) -> usize {

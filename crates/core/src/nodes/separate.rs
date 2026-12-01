@@ -33,6 +33,8 @@ const BEHIND: Duration = Duration::from_secs(1);
 /// A lifted piece later than this passes as it came: the mix to lane A, silence to lane B. Kept
 /// audio lane A already has is never too late.
 const LATEST: Duration = Duration::from_millis(150);
+/// Fed to the separator to push its last samples out.
+const QUIET: [f32; 1024] = [0.0; 1024];
 /// How long the end waits for a session still opening.
 const LAST_OPEN: Duration = Duration::from_secs(2);
 
@@ -71,6 +73,8 @@ pub struct SeparateNode {
     /// Frames that end at or before this were routed by who talks.
     decided: Duration,
     lifting: Option<Lifting>,
+    /// Lifted frames on their way to the lanes, kept to fill again.
+    ready: Vec<Lifted>,
     /// Separation failed or fell behind; voices pass as they came for the rest of the session.
     gave_up: bool,
     began: Instant,
@@ -91,6 +95,7 @@ impl SeparateNode {
             b_until: None,
             decided: Duration::ZERO,
             lifting: None,
+            ready: Vec::new(),
             gave_up: false,
             began: Instant::now(),
             clock: Clock::default(),
@@ -307,7 +312,9 @@ impl SeparateNode {
             ));
         }
         let (since, delay) = (lifting.since, lifting.delay);
-        for lifted in lifting.ready() {
+        let mut ready = std::mem::take(&mut self.ready);
+        lifting.ready(&mut ready);
+        for lifted in ready.drain(..) {
             // Lane A already has it: only lane B waits, so it is never too late.
             let served = end(&lifted.chunk) <= self.a_until;
             let late = self
@@ -324,6 +331,7 @@ impl SeparateNode {
             self.send_a(&lifted.chunk, a)?;
             self.send_b(&lifted.chunk, b)?;
         }
+        self.ready = ready;
         Ok(())
     }
 
@@ -491,32 +499,40 @@ impl Lifting {
         let began = Instant::now();
         let length = self.mix.len() - self.fed;
         if length > 0 {
-            let voice = self.session.extract(&self.mix[self.fed..])?;
+            let known = self.voice.len();
+            self.session
+                .extract(&self.mix[self.fed..], &mut self.voice)?;
             self.fed = self.mix.len();
-            self.keep(voice);
+            self.drop_late(known);
+        }
+        let mut left = if all { self.session.delay() } else { 0 };
+        while left > 0 {
+            let quiet = &QUIET[..left.min(QUIET.len())];
+            let known = self.voice.len();
+            self.session.extract(quiet, &mut self.voice)?;
+            self.drop_late(known);
+            left -= quiet.len();
         }
         if all {
-            let silence = vec![0.0; self.session.delay()];
-            let voice = self.session.extract(&silence)?;
-            self.keep(voice);
             self.voice.resize(self.mix.len(), 0.0);
         }
         self.behind = (self.behind + began.elapsed()).saturating_sub(speech_duration(length));
         Ok(())
     }
 
-    fn keep(&mut self, voice: Vec<f32>) {
-        let skip = self.late.min(voice.len());
+    /// Drops the separator's silence before the voice from what it added after `known`.
+    fn drop_late(&mut self, known: usize) {
+        let skip = self.late.min(self.voice.len() - known);
         self.late -= skip;
-        self.voice.extend(&voice[skip..]);
+        self.voice.drain(known..known + skip);
     }
 
-    /// The frames whose voice is known.
-    fn ready(&mut self) -> Vec<Lifted> {
-        let mut lifted = Vec::new();
+    /// Adds the frames whose voice is known to `lifted`. Each lane's samples are its own, as
+    /// they go on in packets.
+    fn ready(&mut self, lifted: &mut Vec<Lifted>) {
         while let Some(length) = self.frames.front().map(|c| c.samples.len()) {
             if self.voice.len() < length {
-                return lifted;
+                return;
             }
             let chunk = self.frames.pop_front().expect("a frame waits");
             let (mix, voice) = (&self.mix[..length], &self.voice[..length]);
@@ -529,7 +545,6 @@ impl Lifting {
             self.voice.drain(..length);
             self.fed -= length;
         }
-        lifted
     }
 }
 
@@ -698,9 +713,10 @@ mod tests {
     struct Echo(VecDeque<f32>);
     const LATE: usize = 1000;
     impl SeparatorSession for Echo {
-        fn extract(&mut self, samples: &[f32]) -> Result<Vec<f32>> {
+        fn extract(&mut self, samples: &[f32], voice: &mut Vec<f32>) -> Result<()> {
             self.0.extend(samples);
-            Ok(self.0.drain(..samples.len()).collect())
+            voice.extend(self.0.drain(..samples.len()));
+            Ok(())
         }
         fn delay(&self) -> usize {
             LATE
@@ -726,12 +742,12 @@ mod tests {
         for (i, samples) in mix.chunks(512).enumerate() {
             lifting.feed(&frame(i * 512, samples.to_vec()));
             lifting.separate(false).unwrap();
-            sent.extend(lifting.ready());
+            lifting.ready(&mut sent);
             // A frame goes once `LATE` more samples were heard.
             assert_eq!(sent.len(), (512 * (i + 1)).saturating_sub(LATE) / 512);
         }
         lifting.separate(true).unwrap();
-        sent.extend(lifting.ready());
+        lifting.ready(&mut sent);
         assert_eq!(sent.len(), 6);
         let lane_b: Vec<f32> = sent.iter().flat_map(|l| l.b.clone()).collect();
         assert_eq!(lane_b, mix);
@@ -787,11 +803,12 @@ mod tests {
     }
     struct SlowSession(Option<Duration>);
     impl SeparatorSession for SlowSession {
-        fn extract(&mut self, samples: &[f32]) -> Result<Vec<f32>> {
+        fn extract(&mut self, samples: &[f32], voice: &mut Vec<f32>) -> Result<()> {
             if let Some(wait) = self.0.take() {
                 std::thread::sleep(wait);
             }
-            Ok(samples.to_vec())
+            voice.extend(samples);
+            Ok(())
         }
         fn delay(&self) -> usize {
             0
@@ -930,9 +947,10 @@ mod tests {
     }
     struct PacedSession(f64);
     impl SeparatorSession for PacedSession {
-        fn extract(&mut self, samples: &[f32]) -> Result<Vec<f32>> {
+        fn extract(&mut self, samples: &[f32], voice: &mut Vec<f32>) -> Result<()> {
             std::thread::sleep(speech_duration(samples.len()).mul_f64(self.0));
-            Ok(samples.to_vec())
+            voice.extend(samples);
+            Ok(())
         }
         fn delay(&self) -> usize {
             0

@@ -203,7 +203,7 @@ mod separation {
         let started = Instant::now();
         let mut out = Vec::with_capacity(f.talk.mix.len());
         for chunk in f.talk.mix.chunks(512) {
-            out.extend(session.extract(chunk).unwrap());
+            session.extract(chunk, &mut out).unwrap();
         }
         report(&format!("{name} lifted"), started, f.talk.mix.len());
         let late = session.delay();
