@@ -29,7 +29,7 @@ body[data-backdrop='true']::before {
   display: flex;
   flex-direction: column;
   justify-content: flex-end;
-  gap: 0.35em;
+  gap: 0.5em;
   color: var(--sub-color);
   font-size: var(--sub-size);
   font-weight: 600;
@@ -43,6 +43,19 @@ body[data-backdrop='true']::before {
 }
 body.dragging .subtitle {
   cursor: grabbing;
+}
+
+/* One speaker's turn (turn.ts). The turn before sits above the newest, dimmed, and gives up its lines first. */
+.turn {
+  flex: 0 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35em;
+}
+.turn[data-role='previous'] {
+  flex-shrink: 100;
+  opacity: 0.55;
 }
 
 /* Each line is a fixed slot of two text lines, so nothing moves when the other one wraps or empties.
@@ -71,6 +84,14 @@ body.dragging .subtitle {
 .translation:has(> span:empty),
 .cramped {
   visibility: hidden;
+}
+/* Who speaks (shared/speakers.ts), before the first line on screen. Colour, font and outline come from the line. */
+.original > span[data-label]::before,
+body[data-show='translation'] .translation > span[data-label]::before {
+  content: attr(data-label);
+  margin-inline-end: 0.5em;
+  font-size: 0.72em;
+  opacity: 0.75;
 }
 /* Words a partial may still rewrite (steady.ts). */
 .unsettled {

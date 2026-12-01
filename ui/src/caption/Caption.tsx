@@ -3,38 +3,53 @@ import { commands } from '../shared/tauri';
 import type { SessionEvent, Settings, Status } from '../shared/types';
 import { useDrag } from '../shared/useDrag';
 import { useTauriEvents } from '../shared/useTauriEvents';
-import { newestLines } from './newestLines';
-import { steady } from './steady';
 import { applyStyle } from './style';
 import { subtitles, type Subtitles } from './subtitles';
+import { turn } from './turn';
 
 const HIDE_AFTER = 220; // ms, the fade of .quiet
 
-// The window is exactly as tall as its two-line slots, so the text always fits and no empty space covers the screen.
+const visible = (e: Element) => getComputedStyle(e).display !== 'none';
+const gap = (e: Element) => parseFloat(getComputedStyle(e).rowGap);
+const slot = (l: Element) => 2 * parseFloat(getComputedStyle(l.firstElementChild ?? l).lineHeight);
+
+// Children stacked with the element's gap between them.
+function stacked(parent: Element, height: (child: Element) => number) {
+  const children = [...parent.children].filter(visible);
+  return gap(parent) * (children.length - 1) + children.reduce((sum, c) => sum + height(c), 0);
+}
+
+// The window is exactly as tall as the two-line slots of the turns on screen, so the text always fits and no empty space covers the screen.
 function fitHeight(main: HTMLElement) {
-  const lines = [...main.children].filter((l) => getComputedStyle(l).display !== 'none');
   const page = getComputedStyle(document.body);
-  const slot = (l: Element) => 2 * parseFloat(getComputedStyle(l.firstElementChild ?? l).lineHeight);
-  const height =
-    parseFloat(page.paddingTop) +
-    parseFloat(page.paddingBottom) +
-    parseFloat(getComputedStyle(main).rowGap) * (lines.length - 1) +
-    lines.reduce((sum, l) => sum + slot(l), 0);
-  void commands.fitCaption(Math.ceil(height));
+  const turns = stacked(main, (t) => stacked(t, slot));
+  void commands.fitCaption(Math.ceil(parseFloat(page.paddingTop) + parseFloat(page.paddingBottom) + turns));
+}
+
+function TurnSlots() {
+  return (
+    <div className="turn">
+      <p className="original">
+        <span />
+      </p>
+      <p className="translation">
+        <span />
+      </p>
+    </div>
+  );
 }
 
 export function Caption() {
   const main = useRef<HTMLElement>(null);
-  const original = useRef<HTMLSpanElement>(null);
-  const translation = useRef<HTMLSpanElement>(null);
   const subtitle = useRef<Subtitles>(null);
   const state = useRef({ live: false, previewing: false, shown: false, hiding: 0 });
 
   useDrag('caption');
 
   useLayoutEffect(() => {
-    const [m, o, t] = [main.current, original.current, translation.current];
-    if (!m || !o || !t) return;
+    const m = main.current;
+    const [first, second] = m?.children ?? [];
+    if (!m || !(first instanceof HTMLElement) || !(second instanceof HTMLElement)) return;
     const s = state.current;
     // The window itself goes away when there is nothing to read, so it never covers or blocks anything.
     const show = (on: boolean) => {
@@ -50,14 +65,24 @@ export function Caption() {
           void commands.setVisible('caption', false);
         }, HIDE_AFTER);
     };
-    const sub = subtitles({ original: steady(o), translation: steady(t) }, (quiet) => {
+    // Both turns move in one call; the window is fitted once after.
+    let fitting = false;
+    const refit = () => {
+      if (fitting) return;
+      fitting = true;
+      queueMicrotask(() => {
+        fitting = false;
+        fitHeight(m);
+      });
+    };
+    const turns = [turn(first, refit), turn(second, refit)] as const;
+    const sub = subtitles(turns, (quiet) => {
       show(!quiet || (s.previewing && !s.live));
     });
     subtitle.current = sub;
-    const stops = [newestLines(o), newestLines(t)];
     return () => {
-      stops.forEach((stop) => {
-        stop();
+      turns.forEach((t) => {
+        t.stop();
       });
       sub.dispose();
       clearTimeout(s.hiding);
@@ -66,8 +91,8 @@ export function Caption() {
   }, []);
 
   function sample() {
-    subtitle.current?.heard('sample', 'Original text', true);
-    subtitle.current?.said('sample', 'Drag me anywhere on the screen.', true);
+    subtitle.current?.heard('sample', null, 'Original text', true);
+    subtitle.current?.said('sample', null, 'Drag me anywhere on the screen.', true);
   }
 
   function applySettings(settings: Settings) {
@@ -90,9 +115,10 @@ export function Caption() {
     if (!state.current.live || !sub) return;
     if (body.type === 'transcript') {
       const { segment, text } = body.data;
-      sub.heard(segment.id, segment.speaker?.kind === 'you' ? `You: ${text}` : text, segment.is_final);
+      sub.heard(segment.id, segment.speaker, text, segment.is_final);
     } else if (body.type === 'translation') {
-      sub.said(body.data.segment.id, body.data.text, body.data.segment.is_final);
+      const { segment, text } = body.data;
+      sub.said(segment.id, segment.speaker, text, segment.is_final);
     }
   }
 
@@ -116,12 +142,8 @@ export function Caption() {
 
   return (
     <main ref={main} className="subtitle quiet">
-      <p className="original">
-        <span ref={original} />
-      </p>
-      <p className="translation">
-        <span ref={translation} />
-      </p>
+      <TurnSlots />
+      <TurnSlots />
     </main>
   );
 }
