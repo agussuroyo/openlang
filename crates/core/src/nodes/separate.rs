@@ -41,6 +41,9 @@ const QUIET: [f32; 1024] = [0.0; 1024];
 /// How long the end waits for a session still opening and the voice it lifts; the rest passes
 /// as it came.
 const LAST: Duration = Duration::from_secs(2);
+/// Audio is due by its steadiest arrival over this long, so a source reopened or a clock that
+/// drifts settles again.
+const LEAD_WINDOW: Duration = Duration::from_secs(5);
 
 fn end(chunk: &AudioChunk) -> Duration {
     chunk.at + speech_duration(chunk.samples.len())
@@ -859,21 +862,34 @@ impl Lifting {
 }
 
 /// Tells how late audio is handled, against real time. Audio may come faster than real time, as
-/// from a recording, so each frame is due by the earliest arrival seen up to it.
+/// from a recording, so each frame is due by the earliest arrival seen over `LEAD_WINDOW`
+/// before it. Audio time counts samples, so it falls behind real time when the source reopens,
+/// samples are lost or the clocks drift: the window lets that settle.
 #[derive(Default)]
 struct Clock {
     /// Where each recent frame ends and when it was due, in seconds since the node began.
     due: VecDeque<(Duration, f64)>,
-    /// The least of real time minus where the audio heard ends.
-    least: Option<f64>,
+    /// Real time minus where the audio heard ends, over `LEAD_WINDOW`; each one less than all
+    /// after it, so the first is the least.
+    leads: VecDeque<(Duration, f64)>,
 }
 
 impl Clock {
     /// Audio ending at `end` arrived `now`, both since the node began.
     fn heard(&mut self, now: Duration, end: Duration) {
         let lead = now.as_secs_f64() - end.as_secs_f64();
-        let least = self.least.map_or(lead, |least| least.min(lead));
-        self.least = Some(least);
+        while self.leads.back().is_some_and(|(_, l)| *l >= lead) {
+            self.leads.pop_back();
+        }
+        self.leads.push_back((end, lead));
+        while self
+            .leads
+            .front()
+            .is_some_and(|(e, _)| *e + LEAD_WINDOW < end)
+        {
+            self.leads.pop_front();
+        }
+        let least = self.leads.front().map_or(lead, |(_, l)| *l);
         self.due.push_back((end, least + end.as_secs_f64()));
         while self.due.front().is_some_and(|(e, _)| *e + KEEP < end) {
             self.due.pop_front();
@@ -996,6 +1012,24 @@ mod tests {
         clock.heard(ms(3), ms(4000));
         // What it needed came at 2 ms.
         assert!(clock.late(ms(10), ms(64), ms(0)) <= ms(8));
+    }
+
+    #[test]
+    fn a_gap_in_the_audio_is_late_only_until_the_lead_settles() {
+        let heard = |clock: &mut Clock, from: u64, to: u64, gap: u64| {
+            for t in (from..to).step_by(32) {
+                clock.heard(ms(t + gap + 100), ms(t));
+            }
+        };
+        let mut clock = Clock::default();
+        heard(&mut clock, 0, 2000, 0);
+        // The source reopened: audio time 500 ms behind real time from here.
+        heard(&mut clock, 2000, 3000, 500);
+        assert!(clock.late(ms(3500 + 100), ms(2968), ms(0)) >= ms(400));
+        let later = 2000 + LEAD_WINDOW.as_millis() as u64 + 500;
+        heard(&mut clock, 3000, later, 500);
+        let end = 2000 + LEAD_WINDOW.as_millis() as u64 + 468;
+        assert!(clock.late(ms(end + 500 + 100), ms(end), ms(0)) < LATEST);
     }
 
     #[test]
@@ -1188,6 +1222,17 @@ mod tests {
         frames: usize,
         told: &[(usize, Talkers)],
     ) -> (Vec<Heard>, Vec<Heard>) {
+        play_paused(separator, frames, told, None)
+    }
+
+    /// As `play_told`, though after the frame given with it real time goes on `gap` longer than
+    /// the audio, as when the source reopens.
+    fn play_paused(
+        separator: impl VoiceSeparator + 'static,
+        frames: usize,
+        told: &[(usize, Talkers)],
+        pause: Option<(usize, Duration)>,
+    ) -> (Vec<Heard>, Vec<Heard>) {
         let mut graph = crate::graph::GraphBuilder::default();
         let separate = graph
             .root(Box::new(SeparateNode::new(Arc::new(separator))))
@@ -1202,11 +1247,14 @@ mod tests {
             .unwrap();
         let graph = graph.start(Arc::new(|_, _| {})).unwrap();
         let input = graph.input();
-        let began = Instant::now();
+        let mut began = Instant::now();
         for i in 0..frames {
             input.emit(Packet::Audio(frame(i * FRAME, tone(330.0, FRAME))));
             for (_, said) in told.iter().filter(|(after, _)| *after == i) {
                 input.emit(Packet::Talkers(Arc::new(said.clone())));
+            }
+            if let Some((_, gap)) = pause.filter(|(after, _)| *after == i) {
+                began += gap;
             }
             let next = began + speech_duration((i + 1) * FRAME);
             std::thread::sleep(next.saturating_duration_since(Instant::now()));
@@ -1338,6 +1386,24 @@ mod tests {
         let after = b.iter().find(|c| c.end >= later).unwrap();
         let live = second.iter().find(|c| lag(c) < LATEST).unwrap().end;
         (lag(second[0]), lag(after), live)
+    }
+
+    #[test]
+    fn separation_goes_on_after_a_gap_in_the_audio() {
+        let told: Vec<(usize, Talkers)> = (0..230)
+            .step_by(16)
+            .map(|f| (f + 15, said(f, f + 16, &[1, 2])))
+            .collect();
+        let pause = Some((40, Duration::from_millis(500)));
+        let (_, b) = play_paused(PACED, 230, &told, pause);
+        let last: Vec<&Heard> = b
+            .iter()
+            .filter(|c| {
+                c.at >= speech_duration(200 * FRAME) && c.end <= speech_duration(224 * FRAME)
+            })
+            .collect();
+        assert!(!last.is_empty(), "{b:?}");
+        assert!(last.iter().all(|c| c.sound), "silent: {last:?}");
     }
 
     #[test]
