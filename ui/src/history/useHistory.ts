@@ -30,6 +30,7 @@ export function useHistory() {
   const arrived = useRef<HistoryLine[]>([]);
   // Set at once by `open`, so a line that comes before the next render is not lost.
   const loading = useRef(false);
+  const lists = useRef(0); // reads of the list asked, so an older answer never replaces a newer one
 
   const open = useCallback((id: string | null) => {
     chosen.current = id;
@@ -56,9 +57,11 @@ export function useHistory() {
 
   /** Reads the list again; keeps the chosen session when it is still there, else the newest. */
   const refresh = useCallback(
-    (prefer?: string) =>
-      commands.historySessions().then(
+    (prefer?: string) => {
+      const asked = ++lists.current;
+      return commands.historySessions().then(
         (all) => {
+          if (asked !== lists.current) return;
           setSessions(all);
           setListProblem(null);
           const want = prefer ?? chosen.current;
@@ -66,10 +69,12 @@ export function useHistory() {
           if (keep?.id !== chosen.current) open(keep?.id ?? null);
         },
         (e: unknown) => {
+          if (asked !== lists.current) return;
           setSessions([]);
           setListProblem(detail(e));
         },
-      ),
+      );
+    },
     [open],
   );
 
