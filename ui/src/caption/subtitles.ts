@@ -33,10 +33,11 @@ interface Segment {
 
 // Two known speakers who differ. Unknown means the same, so a caption without speakers keeps one turn.
 const differ = (a: string | null, b: string | null) => a !== null && b !== null && a !== b;
+const YOU = speakerLabel({ kind: 'you' });
 
 export function subtitles(turns: readonly [Turn, Turn], onQuiet: (quiet: boolean) => void) {
   const segments = new Map<string, Segment>();
-  const voices = new Set<string>(); // speakers heard this session; labels only once there are two
+  const voices = new Set<string>(); // speakers heard this session
   const holds = new Map<Turn, string>(); // turn -> id of the segment it shows
   let [current, previous] = turns;
   let shown: SubtitleShow = 'both';
@@ -119,13 +120,16 @@ export function subtitles(turns: readonly [Turn, Turn], onQuiet: (quiet: boolean
     return current;
   }
 
+  // Your own words always say so; other labels once a second voice was heard.
+  function label() {
+    const labelled = voices.size > 1 || voices.has(YOU);
+    for (const each of turns) each.label(labelled ? (held(each)?.speaker ?? null) : null);
+  }
+
   function render(turn: Turn, segment: Segment) {
     if (segment.original) turn.original.write(segment.original.text, segment.original.final);
     if (segment.translation) turn.translation.write(segment.translation.text, segment.translation.final);
-    for (const each of turns) {
-      const speaker = held(each)?.speaker ?? null;
-      each.label(voices.size > 1 ? speaker : null);
-    }
+    label();
   }
 
   // With translations only, the translation moves the caption on; otherwise the original does, and the
