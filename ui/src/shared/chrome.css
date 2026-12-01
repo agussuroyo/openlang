@@ -5,9 +5,6 @@
 [data-chrome='blend'] .strip {
   display: block;
 }
-[data-chrome='blend'] .pane {
-  padding-top: 4px;
-}
 .pane {
   scrollbar-width: thin;
 }

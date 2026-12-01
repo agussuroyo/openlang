@@ -1,9 +1,11 @@
 // The frame Settings and History share: a titled sidebar to drag the window by, the page beside it.
-import type { KeyboardEvent, ReactNode, Ref } from 'react';
+import type { KeyboardEvent, ReactNode } from 'react';
 import { useBlendedChrome } from './chrome';
 
 /** Room at the sides of a page, less in a narrow window. */
 export const gutter = 'px-8 max-[700px]:px-5';
+/** Room above a page's first content. On macOS the strip for the window buttons takes most of it. */
+export const pageTop = 'pt-7 in-data-[chrome=blend]:pt-1';
 export const pageTitle = 'text-[22px] leading-tight font-semibold tracking-[-0.02em]';
 /** What every sidebar entry shares; the current one has `aria-current="page"`. */
 export const navItem =
@@ -17,36 +19,30 @@ export function arrowTo(e: KeyboardEvent, at: number, count: number): number | n
   return (at + move + count) % count;
 }
 
-export function SidebarWindow({
-  ref,
-  ...props
-}: {
+/** The page beside the sidebar is the window's main landmark; its own heading is its h1. */
+export function SidebarWindow(props: {
   /** The grid-cols class that sizes the sidebar. */
   columns: string;
   title: string;
-  titleAs: 'h1' | 'p';
   sidebar: ReactNode;
-  /** The page beside the sidebar. */
-  ref?: Ref<HTMLDivElement>;
   children: ReactNode;
 }) {
   useBlendedChrome();
-  const Title = props.titleAs;
   return (
     <div className={`grid h-full ${props.columns} bg-card`}>
       <aside
         data-tauri-drag-region
         className="side flex min-h-0 flex-col gap-3 overflow-y-auto bg-fill-1 px-2.5 py-5"
       >
-        <Title className="pointer-events-none px-2.5 text-[15px] font-semibold tracking-[-0.01em]">
+        <p className="pointer-events-none px-2.5 text-[15px] font-semibold tracking-[-0.01em]">
           {props.title}
-        </Title>
+        </p>
         {props.sidebar}
       </aside>
-      <div ref={ref} className="flex min-h-0 min-w-0 flex-col">
+      <main className="flex min-h-0 min-w-0 flex-col">
         <div data-tauri-drag-region className="strip hidden h-9.5 flex-none" />
         {props.children}
-      </div>
+      </main>
     </div>
   );
 }

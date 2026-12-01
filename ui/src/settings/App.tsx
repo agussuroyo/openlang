@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { Icon, type IconName } from '../shared/icons';
 import { explain } from '../shared/platform';
-import { arrowTo, gutter, navItem, SidebarWindow } from '../shared/SidebarWindow';
+import { arrowTo, gutter, navItem, pageTop, SidebarWindow } from '../shared/SidebarWindow';
 import { commands } from '../shared/tauri';
 import { Heading } from './components/Layout';
 import { StoreContext, useSettingsStore } from './useSettings';
@@ -93,13 +93,13 @@ export function App() {
   const store = useSettingsStore();
   const index = useHashView();
   const view = VIEWS[index] ?? VIEWS[0];
-  const main = useRef<HTMLElement>(null);
+  const page = useRef<HTMLDivElement>(null);
   const links = useRef<(HTMLAnchorElement | null)[]>([]);
 
   const preview = !!view?.preview;
   useEffect(() => {
     void commands.preview(preview);
-    main.current?.scrollTo({ top: 0 });
+    page.current?.scrollTo({ top: 0 });
   }, [index, preview]);
 
   const navKey = (e: KeyboardEvent) => {
@@ -131,13 +131,8 @@ export function App() {
   );
 
   return (
-    <SidebarWindow
-      columns="grid-cols-[clamp(172px,26vw,208px)_1fr]"
-      title="OpenLang"
-      titleAs="p"
-      sidebar={sidebar}
-    >
-      <main ref={main} className={`pane min-h-0 flex-1 overflow-y-auto pt-7 pb-10 ${gutter}`}>
+    <SidebarWindow columns="grid-cols-[clamp(172px,26vw,208px)_1fr]" title="OpenLang" sidebar={sidebar}>
+      <div ref={page} className={`pane min-h-0 flex-1 overflow-y-auto ${pageTop} pb-10 ${gutter}`}>
         <div className="mx-auto flex max-w-150 flex-col gap-7">
           <Problem error={loadProblem} />
           <Problem error={problem} />
@@ -155,7 +150,7 @@ export function App() {
             </StoreContext>
           )}
         </div>
-      </main>
+      </div>
     </SidebarWindow>
   );
 }

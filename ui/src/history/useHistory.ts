@@ -19,7 +19,8 @@ function inOrder(lines: HistoryLine[], line: HistoryLine): HistoryLine[] {
   return [...lines.slice(0, after), line, ...lines.slice(after)];
 }
 
-export function useHistory() {
+/** `fail` shows a failure that has no place of its own on the page. */
+export function useHistory(fail: (e: unknown) => void) {
   const [sessions, setSessions] = useState<HistorySession[] | null>(null);
   const [listProblem, setListProblem] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
@@ -122,9 +123,9 @@ export function useHistory() {
     },
     () => {
       void refresh();
-      void commands.current().then(([s]) => {
+      commands.current().then(([s]) => {
         setSaving(s.history.save);
-      });
+      }, fail);
     },
   );
 

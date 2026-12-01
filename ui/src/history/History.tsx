@@ -3,18 +3,25 @@ import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 
 import { Button } from '../shared/Button';
 import { Confirm } from '../shared/Confirm';
 import { explain } from '../shared/platform';
-import { arrowTo, gutter, navItem, pageTitle, SidebarWindow } from '../shared/SidebarWindow';
+import { arrowTo, gutter, navItem, pageTitle, pageTop, SidebarWindow } from '../shared/SidebarWindow';
 import { commands } from '../shared/tauri';
 import type { HistorySession } from '../shared/types';
 import { Lines } from './Lines';
 import { duration, sessionDate, sessionText } from './text';
 import { useHistory, type Lines as LinesState } from './useHistory';
 
+type Notice = { text: string; warn?: boolean } | null;
+
 export function History() {
-  const h = useHistory();
-  const [notice, setNotice] = useState<{ text: string; warn?: boolean } | null>(null);
+  const [notice, setNotice] = useState<Notice>(null);
+  const say = (text: string, warn = false) => {
+    setNotice({ text, warn });
+  };
+  const fail = (e: unknown) => {
+    say(explain(e).detail, true);
+  };
+  const h = useHistory(fail);
   const list = useRef<HTMLElement>(null);
-  const main = useRef<HTMLDivElement>(null);
   // A deleted session's buttons are gone: focus goes to the session chosen next, or the empty page's heading.
   const deleted = useRef<string | null>(null);
 
@@ -23,16 +30,10 @@ export function History() {
     if (!gone || h.sessions?.some((s) => s.id === gone) !== false) return;
     deleted.current = null;
     const next = list.current?.querySelector<HTMLButtonElement>('[aria-current=page]');
-    (next ?? main.current?.querySelector<HTMLElement>('h2'))?.focus();
+    (next ?? document.querySelector<HTMLElement>('main h1'))?.focus();
   }, [h.selected, h.sessions]);
 
   const session = h.sessions?.find((s) => s.id === h.selected) ?? null;
-  const say = (text: string, warn = false) => {
-    setNotice({ text, warn });
-  };
-  const fail = (e: unknown) => {
-    say(explain(e).detail, true);
-  };
   const copy = (text: string) => {
     navigator.clipboard.writeText(text).then(() => {
       say('Copied.');
@@ -81,13 +82,7 @@ export function History() {
   );
 
   return (
-    <SidebarWindow
-      columns="grid-cols-[clamp(188px,28vw,240px)_1fr]"
-      title="History"
-      titleAs="h1"
-      sidebar={sidebar}
-      ref={main}
-    >
+    <SidebarWindow columns="grid-cols-[clamp(188px,28vw,240px)_1fr]" title="History" sidebar={sidebar}>
       <Main
         sessions={h.sessions}
         listProblem={h.listProblem}
@@ -95,6 +90,7 @@ export function History() {
         lines={h.lines}
         session={session}
         notice={notice}
+        fail={fail}
         copy={copy}
         exportText={(s, text) =>
           commands.historyExport(s.id, text).then((path) => {
@@ -143,7 +139,8 @@ function Main(props: {
   saving: boolean;
   session: HistorySession | null;
   lines: LinesState;
-  notice: { text: string; warn?: boolean } | null;
+  notice: Notice;
+  fail: (e: unknown) => void;
   copy: (text: string) => void;
   exportText: (s: HistorySession, text: string) => Promise<void>;
   remove: (id: string) => Promise<unknown>;
@@ -151,7 +148,7 @@ function Main(props: {
   if (props.listProblem)
     return <Message title="Saved sessions cannot be listed" text={props.listProblem} warn />;
   if (!props.sessions) return <Message title="Loading saved sessions" />;
-  if (!props.session) return <Empty saving={props.saving} />;
+  if (!props.session) return <Empty saving={props.saving} notice={props.notice} fail={props.fail} />;
 
   const s = props.session;
   const ready = props.lines.state === 'ready' ? props.lines.lines : null;
@@ -159,10 +156,10 @@ function Main(props: {
   return (
     <>
       <header
-        className={`flex flex-none flex-wrap items-end justify-between gap-x-4 gap-y-3 pt-7 pb-4 ${gutter}`}
+        className={`flex flex-none flex-wrap items-end justify-between gap-x-4 gap-y-3 ${pageTop} pb-4 ${gutter}`}
       >
         <div className="min-w-0">
-          <h2 className={pageTitle}>{sessionDate(s)}</h2>
+          <h1 className={pageTitle}>{sessionDate(s)}</h1>
           <p className="mt-1 text-sm text-muted">
             {duration(s.length_ms)}, {s.lines} lines. Kept on this computer only.
           </p>
@@ -187,22 +184,18 @@ function Main(props: {
           />
         </div>
       </header>
-      <p
-        role="status"
-        className={`min-h-5 flex-none truncate pb-1 text-[13px] ${gutter} ${props.notice?.warn ? 'text-warn' : 'text-muted'}`}
-      >
-        {props.notice?.text}
-      </p>
+      <NoticeLine notice={props.notice} className={`flex-none pb-1 ${gutter}`} />
       <SessionLines key={s.id} lines={props.lines} problem={s.problem} copy={props.copy} />
     </>
   );
 }
 
 function SessionLines(props: { lines: LinesState; problem: string | null; copy: (text: string) => void }) {
-  if (props.lines.state === 'loading') return <Message title="Loading lines" />;
+  if (props.lines.state === 'loading') return <Message title="Loading lines" belowHeader />;
   if (props.lines.state === 'error')
     return (
       <Message
+        belowHeader
         title="This session cannot be read"
         text={`${props.lines.detail}. Other sessions are not affected; this one can still be deleted.`}
         warn
@@ -211,30 +204,55 @@ function SessionLines(props: { lines: LinesState; problem: string | null; copy: 
   return <Lines lines={props.lines.lines} copy={props.copy} />;
 }
 
-function Empty({ saving }: { saving: boolean }) {
+function NoticeLine({ notice, className }: { notice: Notice; className: string }) {
+  return (
+    <p
+      role="status"
+      className={`min-h-5 truncate text-[13px] ${className} ${notice?.warn ? 'text-warn' : 'text-muted'}`}
+    >
+      {notice?.text}
+    </p>
+  );
+}
+
+function Empty({ saving, notice, fail }: { saving: boolean; notice: Notice; fail: (e: unknown) => void }) {
   if (!saving)
     return (
       <Message
         title="Save history is off"
         text="Turn it on in Settings, under History, to keep what is said and its translation."
       >
-        <Button onClick={() => void commands.showSettings()}>Open Settings</Button>
+        <Button onClick={() => void commands.showSettings().catch(fail)}>Open Settings</Button>
+        <NoticeLine notice={notice} className="max-w-120" />
       </Message>
     );
   return (
     <Message
       title="No saved sessions yet"
       text="Start OpenLang and each finished sentence is kept here with its translation, on this computer only."
-    />
+    >
+      <NoticeLine notice={notice} className="max-w-120" />
+    </Message>
   );
 }
 
-function Message(props: { title: string; text?: string; warn?: boolean; children?: ReactNode }) {
+function Message(props: {
+  title: string;
+  text?: string;
+  warn?: boolean;
+  /** Under a session's header, not at the top of the page. */
+  belowHeader?: boolean;
+  children?: ReactNode;
+}) {
+  const top = props.belowHeader ? 'pt-7' : pageTop;
   return (
-    <div role={props.warn ? 'alert' : 'status'} className={`flex flex-col items-start gap-2 pt-7 ${gutter}`}>
-      <h2 tabIndex={-1} className={`text-[17px] font-semibold ${props.warn ? 'text-warn' : ''}`}>
+    <div
+      role={props.warn ? 'alert' : 'status'}
+      className={`flex flex-col items-start gap-2 ${top} ${gutter}`}
+    >
+      <h1 tabIndex={-1} className={`text-[17px] font-semibold ${props.warn ? 'text-warn' : ''}`}>
         {props.title}
-      </h2>
+      </h1>
       {props.text && <p className="max-w-120 text-sm leading-normal text-muted">{props.text}</p>}
       {props.children}
     </div>
