@@ -91,7 +91,10 @@ impl<K: PartialEq, V> Drop for Loading<'_, K, V> {
 #[cfg(test)]
 mod tests {
     use std::{
-        sync::atomic::{AtomicUsize, Ordering::SeqCst},
+        sync::{
+            atomic::{AtomicUsize, Ordering::SeqCst},
+            mpsc,
+        },
         thread,
         time::Duration,
     };
@@ -117,16 +120,24 @@ mod tests {
     fn one_key_loads_once_while_another_loads_meanwhile() {
         let shared = Shared::new();
         let loads = AtomicUsize::new(0);
+        let (started, loading) = mpsc::channel();
+        let (release, gate) = mpsc::channel::<()>();
+        let gate = Mutex::new(gate);
+        // Held until "other" loaded: a lock kept during a load would make this wait fail.
         let slow = || {
             loads.fetch_add(1, SeqCst);
-            thread::sleep(Duration::from_millis(200));
+            started.send(()).unwrap();
+            let waited = gate.lock().unwrap().recv_timeout(Duration::from_secs(5));
+            waited.expect("another key could not load meanwhile");
             Ok(Arc::new("slow"))
         };
         let models = thread::scope(|s| {
             let first = s.spawn(|| shared.get(&"slow", slow));
             let second = s.spawn(|| shared.get(&"slow", slow));
+            loading.recv().unwrap();
             let other = shared.get(&"other", || Ok(Arc::new("other"))).unwrap();
             assert_eq!(*other, "other");
+            release.send(()).unwrap();
             [first.join().unwrap(), second.join().unwrap()]
         });
         let [first, second] = models.map(Result::unwrap);
