@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 /// Bump when a serialized event changes shape, so stored history stays readable.
-pub const EVENT_SCHEMA: u32 = 3;
+pub const EVENT_SCHEMA: u32 = 4;
 
 macro_rules! id {
     ($name:ident) => {
@@ -28,6 +28,23 @@ id!(SegmentId);
 pub enum Origin {
     System,
     Microphone,
+}
+
+/// Who said a segment. Known voices remembered across sessions are planned as another variant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Speaker {
+    /// The microphone's user.
+    You,
+    /// A voice told apart in this session, numbered from 1 in the order first heard.
+    Person { number: u8 },
+}
+
+impl Speaker {
+    /// Who is known from the audio source alone.
+    pub fn of(origin: Origin) -> Option<Self> {
+        (origin == Origin::Microphone).then_some(Self::You)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -62,6 +79,8 @@ pub struct Segment {
     pub id: SegmentId,
     pub revision: u32,
     pub origin: Origin,
+    /// `None` while not known, or when speakers are not told apart.
+    pub speaker: Option<Speaker>,
     pub start: Duration,
     pub end: Duration,
     pub is_final: bool,

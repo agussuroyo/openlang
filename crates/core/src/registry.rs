@@ -3,8 +3,8 @@ use std::sync::Arc;
 use crate::{
     Error, Result,
     ports::{
-        AudioSource, Enhancer, LanguageDetector, Location, Options, Provider, SpeechToText,
-        TransformFactory, Translator, VoiceDetector,
+        AudioSource, Enhancer, LanguageDetector, Location, Options, OverlapDetector, Provider,
+        SpeakerEmbedder, SpeechToText, TransformFactory, Translator, VoiceDetector, VoiceSeparator,
     },
 };
 
@@ -20,6 +20,11 @@ pub struct Registry {
     pub voice: Option<Arc<dyn VoiceDetector>>,
     /// Without one, recognizers hear the audio as it came.
     pub enhancer: Option<Arc<dyn Enhancer>>,
+    /// Speakers are told apart only with both an overlap detector and an embedder.
+    pub overlap: Option<Arc<dyn OverlapDetector>>,
+    pub embedder: Option<Arc<dyn SpeakerEmbedder>>,
+    /// Without one, two voices at once are heard as they came.
+    pub separator: Option<Arc<dyn VoiceSeparator>>,
 }
 
 fn find<'a, T: ?Sized>(

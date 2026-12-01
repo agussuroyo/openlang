@@ -40,6 +40,7 @@ impl Segmenter {
                 id: self.id,
                 revision: self.revision,
                 origin: self.origin,
+                speaker: Speaker::of(self.origin),
                 start: offset + u.start,
                 end: offset + u.end,
                 is_final: u.is_final,

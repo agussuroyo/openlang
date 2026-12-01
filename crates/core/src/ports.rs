@@ -177,6 +177,42 @@ pub trait VoiceSession: Send {
     fn flush(&mut self) -> Result<Vec<f32>>;
 }
 
+/// Tells how many people speak at once, for up to `OVERLAP_SPEAKERS` voices.
+pub trait OverlapDetector: Provider {
+    fn open(&self) -> Result<Box<dyn OverlapSession>>;
+}
+
+pub const OVERLAP_SPEAKERS: usize = 3;
+
+pub trait OverlapSession: Send {
+    /// Length of one answered frame.
+    fn frame_seconds(&self) -> f32;
+    /// 16 kHz mono window. For each frame, the chance each local speaker talks, from 0 to 1.
+    fn activity(&mut self, samples: &[f32]) -> Result<Vec<[f32; OVERLAP_SPEAKERS]>>;
+}
+
+/// Turns one person's speech into a vector; close vectors mean the same voice.
+pub trait SpeakerEmbedder: Provider {
+    fn open(&self) -> Result<Box<dyn SpeakerSession>>;
+}
+
+pub trait SpeakerSession: Send {
+    /// 16 kHz mono of a single speaker.
+    fn embed(&mut self, samples: &[f32]) -> Result<Vec<f32>>;
+}
+
+/// Lifts one known voice out of several talking at once.
+pub trait VoiceSeparator: Provider {
+    /// `target` is the voice's vector from the `SpeakerEmbedder`.
+    fn open(&self, target: &[f32]) -> Result<Box<dyn SeparatorSession>>;
+}
+
+pub trait SeparatorSession: Send {
+    /// 16 kHz mono, in order; state carries over between calls. Returns the target voice alone,
+    /// as many samples as given.
+    fn extract(&mut self, samples: &[f32]) -> Result<Vec<f32>>;
+}
+
 pub trait Translator: Provider {
     fn open(&self, job: &Job) -> Result<Box<dyn TranslatorSession>>;
 }

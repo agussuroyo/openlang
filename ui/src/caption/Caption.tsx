@@ -90,7 +90,7 @@ export function Caption() {
     if (!state.current.live || !sub) return;
     if (body.type === 'transcript') {
       const { segment, text } = body.data;
-      sub.heard(segment.id, segment.origin === 'microphone' ? `You: ${text}` : text, segment.is_final);
+      sub.heard(segment.id, segment.speaker?.kind === 'you' ? `You: ${text}` : text, segment.is_final);
     } else if (body.type === 'translation') {
       sub.said(body.data.segment.id, body.data.text, body.data.segment.is_final);
     }
