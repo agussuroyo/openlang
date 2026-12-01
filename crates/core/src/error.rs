@@ -1,12 +1,15 @@
 use serde::{Deserialize, Serialize};
 
+use crate::domain::Origin;
+
 pub type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Serialize, Deserialize)]
 #[serde(tag = "code", content = "detail", rename_all = "snake_case")]
 pub enum Error {
-    #[error("permission needed: {0}")]
-    Permission(String),
+    /// The system refused to record this side of the conversation.
+    #[error("permission needed to record {0}")]
+    Permission(Origin),
     #[error("language not supported: {0}")]
     Language(String),
     #[error("model not installed: {0}")]
@@ -19,4 +22,8 @@ pub enum Error {
     Provider(String),
     #[error("graph: {0}")]
     Graph(String),
+    #[error("download paused: {0}")]
+    Paused(String),
+    #[error("download cancelled: {0}")]
+    Cancelled(String),
 }

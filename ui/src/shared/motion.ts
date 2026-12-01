@@ -1,5 +1,5 @@
 // Springs and one frame loop that sleeps when nothing moves.
-const reduce = matchMedia('(prefers-reduced-motion: reduce)');
+export const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 const style = getComputedStyle(document.documentElement);
 
 type Tuning = [stiffness: number, damping: number];
@@ -25,7 +25,7 @@ export function spring(x: number, t: Tuning): Spring {
 }
 export function tune(s: Spring, [k, c]: Tuning) {
   s.k = k;
-  s.c = reduce.matches ? 2 * Math.sqrt(k) : c;
+  s.c = reducedMotion.matches ? 2 * Math.sqrt(k) : c;
 }
 
 function step(s: Spring, dt: number) {
@@ -39,11 +39,10 @@ function resting(s: Spring) {
   return true;
 }
 
-/** A moving part: its springs, how it draws them, and an optional tick that returns true while it needs frames. */
+/** A moving part: its springs and how it draws them. */
 interface Part {
   springs: Spring[];
   render: () => void;
-  tick?: (dt: number) => boolean;
 }
 const parts = new Set<Part>();
 let running = false;
@@ -66,7 +65,6 @@ function loop(now: number) {
   const dt = Math.min((now - last) / 1000, 1 / 30);
   last = now;
   let busy = false;
-  for (const p of parts) if (p.tick?.(dt)) busy = true;
   for (const p of parts) {
     for (let i = 0; i < 4; i++) for (const s of p.springs) step(s, dt / 4);
     for (const s of p.springs) if (!resting(s)) busy = true;

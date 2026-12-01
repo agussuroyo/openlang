@@ -6,16 +6,18 @@ mod voice;
 
 use std::{
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, PoisonError, Weak},
+    sync::Arc,
     time::Duration,
 };
 
 use openlang_core::{
     Error, Result,
-    auto_language::{Verdict, Votes},
+    auto_language::{self, Votes},
+    domain::SPEECH_RATE,
     ports::*,
     registry::Registry,
 };
+use openlang_models::Shared;
 use openlang_speech_chunks::{ChunkedSession, Heard, Recognizer};
 use whisper_rs::{
     FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperSegment,
@@ -42,7 +44,7 @@ pub fn register(registry: &mut Registry, models: PathBuf) {
                         })
                         .collect(),
                 },
-                default: models::ALL[0].id,
+                default: models::BASE.id,
             }],
         },
         models: models.clone(),
@@ -84,8 +86,11 @@ impl Provider for Whisper {
             |m| m.readiness(&self.models),
         )
     }
-    fn prepare(&self, job: &Job, progress: &dyn Fn(f32)) -> Result<()> {
+    fn prepare(&self, job: &Job, progress: &Progress) -> Result<()> {
         self.model(&job.options)?.download(&self.models, progress)
+    }
+    fn can_halt(&self) -> bool {
+        true
     }
 }
 
@@ -101,26 +106,16 @@ struct Loaded {
 }
 
 /// Models in use, by file. Two lanes and the language detector share one copy.
-static MODELS: Mutex<Vec<(PathBuf, Weak<WhisperContext>)>> = Mutex::new(Vec::new());
+static MODELS: Shared<PathBuf, WhisperContext> = Shared::new();
 
+/// Callers check the model's readiness first, which also checks the processor.
 fn load(model: &Path) -> Result<Loaded> {
-    openlang_core::cpu::check(openlang_core::cpu::Baseline::Ggml)?;
-    let mut models = MODELS.lock().unwrap_or_else(PoisonError::into_inner);
-    models.retain(|(_, shared)| shared.strong_count() > 0);
-    let found = models
-        .iter()
-        .find(|(path, _)| path == model)
-        .and_then(|(_, shared)| shared.upgrade());
-    let shared = match found {
-        Some(shared) => shared,
-        None => {
-            let mut params = WhisperContextParameters::default();
-            params.flash_attn(true);
-            let shared = Arc::new(WhisperContext::new_with_params(model, params).map_err(failed)?);
-            models.push((model.to_owned(), Arc::downgrade(&shared)));
-            shared
-        }
-    };
+    let shared = MODELS.get(&model.to_owned(), || {
+        let mut params = WhisperContextParameters::default();
+        params.flash_attn(true);
+        let context = WhisperContext::new_with_params(model, params).map_err(failed)?;
+        Ok(Arc::new(context))
+    })?;
     Ok(Loaded {
         state: shared.create_state().map_err(failed)?,
         _model: shared,
@@ -134,7 +129,7 @@ impl SpeechToText for Whisper {
         let language = job
             .source
             .as_deref()
-            .map(|tag| openlang_core::nodes::primary(tag).to_owned());
+            .map(|tag| openlang_core::language::primary(tag).to_owned());
         Ok(Box::new(ChunkedSession::new(
             Listen {
                 loaded,
@@ -142,8 +137,6 @@ impl SpeechToText for Whisper {
                 utterance: None,
                 heard: None,
                 checked: false,
-                session: None,
-                settled: false,
                 votes: Votes::new(),
                 languages: (0..=get_lang_max_id()).collect(),
             },
@@ -164,11 +157,7 @@ struct Listen {
     checked: bool,
     /// With Auto, the language this session settled on; utterances are heard in it, so a short
     /// or fast one is never taken for a neighbouring language.
-    session: Option<String>,
-    /// `session` was confirmed by a sure detection.
-    settled: bool,
     votes: Votes<()>,
-    /// Every language Whisper knows.
     languages: Vec<i32>,
 }
 
@@ -177,9 +166,9 @@ struct Listen {
 const PARTIAL_EVERY: Duration = Duration::from_millis(300);
 
 /// Whisper rejects anything shorter than a second.
-const SHORTEST: usize = 17_600;
+const SHORTEST: usize = SPEECH_RATE * 11 / 10;
 /// Enough sound to trust the detected language for the rest of the utterance.
-const DETECT_AFTER: usize = 16_000 * 3;
+const DETECT_AFTER: usize = auto_language::WINDOW;
 /// An utterance detected this surely as another language is heard in it before the session
 /// switches, as in a meeting held in several languages (measured: real changes 93 to 100 %).
 const SURE: f32 = 0.9;
@@ -215,7 +204,7 @@ fn detect_language(
 fn max_tokens(samples: usize) -> i32 {
     const PER_SECOND: usize = 12;
     const SLACK: usize = 10;
-    (samples / 16_000 * PER_SECOND + SLACK) as i32
+    (samples / SPEECH_RATE * PER_SECOND + SLACK) as i32
 }
 
 /// Sound Whisper cannot make out can send it round in a loop ("wait, wait, wait, ...", "But
@@ -281,21 +270,11 @@ impl Listen {
         };
         self.heard = (found.confidence >= LIKELY).then(|| found.language.clone());
         if is_final {
-            match self
-                .votes
-                .hear(&found, (), self.session.as_deref(), self.settled)
-            {
-                Verdict::Wait => {}
-                Verdict::Agreed => self.settled = true,
-                Verdict::Switch(language, ()) => {
-                    self.session = Some(language);
-                    self.settled = true;
-                }
-            }
+            self.votes.hear(&found, ());
         }
-        self.utterance = match &self.session {
+        self.utterance = match self.votes.current() {
             None => Some(found.language),
-            Some(session) if *session != found.language && found.confidence >= SURE => {
+            Some(session) if session != found.language && found.confidence >= SURE => {
                 Some(found.language)
             }
             Some(_) => None,
@@ -376,7 +355,7 @@ impl Recognizer for Listen {
             .language
             .clone()
             .or_else(|| self.utterance.clone())
-            .or_else(|| self.session.clone());
+            .or_else(|| self.votes.current().map(str::to_owned));
         let mut decoded = self.decode(samples, known.as_deref(), is_final)?;
         if is_final && let Some(heard) = self.heard.take().filter(|h| known.as_ref() != Some(h)) {
             let other = self.decode(samples, Some(&heard), is_final)?;

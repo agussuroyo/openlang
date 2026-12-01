@@ -5,10 +5,44 @@ use openlang_core::{Error, Result, ports::*};
 use crate::client::{self, Client};
 use crate::services::{Address, Service};
 
-pub(crate) const LANGUAGES: &[&str] = &[
-    "ar", "bn", "cs", "da", "de", "el", "en", "es", "fa", "fi", "fr", "he", "hi", "hu", "id", "it",
-    "ja", "jv", "ko", "ms", "nb", "nl", "pl", "pt", "ro", "ru", "su", "sv", "ta", "th", "tl", "tr",
-    "uk", "ur", "vi", "zh",
+/// Each language's code and Whisper's English name for it, which some servers answer with.
+pub(crate) const LANGUAGES: &[(&str, &str)] = &[
+    ("ar", "arabic"),
+    ("bn", "bengali"),
+    ("cs", "czech"),
+    ("da", "danish"),
+    ("de", "german"),
+    ("el", "greek"),
+    ("en", "english"),
+    ("es", "spanish"),
+    ("fa", "persian"),
+    ("fi", "finnish"),
+    ("fr", "french"),
+    ("he", "hebrew"),
+    ("hi", "hindi"),
+    ("hu", "hungarian"),
+    ("id", "indonesian"),
+    ("it", "italian"),
+    ("ja", "japanese"),
+    ("jv", "javanese"),
+    ("ko", "korean"),
+    ("ms", "malay"),
+    ("nb", "norwegian"),
+    ("nl", "dutch"),
+    ("pl", "polish"),
+    ("pt", "portuguese"),
+    ("ro", "romanian"),
+    ("ru", "russian"),
+    ("su", "sundanese"),
+    ("sv", "swedish"),
+    ("ta", "tamil"),
+    ("th", "thai"),
+    ("tl", "tagalog"),
+    ("tr", "turkish"),
+    ("uk", "ukrainian"),
+    ("ur", "urdu"),
+    ("vi", "vietnamese"),
+    ("zh", "chinese"),
 ];
 
 /// What a speech or translate entry adds to the shared `Server`.
@@ -88,7 +122,10 @@ impl<T: Api> Provider for Server<T> {
     }
     fn languages(&self) -> Languages {
         Languages {
-            tags: LANGUAGES.iter().map(|t| (*t).to_owned()).collect(),
+            tags: LANGUAGES
+                .iter()
+                .map(|(code, _)| (*code).to_owned())
+                .collect(),
             can_detect: self.api.can_detect(),
         }
     }
@@ -101,7 +138,7 @@ impl<T: Api> Provider for Server<T> {
             },
         }
     }
-    fn prepare(&self, job: &Job, _: &dyn Fn(f32)) -> Result<()> {
+    fn prepare(&self, job: &Job, _: &Progress) -> Result<()> {
         self.check(&job.options)
     }
 }

@@ -72,6 +72,18 @@ pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Queue {
+    fn new(policy: QueuePolicy, open_inputs: usize, cancelled: Arc<AtomicBool>) -> Arc<Self> {
+        Arc::new(Self {
+            policy,
+            state: Mutex::new(QueueState {
+                items: VecDeque::new(),
+                open_inputs,
+            }),
+            changed: Condvar::new(),
+            cancelled,
+        })
+    }
+
     fn push(&self, packet: Packet) {
         let mut s = lock(&self.state);
         match self.policy {
@@ -149,7 +161,6 @@ pub struct Emitter {
 }
 
 impl Emitter {
-    /// Sends on the first output.
     pub fn emit(&self, packet: Packet) {
         self.emit_on(0, packet);
     }
@@ -182,28 +193,12 @@ pub(crate) struct Probe(Vec<Arc<Queue>>);
 #[cfg(test)]
 impl Probe {
     pub(crate) fn new(outputs: usize, reporter: Reporter) -> (Self, Emitter) {
-        const EVERY: &[PacketKind] = &[
-            PacketKind::Audio,
-            PacketKind::Talkers,
-            PacketKind::Transcript,
-            PacketKind::Translation,
-        ];
         let queues: Vec<Arc<Queue>> = (0..outputs)
-            .map(|_| {
-                Arc::new(Queue {
-                    policy: QueuePolicy::Block(usize::MAX),
-                    state: Mutex::new(QueueState {
-                        items: VecDeque::new(),
-                        open_inputs: 1,
-                    }),
-                    changed: Condvar::new(),
-                    cancelled: Arc::default(),
-                })
-            })
+            .map(|_| Queue::new(QueuePolicy::Block(usize::MAX), 1, Arc::default()))
             .collect();
         let targets = queues.iter().enumerate().map(|(output, queue)| Target {
             output,
-            accepts: EVERY,
+            accepts: PacketKind::ALL,
             queue: queue.clone(),
         });
         let out = Emitter {
@@ -311,17 +306,7 @@ impl GraphBuilder {
         let queues: Vec<Arc<Queue>> = self
             .slots
             .iter()
-            .map(|s| {
-                Arc::new(Queue {
-                    policy: s.node.queue(),
-                    state: Mutex::new(QueueState {
-                        items: VecDeque::new(),
-                        open_inputs: s.inputs,
-                    }),
-                    changed: Condvar::new(),
-                    cancelled: cancelled.clone(),
-                })
-            })
+            .map(|s| Queue::new(s.node.queue(), s.inputs, cancelled.clone()))
             .collect();
         let accepts: Vec<_> = self.slots.iter().map(|s| s.node.accepts()).collect();
         let emitter = |name: String, targets: &[(usize, usize)]| Emitter {
@@ -355,7 +340,11 @@ impl GraphBuilder {
             .zip(&queues)
             .map(|((slot, out), queue)| {
                 let queue = queue.clone();
-                std::thread::spawn(move || run(slot.node, out, &queue))
+                let name = slot.node.name();
+                (
+                    name,
+                    std::thread::spawn(move || run(slot.node, out, &queue)),
+                )
             })
             .collect();
         Ok(Graph {
@@ -396,7 +385,8 @@ fn run(mut node: Box<dyn Node>, out: Emitter, queue: &Queue) {
 pub struct Graph {
     input: Emitter,
     queues: Vec<Arc<Queue>>,
-    threads: Vec<JoinHandle<()>>,
+    /// Each node's name and thread.
+    threads: Vec<(String, JoinHandle<()>)>,
     cancelled: Arc<AtomicBool>,
     closed: bool,
 }
@@ -412,21 +402,26 @@ impl Graph {
     }
 
     /// Like `finish`, but a node that does not return in time is left behind and its output
-    /// discarded. Returns false when that happened.
-    pub fn finish_within(mut self, limit: Duration) -> bool {
+    /// discarded. Returns the names of the nodes left behind.
+    pub fn finish_within(mut self, limit: Duration) -> Vec<String> {
         self.closed = true;
         self.input.close();
         let deadline = Instant::now() + limit;
-        while Instant::now() < deadline && !self.threads.iter().all(JoinHandle::is_finished) {
+        let running = |threads: &[(String, JoinHandle<()>)]| {
+            threads.iter().any(|(_, thread)| !thread.is_finished())
+        };
+        while Instant::now() < deadline && running(&self.threads) {
             std::thread::sleep(Duration::from_millis(10));
         }
-        let clean = self.threads.iter().all(JoinHandle::is_finished);
-        if !clean {
+        let (finished, left): (Vec<_>, Vec<_>) = std::mem::take(&mut self.threads)
+            .into_iter()
+            .partition(|(_, thread)| thread.is_finished());
+        if !left.is_empty() {
             self.wake_cancelled();
-            self.threads.retain(JoinHandle::is_finished);
         }
+        self.threads = finished;
         self.close();
-        clean
+        left.into_iter().map(|(name, _)| name).collect()
     }
 
     fn wake_cancelled(&self) {
@@ -438,18 +433,12 @@ impl Graph {
         }
     }
 
-    /// Stops as soon as the running calls return. Queued packets are discarded.
-    pub fn cancel(mut self) {
-        self.wake_cancelled();
-        self.close();
-    }
-
     fn close(&mut self) {
         if !std::mem::replace(&mut self.closed, true) {
             self.input.close();
         }
-        for t in self.threads.drain(..) {
-            let _ = t.join();
+        for (_, thread) in self.threads.drain(..) {
+            let _ = thread.join();
         }
     }
 }

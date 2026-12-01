@@ -1,14 +1,32 @@
 // The settings window's one store: the snapshot from the Rust side and a save queue.
 import { createContext, useCallback, useContext, useRef, useState } from 'react';
+import { isLive } from '../shared/status';
 import { commands } from '../shared/tauri';
 import type { Settings, Snapshot } from '../shared/types';
 import { useTauriEvents } from '../shared/useTauriEvents';
 
-type Save = (change: Partial<Settings>, refresh?: boolean) => Promise<void>;
+type Save = (change: Partial<Settings>) => Promise<void>;
+/** Settings that are objects; a change to one keeps its other fields. */
+type Section = 'subtitle' | 'history';
+type SaveIn = <K extends Section>(key: K, part: Partial<Settings[K]>) => Promise<void>;
+type SaveOption = (engine: string, key: string, value: string) => Promise<void>;
+
+// The snapshot reads these beyond the settings: engine readiness and languages, and whether the shortcut works.
+const RELOADS = new Set<keyof Settings>([
+  'stt',
+  'translators',
+  'options',
+  'allow_network',
+  'source_language',
+  'target_language',
+  'hotkey',
+]);
 
 export function useSettingsStore() {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [loading, setLoading] = useState(true);
+  // Kept apart, so a save that works never hides a snapshot that failed.
+  const [loadProblem, setLoadProblem] = useState<unknown>(null);
   const [problem, setProblem] = useState<unknown>(null);
   const latest = useRef<Settings | null>(null);
   const queue = useRef(Promise.resolve());
@@ -35,10 +53,11 @@ export function useSettingsStore() {
       (snap) => {
         const newer = events.current === asked ? null : latest.current;
         setSnapshot({ ...snap, settings: newer ?? take(snap.settings) });
+        setLoadProblem(null);
         setLoading(false);
       },
       (e: unknown) => {
-        setProblem(e);
+        setLoadProblem(e);
         setLoading(false);
       },
     );
@@ -46,13 +65,14 @@ export function useSettingsStore() {
 
   // Saves run one after another so a slow one cannot overwrite a newer one.
   const save = useCallback<Save>(
-    (change, refresh = false) => {
+    (change) => {
       const current = latest.current;
       if (!current) return Promise.resolve();
       const next = { ...current, ...change };
       latest.current = next;
       setSnapshot((s) => s && { ...s, settings: next });
       const keys = Object.keys(change) as (keyof Settings)[];
+      const refresh = keys.some((k) => RELOADS.has(k));
       for (const k of keys) unsaved.current.set(k, (unsaved.current.get(k) ?? 0) + 1);
       queue.current = queue.current
         .then(() => commands.save(next))
@@ -77,6 +97,28 @@ export function useSettingsStore() {
     [load],
   );
 
+  const saveIn = useCallback<SaveIn>(
+    (key, part) => {
+      const current = latest.current;
+      if (!current) return Promise.resolve();
+      const change: Partial<Settings> = {};
+      change[key] = { ...current[key], ...part };
+      return save(change);
+    },
+    [save],
+  );
+
+  // Merged into the newest options, so two quick edits of one engine both stay.
+  const saveOption = useCallback<SaveOption>(
+    (engine, key, value) => {
+      const current = latest.current;
+      if (!current) return Promise.resolve();
+      const options = { ...current.options, [engine]: { ...current.options[engine], [key]: value } };
+      return save({ options });
+    },
+    [save],
+  );
+
   const report = useCallback((e: unknown) => {
     setProblem(e);
   }, []);
@@ -91,19 +133,21 @@ export function useSettingsStore() {
       },
       // A model may have been downloaded while this window was in the background.
       status: (status) => {
-        if (status.state === 'listening') void load();
+        if (isLive(status)) void load();
       },
     },
     () => void load(),
   );
 
-  return { snapshot, loading, problem, save, load, report };
+  return { snapshot, loading, loadProblem, problem, save, saveIn, saveOption, load, report };
 }
 
 interface Ready {
   snapshot: Snapshot;
   settings: Settings;
   save: Save;
+  saveIn: SaveIn;
+  saveOption: SaveOption;
   load: () => Promise<void>;
   report: (e: unknown) => void;
 }

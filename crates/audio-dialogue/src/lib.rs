@@ -38,18 +38,6 @@ impl Provider for Dialogue {
     fn location(&self, _: &Options) -> Location {
         Location::OnDevice
     }
-    fn languages(&self) -> Languages {
-        Languages {
-            tags: vec![],
-            can_detect: false,
-        }
-    }
-    fn readiness(&self, _: &Job) -> Readiness {
-        Readiness::Ready
-    }
-    fn prepare(&self, _: &Job, _: &dyn Fn(f32)) -> Result<()> {
-        Ok(())
-    }
 }
 
 fn failed(e: impl std::fmt::Display) -> Error {

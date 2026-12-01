@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::{started, voice::Marker};
+use super::{not_started, started, voice::Marker};
 use crate::{
     Error, Result,
     clock::{Clock, Feed, Inbox},
@@ -294,7 +294,7 @@ impl SeparateNode {
             .opener
             .get_or_insert_with(|| Opener::start(self.separator.clone(), &self.clock));
         if opener.asks.send(ask).is_err() {
-            return self.give_up(Error::Graph("voice separation stopped".into()));
+            return self.stopped();
         }
         self.opening = Some(Opening {
             ask: self.asked,
@@ -627,9 +627,7 @@ impl SeparateNode {
     }
 
     fn lane_b(&mut self) -> Result<&mut Marker> {
-        self.lane_b
-            .as_mut()
-            .ok_or_else(|| Error::Graph("node used before start".into()))
+        self.lane_b.as_mut().ok_or_else(not_started)
     }
 
     /// The voice lifted for `speaker`, or silence once that voice is known to have stopped.
@@ -1035,7 +1033,10 @@ mod tests {
     use std::sync::Mutex;
 
     use super::*;
-    use crate::{graph::Probe, voice::SPEAKING};
+    use crate::{
+        graph::Probe,
+        voice::{FRAME, SPEAKING},
+    };
 
     fn tone(hz: f32, length: usize) -> Vec<f32> {
         (0..length)
@@ -1213,15 +1214,6 @@ mod tests {
         fn location(&self, _: &Options) -> Location {
             Location::OnDevice
         }
-        fn languages(&self) -> Languages {
-            unimplemented!()
-        }
-        fn readiness(&self, _: &Job) -> Readiness {
-            Readiness::Ready
-        }
-        fn prepare(&self, _: &Job, _: &dyn Fn(f32)) -> Result<()> {
-            Ok(())
-        }
     }
     impl VoiceSeparator for Slow {
         fn open(&self, _: &[f32]) -> Result<Box<dyn SeparatorSession>> {
@@ -1390,8 +1382,6 @@ mod tests {
         play(separator, 30, &[(9, said(0, 10, &[1, 2]))])
     }
 
-    const FRAME: usize = 512;
-
     /// Who talks from frame `from` to frame `to`.
     fn said(from: usize, to: usize, numbers: &[u8]) -> Talkers {
         Talkers {
@@ -1445,15 +1435,6 @@ mod tests {
         }
         fn location(&self, _: &Options) -> Location {
             Location::OnDevice
-        }
-        fn languages(&self) -> Languages {
-            unimplemented!()
-        }
-        fn readiness(&self, _: &Job) -> Readiness {
-            Readiness::Ready
-        }
-        fn prepare(&self, _: &Job, _: &dyn Fn(f32)) -> Result<()> {
-            Ok(())
         }
     }
     impl VoiceSeparator for Paced {
@@ -1513,15 +1494,6 @@ mod tests {
         fn location(&self, _: &Options) -> Location {
             Location::OnDevice
         }
-        fn languages(&self) -> Languages {
-            unimplemented!()
-        }
-        fn readiness(&self, _: &Job) -> Readiness {
-            Readiness::Ready
-        }
-        fn prepare(&self, _: &Job, _: &dyn Fn(f32)) -> Result<()> {
-            Ok(())
-        }
     }
     impl VoiceSeparator for Broken {
         fn open(&self, _: &[f32]) -> Result<Box<dyn SeparatorSession>> {
@@ -1554,15 +1526,6 @@ mod tests {
         }
         fn location(&self, _: &Options) -> Location {
             Location::OnDevice
-        }
-        fn languages(&self) -> Languages {
-            unimplemented!()
-        }
-        fn readiness(&self, _: &Job) -> Readiness {
-            Readiness::Ready
-        }
-        fn prepare(&self, _: &Job, _: &dyn Fn(f32)) -> Result<()> {
-            Ok(())
         }
     }
     impl VoiceSeparator for Unopened {
@@ -1633,9 +1596,9 @@ mod tests {
     }
 
     /// A second voice since frame 30, known at 2 s (frame 61), then all along: about 1.4 s kept
-    /// to lift once the voice is learnt. Returns how late lane B is against real time at its
-    /// first lifted frame and 2 s after the voice was known, and where it is live again.
-    fn lane_b_lag(pace: f64) -> (Duration, Duration, Duration) {
+    /// to lift once the voice is learnt. Returns how late lane B is against real time 2 s after
+    /// the voice was known.
+    fn lane_b_lag(pace: f64) -> Duration {
         let mut told = vec![(61, said(30, 62, &[1, 2]))];
         told.extend(
             (62..190)
@@ -1661,8 +1624,7 @@ mod tests {
         let lag = |c: &Heard| c.when.saturating_sub(a[0].when + (c.end - a[0].end));
         let later = speech_duration(62 * FRAME) + Duration::from_secs(2);
         let after = b.iter().find(|c| c.end >= later).unwrap();
-        let live = second.iter().find(|c| lag(c) < LATEST).unwrap();
-        (lag(second[0]), lag(after), live.end)
+        lag(after)
     }
 
     #[test]
@@ -1687,11 +1649,8 @@ mod tests {
     #[test]
     fn lane_b_is_live_soon_after_a_second_voice_is_learnt() {
         for pace in [0.55, 0.73] {
-            let (first, after, live) = lane_b_lag(pace);
-            println!(
-                "at {pace}: lane B {first:?} late at first, {after:?} 2 s on, live at {live:?}"
-            );
-            assert!(after < LATEST, "{after:?}");
+            let after = lane_b_lag(pace);
+            assert!(after < LATEST, "at {pace}: {after:?} late 2 s on");
         }
     }
 
@@ -1703,15 +1662,6 @@ mod tests {
         }
         fn location(&self, _: &Options) -> Location {
             Location::OnDevice
-        }
-        fn languages(&self) -> Languages {
-            unimplemented!()
-        }
-        fn readiness(&self, _: &Job) -> Readiness {
-            Readiness::Ready
-        }
-        fn prepare(&self, _: &Job, _: &dyn Fn(f32)) -> Result<()> {
-            Ok(())
         }
     }
     impl VoiceSeparator for Counted {

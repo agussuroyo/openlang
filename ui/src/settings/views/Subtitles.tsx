@@ -1,9 +1,10 @@
-// How subtitles look and where they sit. A still frame shows the real look while its controls change.
+// A still frame shows the real look of subtitles while their controls change.
 import { useState } from 'react';
 import { speakerLabel } from '../../shared/speakers';
+import '../../shared/subtitle.css';
 import type { Speakers, SubtitleShow, SubtitleStyle } from '../../shared/types';
 import { Segmented, Switch } from '../components/Controls';
-import { Group, Row } from '../components/Layout';
+import { Group, Row, Stack } from '../components/Layout';
 import { PlaceGrid } from '../components/PlaceGrid';
 import { Slider } from '../components/Slider';
 import { useStore } from '../useSettings';
@@ -38,27 +39,6 @@ const SAMPLE = [
   },
 ];
 
-function PreviewTurn(props: { turn: (typeof SAMPLE)[number]; show: SubtitleShow; labelled: boolean }) {
-  const { turn, show, labelled } = props;
-  const label = labelled && <span className="me-[.5em] text-[.72em] opacity-75">{turn.speaker}</span>;
-  return (
-    <>
-      {show !== 'translation' && (
-        <span className="opacity-85">
-          {label}
-          {turn.original}
-        </span>
-      )}
-      {show !== 'original' && (
-        <span>
-          {show === 'translation' && label}
-          {turn.translation}
-        </span>
-      )}
-    </>
-  );
-}
-
 function Preview(props: { size: number; show: SubtitleShow; backdrop: boolean; speakers: Speakers }) {
   const labelled = props.speakers !== 'off';
   const turns = labelled ? SAMPLE : SAMPLE.slice(-1);
@@ -68,48 +48,60 @@ function Preview(props: { size: number; show: SubtitleShow; backdrop: boolean; s
       className="sticky top-0 z-10 flex aspect-16/6 items-end justify-center rounded-row bg-screen p-4"
     >
       <div
-        className={`flex flex-col items-start gap-[.5em] rounded-(--backdrop-radius) p-1.5 text-start leading-[1.3] font-semibold text-white subtitle-ink ${props.backdrop ? 'bg-(--backdrop)' : ''}`}
+        data-show={props.show}
+        className={`flex flex-col items-start gap-(--sub-gap) rounded-(--backdrop-radius) p-(--sub-pad) text-start leading-(--sub-line) font-semibold text-white subtitle-ink ${props.backdrop ? 'bg-(--backdrop)' : ''}`}
         style={{ fontSize: `${props.size}px` }}
       >
-        {turns.map((turn, i) => (
-          <p
-            key={turn.speaker}
-            className={`flex flex-col items-start gap-[.35em] ${i < turns.length - 1 ? 'opacity-55' : ''}`}
-          >
-            <PreviewTurn turn={turn} show={props.show} labelled={labelled} />
-          </p>
-        ))}
+        {turns.map((turn, i) => {
+          const label = labelled ? turn.speaker : undefined;
+          return (
+            <div
+              key={turn.speaker}
+              className="turn"
+              data-role={i < turns.length - 1 ? 'previous' : 'current'}
+            >
+              <p className="original">
+                <span data-label={label}>{turn.original}</span>
+              </p>
+              <p className="translation">
+                <span data-label={label}>{turn.translation}</span>
+              </p>
+            </div>
+          );
+        })}
       </div>
     </div>
   );
 }
 
 export function Subtitles() {
-  const { snapshot, settings: s, save, report } = useStore();
+  const { snapshot, settings: s, save, saveIn } = useStore();
   // Separation needs a separator; the Rust side turns a saved 'separate' into 'labels' without one.
   const speakers = SPEAKERS.filter(([value]) => value !== 'separate' || snapshot.separates);
-  const [size, setSize] = useState(s.subtitle.text_size);
-  const saveSubtitle = (change: Partial<SubtitleStyle>) =>
-    void save({ subtitle: { ...s.subtitle, ...change } });
+  // The size while the slider moves; the saved one otherwise, so a change from elsewhere shows.
+  const [dragged, setDragged] = useState<number | null>(null);
+  const size = dragged ?? s.subtitle.text_size;
+  const saveSubtitle = (change: Partial<SubtitleStyle>) => void saveIn('subtitle', change);
 
   return (
     <>
       <Preview size={size} show={s.subtitle.show} backdrop={s.subtitle.backdrop} speakers={s.speakers} />
       <Group title="Look">
-        <div className="flex flex-col gap-2.5 px-4 pt-3.5 pb-4">
+        <Stack>
           <Slider
             label="Text size"
             min={11}
             max={40}
-            value={s.subtitle.text_size}
+            value={size}
             unit="px"
-            onInput={setSize}
+            onInput={setDragged}
             onCommit={(v) => {
               saveSubtitle({ text_size: v });
+              setDragged(null);
             }}
           />
-        </div>
-        <div className="flex flex-col gap-2.5 px-4 pt-3.5 pb-4">
+        </Stack>
+        <Stack>
           <span className="text-sm font-medium">Show</span>
           <Segmented
             label="Show"
@@ -119,8 +111,8 @@ export function Subtitles() {
               saveSubtitle({ show: v });
             }}
           />
-        </div>
-        <div className="flex flex-col gap-2.5 px-4 pt-3.5 pb-4">
+        </Stack>
+        <Stack>
           <span className="text-sm font-medium">Speakers</span>
           <Segmented
             label="Speakers"
@@ -131,7 +123,7 @@ export function Subtitles() {
           <p className="text-[13px] leading-snug text-muted">
             {SPEAKERS.find(([value]) => value === s.speakers)?.[2]}
           </p>
-        </div>
+        </Stack>
         <Row
           title="Background blur"
           note="A see-through panel behind the text, easier to read on bright video."
@@ -150,7 +142,7 @@ export function Subtitles() {
         </Row>
       </Group>
       <Group title="Position">
-        <PlaceGrid window="caption" place={s.caption_place} onError={report} />
+        <PlaceGrid window="caption" place={s.caption_place} />
       </Group>
     </>
   );

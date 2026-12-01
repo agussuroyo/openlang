@@ -2,17 +2,6 @@ import AppKit
 import SwiftUI
 import Translation
 
-/// Like `ol_tr_status`, for the low-latency pack; unavailable before macOS 26.4.
-@_cdecl("ol_tr_fast_status")
-public func olTrFastStatus(_ source: UnsafePointer<CChar>, _ target: UnsafePointer<CChar>)
-    -> Int32
-{
-    code(
-        fastStatus(
-            Locale.Language(identifier: string(source)),
-            Locale.Language(identifier: string(target))))
-}
-
 /// Asks the user, in the system's own download sheet, for the languages of this pair, the fast
 /// kind when this macOS has it. Returns once they were downloaded or the user said no; only
 /// SwiftUI can show that sheet. A process without a running AppKit app, such as a test, cannot

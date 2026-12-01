@@ -5,12 +5,16 @@
     background: transparent;
   }
   body {
-    padding: 6px;
+    padding: var(--sub-pad);
     font-family: var(--sub-font, var(--font));
   }
   #root {
     display: flex;
   }
+}
+
+:root {
+  --quiet-fade: 200ms;
 }
 
 /* Fills the window exactly like the system blur under it; a pseudo element so the layout stays as it is. */
@@ -29,13 +33,13 @@ body[data-backdrop='true']::before {
   display: flex;
   flex-direction: column;
   justify-content: flex-end;
-  gap: 0.5em;
+  gap: var(--sub-gap);
   color: var(--sub-color);
   font-size: var(--sub-size);
   font-weight: 600;
-  line-height: 1.3;
+  line-height: var(--sub-line);
   cursor: grab;
-  transition: opacity 0.2s ease;
+  transition: opacity var(--quiet-fade) ease;
 }
 .subtitle.quiet {
   opacity: 0;
@@ -44,17 +48,13 @@ body.dragging .subtitle {
   cursor: grabbing;
 }
 
-/* One speaker's turn (turn.ts). The turn before sits above the newest, dimmed, and gives up its lines first. */
+/* One speaker's turn (turn.ts), dimmed and labelled by shared/subtitle.css. The turn before gives up its lines first. */
 .turn {
   flex: 0 1 auto;
   min-height: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 0.35em;
 }
 .turn[data-role='previous'] {
   flex-shrink: 100;
-  opacity: 0.55;
 }
 
 /* Each line is a fixed slot of two text lines, so nothing moves when the other one wraps or empties.
@@ -70,7 +70,6 @@ body.dragging .subtitle {
 }
 .original {
   flex-shrink: 100;
-  opacity: 0.85;
 }
 .original > span,
 .translation > span {
@@ -84,19 +83,14 @@ body.dragging .subtitle {
 .cramped {
   visibility: hidden;
 }
-/* Who speaks (shared/speakers.ts), before the first line on screen. Colour, font and outline come from the line. */
-.original > span[data-label]::before,
-body[data-show='translation'] .translation > span[data-label]::before {
-  content: attr(data-label);
-  margin-inline-end: 0.5em;
-  font-size: 0.72em;
-  opacity: 0.75;
-}
 /* Words a partial may still rewrite (steady.ts). */
 .unsettled {
   opacity: 0.55;
 }
-body[data-show='translation'] .original,
-body[data-show='original'] .translation {
-  display: none;
+
+@media (prefers-reduced-motion: reduce) {
+  .original > span,
+  .translation > span {
+    transition: none;
+  }
 }

@@ -1,6 +1,6 @@
 use std::{
     collections::VecDeque,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -9,7 +9,7 @@ use crate::{
     Error, Result,
     auto_language::{AutoLanguage, Detection, needs_detector},
     domain::*,
-    graph::{Emitter, Node},
+    graph::{Emitter, Node, lock},
     ports::*,
     timeline::Timeline,
 };
@@ -35,6 +35,19 @@ struct Segmenter {
 }
 
 impl Segmenter {
+    fn new(origin: Origin, language: String) -> Self {
+        Self {
+            id: SegmentId::new(),
+            revision: 0,
+            origin,
+            language,
+            offset: None,
+            last: String::new(),
+            talk: Timeline::default(),
+            finals: VecDeque::new(),
+        }
+    }
+
     /// An empty final ends the utterance: a shown partial becomes final, otherwise nothing shows.
     fn close(&mut self, u: SttUpdate) -> Option<Transcript> {
         if self.revision == 0 {
@@ -122,16 +135,7 @@ impl SttNode {
             .first()
             .and_then(|(_, j)| j.source.clone())
             .unwrap_or_else(|| "und".into());
-        let segmenter = Segmenter {
-            id: SegmentId::new(),
-            revision: 0,
-            origin,
-            language,
-            offset: None,
-            last: String::new(),
-            talk: Timeline::default(),
-            finals: VecDeque::new(),
-        };
+        let segmenter = Segmenter::new(origin, language);
         Self {
             providers,
             detection,
@@ -152,19 +156,13 @@ impl SttNode {
         self
     }
 
-    fn segmenter(&self) -> std::sync::MutexGuard<'_, Segmenter> {
-        self.segmenter
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-    }
-
     /// Remembers who talks, tells again the recent finals it names a speaker for, and tells
     /// the recognizer when someone else starts.
     fn hear_talkers(&mut self, said: Arc<Talkers>) -> Result<()> {
         let (from, to) = (said.from, said.to);
         let first = said.talkers.first().map(|t| t.speaker);
         let offset = {
-            let mut segmenter = self.segmenter();
+            let mut segmenter = lock(&self.segmenter);
             segmenter.talk.forget(to.saturating_sub(REMEMBER));
             segmenter.talk.insert(said);
             let out = started(&self.out)?;
@@ -191,10 +189,7 @@ impl SttNode {
     /// Tries providers in order until one opens; each failure is reported.
     fn open_first(&mut self) -> Result<()> {
         let out = started(&self.out)?.clone();
-        let output = self
-            .output
-            .clone()
-            .ok_or_else(|| Error::Graph("node used before start".into()))?;
+        let output = started(&self.output)?.clone();
         let mut last = Error::Config("no speech recognizer selected".into());
         for (provider, job) in &self.providers {
             match self.open(provider, job, output.clone()) {
@@ -246,7 +241,7 @@ impl Node for SttNode {
         let output: SttOutput = Arc::new(move |update| match update {
             Ok(u) if u.text.trim().is_empty() && !u.is_final => {}
             Ok(u) => {
-                let mut s = segmenter.lock().unwrap_or_else(PoisonError::into_inner);
+                let mut s = lock(&segmenter);
                 let transcript = if u.text.trim().is_empty() {
                     s.close(u)
                 } else {
@@ -279,11 +274,7 @@ impl Node for SttNode {
             return Ok(());
         };
         // Times from the recognizer start at the first audio it heard.
-        let segmenter = self.segmenter.lock();
-        segmenter
-            .unwrap_or_else(PoisonError::into_inner)
-            .offset
-            .get_or_insert(chunk.at);
+        lock(&self.segmenter).offset.get_or_insert(chunk.at);
         // One bad chunk must not end recognition for the rest of the session.
         match session.push(&chunk) {
             Ok(()) => self.push_failed = false,
@@ -303,19 +294,6 @@ impl Node for SttNode {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn segmenter() -> Segmenter {
-        Segmenter {
-            id: SegmentId::new(),
-            revision: 0,
-            origin: Origin::System,
-            language: "en".into(),
-            offset: Some(Duration::ZERO),
-            last: String::new(),
-            talk: Timeline::default(),
-            finals: VecDeque::new(),
-        }
-    }
 
     fn update(text: &str, from: u64, to: u64) -> SttUpdate {
         SttUpdate {
@@ -340,7 +318,7 @@ mod tests {
 
     #[test]
     fn a_final_is_told_again_once_its_voice_is_known() {
-        let mut s = segmenter();
+        let mut s = Segmenter::new(Origin::System, "en".into());
         let old = s.transcript(update("long ago", 0, 1));
         let first = s.transcript(update("hi", 10, 11));
         assert_eq!(first.segment.speaker, None);

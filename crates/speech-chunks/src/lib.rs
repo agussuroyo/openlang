@@ -78,7 +78,6 @@ struct Cutter {
     /// Samples since the last partial; `None` before the utterance's first, which is asked as
     /// soon as speech is sure, so the first words show without waiting `partial_every`.
     since_partial: Option<usize>,
-    /// Samples seen in total.
     position: usize,
     /// Who talks now, when known.
     speaker: Option<Speaker>,
@@ -146,7 +145,6 @@ impl Cutter {
         Ok(self.frames(heard))
     }
 
-    /// The last cuts once the audio ended.
     fn end(&mut self) -> Result<Vec<Cut>> {
         let heard = self.unmarked.flush()?;
         let mut cuts = self.frames(heard);
@@ -536,21 +534,22 @@ mod tests {
     fn long_speech_is_cut_between_words_without_losing_audio() {
         let mut c = Cutter::new(None);
         let audio = words(25_000);
-        let cuts = unmarked(&mut c, &audio);
+        let mut cuts = unmarked(&mut c, &audio);
         assert_eq!(finals(&cuts), 2);
-        let mut start = 0;
         for cut in &cuts {
             assert!(cut.samples.len() <= LONGEST);
             assert!(cut.samples.len() > LONGEST - LOOK_BACK * FRAME);
-            assert_eq!(cut.end - cut.samples.len(), start, "gap or overlap");
-            assert_eq!(cut.samples, audio[start..cut.end]);
             let last = &cut.samples[cut.samples.len() - FRAME..];
             assert!(level(last) < 0.004, "cut inside a word");
+        }
+        cuts.extend(c.end().unwrap());
+        let mut start = 0;
+        for cut in &cuts {
+            assert_eq!(cut.end - cut.samples.len(), start, "gap or overlap");
+            assert_eq!(cut.samples, audio[start..cut.end]);
             start = cut.end;
         }
-        let waiting = c.unmarked.flush().unwrap();
-        let heard: Vec<f32> = waiting.into_iter().flat_map(|(s, _)| s).collect();
-        assert_eq!([c.speech.clone(), heard].concat(), audio[start..]);
+        assert_eq!(start, audio.len(), "audio lost at the end");
     }
 
     #[test]

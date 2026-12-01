@@ -1,8 +1,8 @@
 use std::{sync::Arc, time::Duration};
 
-use super::started;
+use super::{not_started, started};
 use crate::{
-    Error, Result,
+    Result,
     domain::*,
     graph::{Emitter, Node},
     ports::*,
@@ -35,9 +35,7 @@ impl VoiceNode {
     }
 
     fn marker(&mut self) -> Result<&mut Marker> {
-        self.marker
-            .as_mut()
-            .ok_or_else(|| Error::Graph("node used before start".into()))
+        self.marker.as_mut().ok_or_else(not_started)
     }
 }
 
@@ -110,7 +108,6 @@ impl Marker {
         self.mark(heard)
     }
 
-    /// Every frame still waiting.
     pub(super) fn flush(&mut self) -> Vec<Arc<AudioChunk>> {
         let heard = self.framer.flush();
         self.mark(heard)

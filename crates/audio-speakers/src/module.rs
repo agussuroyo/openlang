@@ -4,11 +4,11 @@
 use std::{
     marker::PhantomData,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, PoisonError, Weak},
+    sync::Arc,
 };
 
 use openlang_core::{Error, Result, ports::*};
-use openlang_models::Download;
+use openlang_models::{Bundle, Download, Shared};
 use tract_onnx::prelude::*;
 
 pub type Plan = Arc<TypedRunnableModel>;
@@ -84,7 +84,7 @@ pub struct Module<K: Kind> {
     descriptor: Descriptor,
     directory: PathBuf,
     /// Unloaded once no session holds it, as after a session stops.
-    loaded: Mutex<Weak<K::Loaded>>,
+    loaded: Shared<(), K::Loaded>,
     kind: PhantomData<K>,
 }
 
@@ -98,27 +98,30 @@ impl<K: Kind> Module<K> {
                 fields: vec![],
             },
             directory,
-            loaded: Mutex::new(Weak::new()),
+            loaded: Shared::new(),
             kind: PhantomData,
         }
     }
 
     /// Loads on the caller's thread when no session holds the model; otherwise shares it.
     pub fn loaded(&self) -> Result<Arc<K::Loaded>> {
-        self.readiness(&Job::default()).into_result()?;
-        let mut loaded = self.loaded.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(model) = loaded.upgrade() {
-            return Ok(model);
-        }
-        let model = K::load(&self.directory)?;
-        *loaded = Arc::downgrade(&model);
-        Ok(model)
+        self.files().readiness().into_result()?;
+        self.loaded.get(&(), || K::load(&self.directory))
     }
 
-    fn missing(&self) -> impl Iterator<Item = &'static File> + '_ {
+    fn files(&self) -> Bundle<'static> {
         K::FILES
             .iter()
-            .filter(|f| !f.path(&self.directory).is_file())
+            .map(|file| {
+                let download = Download {
+                    url: file.url.to_owned(),
+                    bytes: file.bytes,
+                    sha256: file.sha256,
+                    gzip: false,
+                };
+                (download, file.path(&self.directory))
+            })
+            .collect()
     }
 }
 
@@ -129,37 +132,14 @@ impl<K: Kind> Provider for Module<K> {
     fn location(&self, _: &Options) -> Location {
         Location::OnDevice
     }
-    fn languages(&self) -> Languages {
-        Languages {
-            tags: vec![],
-            can_detect: false,
-        }
-    }
-    /// A file only gets its name once its checksum matched.
     fn readiness(&self, _: &Job) -> Readiness {
-        let bytes: u64 = self.missing().map(|f| f.bytes).sum();
-        if bytes == 0 {
-            return Readiness::Ready;
-        }
-        Readiness::NeedsDownload { bytes: Some(bytes) }
+        self.files().readiness()
     }
-    fn prepare(&self, _: &Job, progress: &dyn Fn(f32)) -> Result<()> {
-        let missing: Vec<&File> = self.missing().collect();
-        let total = missing.iter().map(|f| f.bytes).sum::<u64>().max(1) as f32;
-        let mut done = 0;
-        for file in missing {
-            let download = Download {
-                url: file.url,
-                bytes: file.bytes,
-                sha256: file.sha256,
-                gzip: false,
-            };
-            download.fetch(&file.path(&self.directory), &|x| {
-                progress((done as f32 + x * file.bytes as f32) / total)
-            })?;
-            done += file.bytes;
-        }
-        Ok(())
+    fn prepare(&self, _: &Job, progress: &Progress) -> Result<()> {
+        self.files().fetch(progress)
+    }
+    fn can_halt(&self) -> bool {
+        true
     }
 }
 

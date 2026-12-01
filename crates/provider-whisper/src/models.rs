@@ -2,9 +2,9 @@ use std::path::{Path, PathBuf};
 
 use openlang_core::{
     Error, Result, cpu,
-    ports::{Readiness, unsupported},
+    ports::{Progress, Readiness, unsupported},
 };
-use openlang_models::Download;
+use openlang_models::{Bundle, Download};
 
 pub struct Model {
     pub id: &'static str,
@@ -41,6 +41,9 @@ pub const ALL: &[Model] = &[
     },
 ];
 
+/// The default model, also the language detector's.
+pub const BASE: &Model = &ALL[0];
+
 /// Silero VAD, converted for whisper.cpp. Hears voices through music and effects.
 pub const SILERO: Model = Model {
     id: "ggml-silero-v6.2.0",
@@ -61,29 +64,27 @@ impl Model {
         directory.join(format!("{}.bin", self.id))
     }
 
-    /// A file only gets its final name after its checksum matched.
-    pub fn readiness(&self, directory: &Path) -> Readiness {
-        if let Err(e) = cpu::check(cpu::Baseline::Ggml) {
-            return unsupported(e.to_string());
-        }
-        if self.path(directory).is_file() {
-            return Readiness::Ready;
-        }
-        Readiness::NeedsDownload {
-            bytes: Some(self.bytes),
-        }
-    }
-
-    pub fn download(&self, directory: &Path, progress: &dyn Fn(f32)) -> Result<()> {
-        Download {
-            url: &format!(
+    fn bundle(&self, directory: &Path) -> Bundle<'static> {
+        let download = Download {
+            url: format!(
                 "https://huggingface.co/{}/resolve/main/{}.bin",
                 self.repository, self.id
             ),
             bytes: self.bytes,
             sha256: self.sha256,
             gzip: false,
+        };
+        [(download, self.path(directory))].into_iter().collect()
+    }
+
+    pub fn readiness(&self, directory: &Path) -> Readiness {
+        if let Err(e) = cpu::check(cpu::Baseline::Ggml) {
+            return unsupported(e.to_string());
         }
-        .fetch(&self.path(directory), progress)
+        self.bundle(directory).readiness()
+    }
+
+    pub fn download(&self, directory: &Path, progress: &Progress) -> Result<()> {
+        self.bundle(directory).fetch(progress)
     }
 }

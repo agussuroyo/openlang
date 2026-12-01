@@ -7,21 +7,20 @@ mod catalog;
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, Weak},
+    sync::{Arc, Mutex},
 };
 
 use fxtranslate::engine::Engine;
 use openlang_core::{
     Error, Result, cpu,
-    nodes::{primary, traditional_chinese},
+    language::{primary, traditional_chinese},
     ports::*,
     registry::Registry,
 };
-use openlang_models::Download;
+use openlang_models::{Bundle, Download};
 
 pub fn register(registry: &mut Registry, models: PathBuf) {
-    // Parts sit in <pair>/<version>/.
-    openlang_models::remove_stale_parts(&models.join("bergamot"), 2);
+    openlang_models::remove_stale_parts(&models.join("bergamot"), folders());
     registry.translators.push(Arc::new(Bergamot {
         descriptor: Descriptor {
             id: "bergamot",
@@ -31,10 +30,17 @@ pub fn register(registry: &mut Registry, models: PathBuf) {
         },
         shared: Arc::new(Shared {
             root: models.join("bergamot"),
-            engines: Mutex::default(),
+            engines: openlang_models::Shared::new(),
             downloads: Mutex::default(),
         }),
     }));
+}
+
+/// How many folders `Direction::path` puts between the root and a file.
+fn folders() -> usize {
+    let d = &catalog::ALL[0];
+    let path = d.path(Path::new(""), &d.model);
+    path.components().count().saturating_sub(1)
 }
 
 /// One file of a model, as stored in Mozilla's registry.
@@ -84,50 +90,41 @@ impl Direction {
             .join(name.strip_suffix(".gz").unwrap_or(name))
     }
 
-    /// A file only gets its final name after its checksum matched.
+    fn downloads(&self, root: &Path) -> impl Iterator<Item = (Download<'static>, PathBuf)> {
+        self.files().map(move |file| {
+            let download = Download {
+                url: format!("{}/{}", catalog::BASE, file.path),
+                bytes: file.bytes,
+                sha256: file.sha256,
+                gzip: true,
+            };
+            (download, self.path(root, file))
+        })
+    }
+
     fn installed(&self, root: &Path) -> bool {
-        self.files().all(|f| self.path(root, f).is_file())
+        bundle(&[self], root).readiness() == Readiness::Ready
     }
 
-    fn bytes(&self) -> u64 {
-        self.files().map(|f| f.bytes).sum()
-    }
-
-    fn download(&self, root: &Path, progress: &dyn Fn(f32)) -> Result<()> {
-        let total = self.bytes().max(1) as f32;
-        let mut done = 0;
-        for file in self.files() {
-            let path = self.path(root, file);
-            if !path.is_file() {
-                let url = format!("{}/{}", catalog::BASE, file.path);
-                let before = done as f32;
-                let size = file.bytes as f32;
-                Download {
-                    url: &url,
-                    bytes: file.bytes,
-                    sha256: file.sha256,
-                    gzip: true,
-                }
-                .fetch(&path, &|p| progress((before + p * size) / total))?;
-            }
-            done += file.bytes;
+    /// Older versions are no longer used. One still open fails to go on Windows; it goes with
+    /// the next download. Without a version this one's files sit beside them, so all stay.
+    fn remove_old_versions(&self, root: &Path) {
+        if self.version().is_empty() {
+            return;
         }
-        // Older versions are no longer used. One still open fails to go on Windows; it goes
-        // with the next download.
-        if let Ok(entries) = std::fs::read_dir(self.home(root)) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if entry.file_name() != self.version() {
-                    let _ = if path.is_dir() {
-                        std::fs::remove_dir_all(path)
-                    } else {
-                        std::fs::remove_file(path)
-                    };
-                }
+        let Ok(entries) = std::fs::read_dir(self.home(root)) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if entry.file_name() != self.version() {
+                let _ = if path.is_dir() {
+                    std::fs::remove_dir_all(path)
+                } else {
+                    std::fs::remove_file(path)
+                };
             }
         }
-        progress(1.0);
-        Ok(())
     }
 
     fn load(&self, root: &Path) -> Result<Engine> {
@@ -192,29 +189,31 @@ fn needed(job: &Job) -> Result<Vec<&'static Direction>> {
     }
 }
 
+fn bundle(route: &[&Direction], root: &Path) -> Bundle<'static> {
+    route.iter().flat_map(|d| d.downloads(root)).collect()
+}
+
+fn download(route: &[&Direction], root: &Path, progress: &Progress) -> Result<()> {
+    bundle(route, root).fetch(progress)?;
+    for d in route {
+        d.remove_old_versions(root);
+    }
+    Ok(())
+}
+
 struct Shared {
     root: PathBuf,
     /// Loaded once and used by every session, which keeps memory low.
-    engines: Mutex<HashMap<(&'static str, &'static str), Weak<Engine>>>,
+    engines: openlang_models::Shared<(&'static str, &'static str), Engine>,
     /// Background downloads: `None` while running, the error once one failed.
     downloads: Mutex<HashMap<(&'static str, &'static str), Option<Error>>>,
 }
 
 impl Shared {
     fn engine(&self, d: &'static Direction) -> Result<Arc<Engine>> {
-        let key = (d.from, d.to);
-        let lock = || self.engines.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(engine) = lock().get(&key).and_then(Weak::upgrade) {
-            return Ok(engine);
-        }
         // Loading takes a while; other sessions keep translating meanwhile.
-        let loaded = Arc::new(d.load(&self.root)?);
-        let mut engines = lock();
-        if let Some(engine) = engines.get(&key).and_then(Weak::upgrade) {
-            return Ok(engine);
-        }
-        engines.insert(key, Arc::downgrade(&loaded));
-        Ok(loaded)
+        self.engines
+            .get(&(d.from, d.to), || d.load(&self.root).map(Arc::new))
     }
 
     /// Engines for a route. A missing model starts downloading in the background, so the
@@ -240,7 +239,7 @@ impl Shared {
                     downloads.insert(key, None);
                     let shared = self.clone();
                     std::thread::spawn(move || {
-                        let result = d.download(&shared.root, &|_| {});
+                        let result = download(&[d], &shared.root, &Progress::silent());
                         let mut downloads =
                             shared.downloads.lock().unwrap_or_else(|e| e.into_inner());
                         match result {
@@ -289,33 +288,14 @@ impl Provider for Bergamot {
         }
         match needed(job) {
             Err(e) => unsupported(e.to_string()),
-            Ok(route) => {
-                let missing: u64 = route
-                    .iter()
-                    .filter(|d| !d.installed(&self.shared.root))
-                    .map(|d| d.bytes())
-                    .sum();
-                if missing == 0 {
-                    Readiness::Ready
-                } else {
-                    Readiness::NeedsDownload {
-                        bytes: Some(missing),
-                    }
-                }
-            }
+            Ok(route) => bundle(&route, &self.shared.root).readiness(),
         }
     }
-    fn prepare(&self, job: &Job, progress: &dyn Fn(f32)) -> Result<()> {
-        cpu::check(cpu::Baseline::Gemmology)?;
-        let route = needed(job)?;
-        let total = route.iter().map(|d| d.bytes()).sum::<u64>().max(1) as f32;
-        let mut done = 0.0;
-        for d in route {
-            let size = d.bytes() as f32;
-            d.download(&self.shared.root, &|p| progress((done + p * size) / total))?;
-            done += size;
-        }
-        Ok(())
+    fn prepare(&self, job: &Job, progress: &Progress) -> Result<()> {
+        download(&needed(job)?, &self.shared.root, progress)
+    }
+    fn can_halt(&self) -> bool {
+        true
     }
 }
 
@@ -388,14 +368,55 @@ mod tests {
     }
 
     #[test]
-    fn the_catalog_pins_every_file() {
+    fn every_direction_is_one_pinned_run() {
         assert!(catalog::ALL.len() > 100);
+        let mut seen = std::collections::HashSet::new();
         for d in catalog::ALL {
             assert!(d.from == "en" || d.to == "en");
+            assert!(seen.insert((d.from, d.to)), "{}-{} twice", d.from, d.to);
+            assert!(!d.version().is_empty(), "{}-{} has no run", d.from, d.to);
             for f in d.files() {
                 assert_eq!(f.sha256.len(), 64);
-                assert!(f.bytes > 0 && f.path.ends_with(".gz"));
+                assert!(f.path.ends_with(".gz"), "{}", f.path);
+                assert!(f.path.contains(&format!("/{}/", d.version())), "{}", f.path);
             }
         }
+        assert_eq!(folders(), 2);
+    }
+
+    fn direction(model: &'static str) -> Direction {
+        let file = |path| File {
+            path,
+            bytes: 1,
+            sha256: "",
+        };
+        Direction {
+            from: "xx",
+            to: "en",
+            model: file(model),
+            src_vocab: file("vocab.spm.gz"),
+            trg_vocab: None,
+            shortlist: file("lex.bin.gz"),
+        }
+    }
+
+    #[test]
+    fn old_versions_go_and_files_without_a_version_stay() {
+        let root = std::env::temp_dir().join(format!("openlang-bergamot-{}", std::process::id()));
+        let home = root.join("xx-en");
+        for file in ["run1/model.bin", "run2/model.bin", "model.bin"] {
+            let path = home.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"").unwrap();
+        }
+        direction("model.bin.gz").remove_old_versions(&root);
+        assert!(home.join("model.bin").is_file());
+        assert!(home.join("run1/model.bin").is_file());
+
+        direction("models/xx-en/run2/exported/model.bin.gz").remove_old_versions(&root);
+        assert!(home.join("run2/model.bin").is_file());
+        assert!(!home.join("run1").exists());
+        assert!(!home.join("model.bin").exists());
+        let _ = std::fs::remove_dir_all(root);
     }
 }

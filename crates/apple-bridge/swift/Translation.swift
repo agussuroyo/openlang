@@ -14,22 +14,32 @@ public func olTrLanguages() -> UnsafeMutablePointer<CChar>? {
     return strdup((tags ?? []).joined(separator: "\n"))
 }
 
-/// 0 ready, 1 the system can download it, 2 unsupported.
+extension Availability {
+    init(_ status: LanguageAvailability.Status?) {
+        switch status {
+        case .installed: self = .ready
+        case .supported: self = .downloadable
+        default: self = .unsupported
+        }
+    }
+}
+
 @_cdecl("ol_tr_status")
 public func olTrStatus(_ source: UnsafePointer<CChar>, _ target: UnsafePointer<CChar>) -> Int32 {
     let source = Locale.Language(identifier: string(source))
     let target = Locale.Language(identifier: string(target))
     let status = try? blocking { await LanguageAvailability().status(from: source, to: target) }.get()
-    return code(status)
+    return Availability(status).rawValue
 }
 
-/// 0 installed, 1 the user can download it, 2 unavailable.
-func code(_ status: LanguageAvailability.Status?) -> Int32 {
-    switch status {
-    case .installed: return 0
-    case .supported: return 1
-    default: return 2
-    }
+/// Like `ol_tr_status`, for the low-latency pack; unavailable before macOS 26.4.
+@_cdecl("ol_tr_fast_status")
+public func olTrFastStatus(_ source: UnsafePointer<CChar>, _ target: UnsafePointer<CChar>)
+    -> Int32
+{
+    let source = Locale.Language(identifier: string(source))
+    let target = Locale.Language(identifier: string(target))
+    return Availability(fastStatus(source, target)).rawValue
 }
 
 /// Status of the low-latency language pack; `nil` before macOS 26.4, which has none.

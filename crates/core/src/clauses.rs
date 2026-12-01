@@ -6,7 +6,7 @@ use std::{
     sync::Mutex,
 };
 
-use crate::{Result, domain::SegmentId, graph::lock, nodes::primary};
+use crate::{Result, domain::SegmentId, graph::lock, language::word_separator};
 
 /// Segments whose clauses are kept: the one being spoken, and those whose final may still be
 /// on its way.
@@ -70,7 +70,7 @@ impl Clauses {
                 }
             })
             .collect::<Result<Vec<_>>>()?;
-        Ok(parts.join(separator(target)))
+        Ok(parts.join(word_separator(target)))
     }
 
     fn get(&self, segment: SegmentId, clause: &str) -> Option<String> {
@@ -135,14 +135,6 @@ fn key(clause: &str) -> String {
 fn span<'a>(text: &'a str, first: &str, last: &str) -> &'a str {
     let offset = |part: &str| part.as_ptr() as usize - text.as_ptr() as usize;
     &text[offset(first)..offset(last) + last.len()]
-}
-
-/// Chinese and Japanese are written without spaces between words.
-fn separator(target: &str) -> &'static str {
-    match primary(target) {
-        "zh" | "ja" => "",
-        _ => " ",
-    }
 }
 
 #[cfg(test)]
@@ -274,14 +266,22 @@ mod tests {
 
     #[test]
     fn only_the_latest_segments_are_kept() {
+        let asked = RefCell::new(0);
+        let count = |s: &str| {
+            *asked.borrow_mut() += 1;
+            Ok(s.to_owned())
+        };
         let c = Clauses::default();
         let ids: Vec<_> = (0..=SEGMENTS_KEPT).map(|_| SegmentId::new()).collect();
         for id in &ids {
-            c.translate(*id, "Hi.", "id", false, |s| Ok(s.to_owned()))
-                .unwrap();
+            c.translate(*id, "Hi.", "id", false, count).unwrap();
         }
-        assert_eq!(c.get(ids[0], "Hi."), None);
-        assert_eq!(c.get(ids[SEGMENTS_KEPT], "Hi.").as_deref(), Some("Hi."));
+        *asked.borrow_mut() = 0;
+        c.translate(ids[SEGMENTS_KEPT], "Hi.", "id", false, count)
+            .unwrap();
+        assert_eq!(*asked.borrow(), 0, "the newest segment is known");
+        c.translate(ids[0], "Hi.", "id", false, count).unwrap();
+        assert_eq!(*asked.borrow(), 1, "the oldest segment was forgotten");
     }
 
     #[test]

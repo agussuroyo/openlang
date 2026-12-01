@@ -1,11 +1,12 @@
 // Building blocks for a view. Each makes one kind of thing and knows nothing about settings.
 import { useId, type ReactNode } from 'react';
-import { Glyph } from './Glyph';
+import { Icon } from '../../shared/icons';
+import { pageTitle } from '../../shared/SidebarWindow';
 
 export function Heading({ title, text }: { title: string; text: string }) {
   return (
     <header>
-      <h1 className="text-[22px] leading-tight font-semibold tracking-[-0.02em]">{title}</h1>
+      <h1 className={pageTitle}>{title}</h1>
       <p className="mt-1 text-sm leading-normal text-muted">{text}</p>
     </header>
   );
@@ -24,8 +25,8 @@ export function Group({ title, note, children }: { title?: string; note?: string
   );
 }
 
-const rowClass = 'relative flex min-h-14 w-full items-center gap-4 px-4 py-3 text-left';
-const hover = 'cursor-pointer [@media(hover:hover)]:hover:bg-fill-1';
+export const rowClass = 'relative flex min-h-14 w-full items-center gap-4 px-4 py-3 text-left';
+export const rowHover = 'cursor-pointer [@media(hover:hover)]:hover:bg-fill-1';
 
 export function Words({ title, note }: { title: string; note?: string | null }) {
   return (
@@ -39,7 +40,7 @@ export function Words({ title, note }: { title: string; note?: string | null }) 
 /** A label row makes the whole line clickable for its control. */
 export function Row({ title, note, children }: { title: string; note?: string | null; children: ReactNode }) {
   return (
-    <label className={`${rowClass} ${hover}`}>
+    <label className={`${rowClass} ${rowHover}`}>
       <Words title={title} note={note} />
       {children}
     </label>
@@ -70,24 +71,21 @@ export function LinkRow(props: {
   end?: ReactNode;
 }) {
   return (
-    <button type="button" className={`${rowClass} ${hover}`} onClick={props.onClick}>
+    <button type="button" className={`${rowClass} ${rowHover}`} onClick={props.onClick}>
       <Words title={props.title} note={props.note} />
       {props.end}
-      <Glyph name="chevron" />
+      <Icon name="chevron" className="text-muted" />
     </button>
   );
 }
 
+/** A control with its label above it, on its own lines inside a group. */
+export function Stack({ children }: { children: ReactNode }) {
+  return <div className="flex flex-col gap-2.5 px-4 pt-3.5 pb-4">{children}</div>;
+}
+
 /** A labelled control on its own lines, for engine options. */
-export function Field({
-  label,
-  children,
-  note,
-}: {
-  label: string;
-  children: (id: string) => ReactNode;
-  note?: string;
-}) {
+export function Field({ label, children }: { label: string; children: (id: string) => ReactNode }) {
   const id = useId();
   return (
     <div className="flex flex-col gap-2">
@@ -95,7 +93,6 @@ export function Field({
         {label}
       </label>
       {children(id)}
-      {note && <p className="text-[13px] leading-snug text-muted">{note}</p>}
     </div>
   );
 }

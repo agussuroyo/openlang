@@ -1,5 +1,6 @@
 // One session's lines. Follows the newest line until the reader scrolls up, and again once back at the end.
 import { useLayoutEffect, useRef } from 'react';
+import { gutter } from '../shared/SidebarWindow';
 import { speakerLabel } from '../shared/speakers';
 import type { HistoryLine } from '../shared/types';
 import { lineText, lineTime } from './text';
@@ -22,11 +23,7 @@ export function Lines({ lines, copy }: { lines: HistoryLine[]; copy: (text: stri
   };
 
   return (
-    <div
-      ref={scroller}
-      onScroll={onScroll}
-      className="pane min-h-0 flex-1 overflow-y-auto px-8 pb-10 max-[700px]:px-5"
-    >
+    <div ref={scroller} onScroll={onScroll} className={`pane min-h-0 flex-1 overflow-y-auto pb-10 ${gutter}`}>
       <ol className="mx-auto flex max-w-170 flex-col">
         {lines.map((line, i) => (
           <li

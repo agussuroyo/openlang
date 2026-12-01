@@ -15,7 +15,7 @@ use openlang_core::{
     ports::*,
     realtime::{self, AudioReader},
     registry::Registry,
-    session::{Choice, Plan, Session},
+    session::{Choice, PARTIAL_INTERVAL, Plan, Session},
 };
 
 /// 16 kHz mono speech made by macOS `say`.
@@ -47,6 +47,21 @@ pub fn speak(voice: &str, text: &str) -> Vec<f32> {
         .collect()
 }
 
+/// One sentence for tests that need some speech, made by `speak`.
+#[cfg(target_os = "macos")]
+pub fn sample_speech() -> Option<Vec<f32>> {
+    Some(speak(
+        "Samantha",
+        "Good morning everyone. Today we will review the project budget.",
+    ))
+}
+
+/// Only macOS can make speech.
+#[cfg(not(target_os = "macos"))]
+pub fn sample_speech() -> Option<Vec<f32>> {
+    None
+}
+
 pub fn descriptor(p: &dyn Provider) {
     let d = p.descriptor();
     assert!(!d.id.is_empty() && !d.name.is_empty() && !d.summary.is_empty());
@@ -63,11 +78,7 @@ pub fn descriptor(p: &dyn Provider) {
 
 pub fn make_ready(p: &dyn Provider, job: &Job) {
     descriptor(p);
-    if matches!(p.readiness(job), Readiness::NeedsDownload { .. }) {
-        let seen = Mutex::new(0.0_f32);
-        p.prepare(job, &|x| *seen.lock().unwrap() = x).unwrap();
-    }
-    assert_eq!(p.readiness(job), Readiness::Ready);
+    p.ensure(job, &Progress::silent()).unwrap();
 }
 
 /// Stopping before any sound arrived must not hang.
@@ -85,8 +96,9 @@ pub fn stops_without_audio(stt: &dyn SpeechToText, job: &Job) {
 }
 
 /// A voice detector answers every frame, never takes music for a voice, and hears `speech`
-/// (when given) through music 6 dB under it. Returns the share of `speech`'s voiced frames heard.
-pub fn voice(detector: &dyn VoiceDetector, speech: Option<&[f32]>) -> f32 {
+/// (when given) through music 6 dB under it. Returns the share of `speech`'s voiced frames heard,
+/// `None` without speech.
+pub fn voice(detector: &dyn VoiceDetector, speech: Option<&[f32]>) -> Option<f32> {
     use openlang_core::voice::{FRAME, Framer, SPEAKING};
     make_ready(detector, &Job::default());
     let hear = |samples: &[f32]| {
@@ -106,9 +118,7 @@ pub fn voice(detector: &dyn VoiceDetector, speech: Option<&[f32]>) -> f32 {
     let music = soundtrack(RATE * 10);
     let taken = hear(&music).iter().filter(|c| **c >= SPEAKING).count();
     assert_eq!(taken, 0, "music taken for a voice");
-    let Some(speech) = speech else {
-        return 1.0;
-    };
+    let speech = speech?;
     let mixed = Talk::default().turn(speech, "", 0, 0.0).with_music(-6.0);
     let chances = hear(&mixed.samples);
     let voiced: Vec<bool> = speech.chunks(FRAME).map(|f| loudness(f) > 0.0).collect();
@@ -117,7 +127,7 @@ pub fn voice(detector: &dyn VoiceDetector, speech: Option<&[f32]>) -> f32 {
         .zip(&chances)
         .filter(|(v, c)| **v && **c >= SPEAKING)
         .count();
-    heard as f32 / voiced.iter().filter(|v| **v).count().max(1) as f32
+    Some(heard as f32 / voiced.iter().filter(|v| **v).count().max(1) as f32)
 }
 
 /// An enhancer returns every sample once and on time, lowers music by at least 10 dB, and keeps
@@ -306,7 +316,6 @@ pub struct Engines {
     pub enhancer: Option<Arc<dyn Enhancer>>,
 }
 
-/// One person's turn in a `Talk`.
 #[derive(Debug, Clone)]
 pub struct Turn {
     pub start: Duration,
@@ -475,7 +484,7 @@ fn play(engines: &Engines, job: &Job, samples: &[f32], stress: bool) -> (Instant
         language_hint,
         target_language: job.target.clone(),
         allow_network: false,
-        partial_interval: Duration::from_millis(250),
+        partial_interval: PARTIAL_INTERVAL,
         speakers: openlang_core::domain::Speakers::Off,
     };
     registry.stt.push(engines.stt.clone());

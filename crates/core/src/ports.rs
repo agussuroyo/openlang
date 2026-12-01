@@ -9,6 +9,8 @@ use crate::{
     realtime::AudioReader,
 };
 
+pub use crate::progress::{Halt, HaltFlag, Progress};
+
 pub type Options = BTreeMap<String, String>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -91,7 +93,7 @@ pub enum Readiness {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Languages {
     /// BCP 47 tags.
     pub tags: Vec<String>,
@@ -102,10 +104,28 @@ pub trait Provider: Send + Sync {
     fn descriptor(&self) -> &Descriptor;
     /// Depends on the options: the same client may talk to localhost or to a cloud.
     fn location(&self, options: &Options) -> Location;
-    fn languages(&self) -> Languages;
-    fn readiness(&self, job: &Job) -> Readiness;
-    /// Downloads whatever `readiness` asked for. Progress runs from 0 to 1.
-    fn prepare(&self, job: &Job, progress: &dyn Fn(f32)) -> Result<()>;
+    /// None for a stage that does not work on words.
+    fn languages(&self) -> Languages {
+        Languages::default()
+    }
+    fn readiness(&self, _job: &Job) -> Readiness {
+        Readiness::Ready
+    }
+    /// Downloads whatever `readiness` asked for.
+    fn prepare(&self, _job: &Job, _progress: &Progress) -> Result<()> {
+        Ok(())
+    }
+    /// Downloads what `readiness` asks for, if anything, then says whether it is ready.
+    fn ensure(&self, job: &Job, progress: &Progress) -> Result<()> {
+        if self.readiness(job).needs_download() {
+            self.prepare(job, progress)?;
+        }
+        self.readiness(job).into_result()
+    }
+    /// True when `prepare` stops on `Progress::halt`.
+    fn can_halt(&self) -> bool {
+        false
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -277,6 +297,10 @@ pub fn unsupported(message: impl Into<String>) -> Readiness {
 }
 
 impl Readiness {
+    pub fn needs_download(&self) -> bool {
+        matches!(self, Self::NeedsDownload { .. })
+    }
+
     pub fn into_result(self) -> Result<()> {
         match self {
             Self::Ready => Ok(()),

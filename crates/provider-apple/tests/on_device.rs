@@ -86,11 +86,12 @@ fn run() {
             hint: hint.map(str::to_owned),
         })
     };
-    for (case, detection, stress) in [
-        ("en", None, false),
-        ("en, busy", None, true),
-        ("auto", auto(None), false),
-        ("auto, heard en last time", auto(Some("en")), false),
+    // No limits measured for Apple yet: each case only has to caption the talk.
+    for (detection, stress) in [
+        (None, false),
+        (None, true),
+        (auto(None), false),
+        (auto(Some("en")), false),
     ] {
         let engines = contract::Engines {
             stt: registry.stt("apple-speech").unwrap().clone(),
@@ -100,7 +101,10 @@ fn run() {
             enhancer: None,
         };
         let report = contract::latency(&engines, &job, &talk, stress);
-        println!("{case}: {report:#?}");
+        assert!(
+            report.recall.iter().all(|&heard| heard > 0.0),
+            "{report:#?}"
+        );
     }
     let bad = Job {
         source: Some("tlh".into()),

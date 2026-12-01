@@ -6,9 +6,9 @@ use crate::domain::Speaker;
 
 /// A vector this close (cosine) to a voice's mean is that voice. Measured on CAM++ 1.5 s
 /// windows: the same voice 0.63 to 0.82, different voices 0.02 to 0.50.
-pub const JOIN: f32 = 0.55;
+const JOIN: f32 = 0.55;
 /// Voices told apart in one session.
-pub const MOST: usize = 8;
+const MOST: usize = 8;
 /// Shorter speech never makes a new voice: its vector is too unsure.
 pub const NEW_VOICE: Duration = Duration::from_secs(1);
 
@@ -26,10 +26,6 @@ pub struct Voices {
 }
 
 impl Voices {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
     /// Who `vector` belongs to, from `length` of speech. `None` when it is unsure: a voice not
     /// heard before, from too little speech.
     pub fn hear(&mut self, vector: &[f32], length: Duration) -> Option<Speaker> {
@@ -114,7 +110,7 @@ mod tests {
 
     #[test]
     fn the_same_voice_joins_and_a_new_one_is_numbered_next() {
-        let mut voices = Voices::new();
+        let mut voices = Voices::default();
         assert_eq!(voices.hear(&voice(0, 0.0), LONG), person(1));
         // Cosine 0.7: the same voice heard again.
         assert_eq!(voices.hear(&voice(0, 0.3), LONG), person(1));
@@ -125,7 +121,7 @@ mod tests {
 
     #[test]
     fn short_speech_never_makes_a_new_voice() {
-        let mut voices = Voices::new();
+        let mut voices = Voices::default();
         assert_eq!(voices.hear(&voice(0, 0.0), SHORT), None);
         assert_eq!(voices.hear(&voice(0, 0.0), LONG), person(1));
         assert_eq!(voices.hear(&voice(4, 0.0), SHORT), None);
@@ -133,7 +129,7 @@ mod tests {
 
     #[test]
     fn a_different_voice_below_the_threshold_splits() {
-        let mut voices = Voices::new();
+        let mut voices = Voices::default();
         voices.hear(&voice(0, 0.0), LONG);
         // Cosine 0.5, the top of what different voices measured.
         assert_eq!(voices.hear(&voice(0, 0.5), LONG), person(2));
@@ -141,7 +137,7 @@ mod tests {
 
     #[test]
     fn at_most_eight_voices_then_the_closest() {
-        let mut voices = Voices::new();
+        let mut voices = Voices::default();
         for i in 0..MOST {
             assert_eq!(voices.hear(&voice(i * 2, 0.0), LONG), person(i as u8 + 1));
         }

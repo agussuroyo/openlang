@@ -1,11 +1,7 @@
 //! Saves each finished line of a session on its own thread, so captions never wait for the disk.
 
 use std::{
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering::SeqCst},
-        mpsc::{self, RecvTimeoutError},
-    },
+    sync::mpsc::{self, RecvTimeoutError},
     time::{Duration, Instant},
 };
 
@@ -27,12 +23,12 @@ pub struct Writer {
 
 impl Writer {
     /// Saves into the conversation `file`, which a session reopened for the same conversation
-    /// keeps. Lines are saved only while `saving` is set. `saved` hears every line once it is on
-    /// disk, with the file it went to.
+    /// keeps. Lines are saved only while `saving` says so, asked per line. `saved` hears every
+    /// line once it is on disk, with the file it went to.
     pub fn start(
         store: Store,
         file: u64,
-        saving: Arc<AtomicBool>,
+        saving: impl Fn() -> bool + Send + 'static,
         saved: impl Fn(u64, &Entry) + Send + 'static,
     ) -> Self {
         let (events, inbox) = mpsc::channel();
@@ -41,7 +37,7 @@ impl Writer {
             Session {
                 store,
                 saved,
-                saving,
+                saving: Box::new(saving),
                 file,
                 opened_at,
                 clock: Instant::now(),
@@ -72,7 +68,7 @@ impl EventSink for Writer {
 struct Session<F> {
     store: Store,
     saved: F,
-    saving: Arc<AtomicBool>,
+    saving: Box<dyn Fn() -> bool + Send>,
     file: u64,
     /// When `clock` started, in milliseconds since 1970.
     opened_at: u64,
@@ -102,7 +98,7 @@ impl<F: Fn(u64, &Entry)> Session<F> {
     }
 
     fn save(&mut self, line: Line) {
-        if !self.saving.load(SeqCst) {
+        if !(self.saving)() {
             return;
         }
         let entry = Entry {

@@ -2,11 +2,17 @@
 
 /** `crates/core/src/error.rs` `Error` */
 export type ErrorCode =
-  'permission' | 'language' | 'model_missing' | 'config' | 'device' | 'provider' | 'graph';
-export interface AppError {
-  code: ErrorCode;
-  detail: string;
-}
+  | 'permission'
+  | 'language'
+  | 'model_missing'
+  | 'config'
+  | 'device'
+  | 'provider'
+  | 'graph'
+  | 'paused'
+  | 'cancelled';
+export type AppError =
+  { code: 'permission'; detail: Origin } | { code: Exclude<ErrorCode, 'permission'>; detail: string };
 
 /** `app/src/placement.rs` `Edge`, `Place` */
 export type Edge = 'start' | 'middle' | 'end';
@@ -59,7 +65,8 @@ export type Speakers = 'off' | 'labels' | 'separate';
 export type Status =
   | { state: 'idle' }
   | { state: 'starting' }
-  | { state: 'preparing'; name: string; progress: number }
+  | { state: 'preparing'; name: string; progress: number; can_halt: boolean }
+  | { state: 'paused'; name: string; progress: number }
   | { state: 'listening' }
   | { state: 'stopping' }
   | { state: 'error'; error: AppError };
@@ -69,7 +76,11 @@ export interface Download {
   name: string;
   progress: number;
   error: AppError | null;
+  paused: boolean;
 }
+
+/** `app/src/engine.rs` `DownloadTarget` */
+export type DownloadTarget = 'start' | 'speakers';
 
 /** `crates/core/src/ports.rs` `Location`, `Descriptor`, `Field`, `FieldKind`, `Readiness`, `Languages` */
 export type Location = 'on_device' | 'network';
@@ -97,7 +108,7 @@ export interface Languages {
   can_detect: boolean;
 }
 
-/** `app/src/commands.rs` `SourceInfo`, `ProviderInfo`, `Snapshot`, `PrivacyPane`, `Platform` */
+/** `app/src/commands.rs` `SourceInfo`, `ProviderInfo`, `Snapshot`, `Platform` */
 export interface SourceInfo {
   descriptor: Descriptor;
 }
@@ -116,10 +127,10 @@ export interface Snapshot {
   translators: ProviderInfo[];
   separates: boolean;
 }
-export type PrivacyPane = 'system_audio' | 'microphone';
 export interface Platform {
   os: string;
-  privacy: PrivacyPane[];
+  /** The captures this system has a privacy page for. */
+  privacy: Origin[];
 }
 
 /** `crates/core/src/domain.rs` `SessionEvent`, `EventBody` (EVENT_SCHEMA 5). Only the fields the windows read. */

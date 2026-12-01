@@ -61,16 +61,17 @@ impl Invalidator {
 pub struct AudioReader {
     pub format: AudioFormat,
     ring: rtrb::Consumer<f32>,
+    channels: usize,
     shared: Arc<Shared>,
 }
 
 impl AudioReader {
     /// Moves up to `max` samples, always whole frames.
     pub fn read(&mut self, max: usize) -> Vec<f32> {
-        let channels = self.format.channels as usize;
-        let n = self.ring.slots().min(max) / channels * channels;
+        let n = self.ring.slots().min(max) / self.channels * self.channels;
         match self.ring.read_chunk(n) {
             Ok(chunk) => chunk.into_iter().collect(),
+            // Cannot happen: `n` is at most the samples ready.
             Err(_) => Vec::new(),
         }
     }
@@ -88,15 +89,17 @@ pub fn channel(format: AudioFormat, seconds: usize) -> (AudioWriter, AudioReader
     let size = format.sample_rate as usize * format.channels as usize * seconds;
     let (producer, consumer) = rtrb::RingBuffer::new(size);
     let shared = Arc::new(Shared::default());
+    let channels = usize::from(format.channels.max(1));
     (
         AudioWriter {
             ring: producer,
-            channels: usize::from(format.channels.max(1)),
+            channels,
             shared: shared.clone(),
         },
         AudioReader {
             format,
             ring: consumer,
+            channels,
             shared,
         },
     )
@@ -147,5 +150,18 @@ mod tests {
         w.write(&[4.0, 5.0, 6.0, 7.0]);
         assert_eq!(r.read(16), vec![1.0, 2.0, 4.0, 5.0]);
         assert_eq!(r.take_lost(), 3);
+    }
+
+    #[test]
+    fn a_format_without_channels_reads_nothing() {
+        let (mut w, mut r) = channel(
+            AudioFormat {
+                sample_rate: 4,
+                channels: 0,
+            },
+            1,
+        );
+        w.write(&[1.0]);
+        assert!(r.read(16).is_empty());
     }
 }

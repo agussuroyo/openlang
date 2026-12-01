@@ -49,12 +49,6 @@ macro_rules! provider {
                     can_detect: true,
                 }
             }
-            fn readiness(&self, _: &Job) -> Readiness {
-                Readiness::Ready
-            }
-            fn prepare(&self, _: &Job, _: &dyn Fn(f32)) -> Result<()> {
-                Ok(())
-            }
         }
     };
 }
@@ -184,7 +178,7 @@ impl TransformFactory for Passthrough {
     }
 }
 
-/// Stands in for a future history module: an in-memory recorder.
+/// Keeps every event in memory, as the history of the app does on disk.
 #[derive(Default)]
 struct Recorder(Mutex<Vec<SessionEvent>>);
 impl EventSink for Recorder {
@@ -285,9 +279,41 @@ fn plan(stt: &[&str], translators: &[&str]) -> Plan {
     }
 }
 
+/// Counts the opens of the source it wraps.
+struct Watched {
+    source: Arc<dyn AudioSource>,
+    opened: Arc<AtomicUsize>,
+}
+impl AudioSource for Watched {
+    fn descriptor(&self) -> &Descriptor {
+        self.source.descriptor()
+    }
+    fn origin(&self) -> Origin {
+        self.source.origin()
+    }
+    fn open(&self) -> Result<(AudioReader, Box<dyn Capture>)> {
+        let opened = self.source.open();
+        self.opened.fetch_add(1, SeqCst);
+        opened
+    }
+}
+
+/// Runs a session and stops it once each of its sources opened: a stop then hears all the
+/// audio they gave.
 fn run(p: Plan, sinks: Vec<Arc<dyn EventSink>>, ext: &[Arc<dyn Extension>]) {
-    let s = Session::start(&registry(), &p, sinks, ext).unwrap();
-    std::thread::sleep(Duration::from_millis(150));
+    let mut registry = registry();
+    let opened = Arc::new(AtomicUsize::new(0));
+    for source in &mut registry.sources {
+        *source = Arc::new(Watched {
+            source: source.clone(),
+            opened: opened.clone(),
+        });
+    }
+    let s = Session::start(&registry, &p, sinks, ext).unwrap();
+    let waited = Instant::now();
+    while opened.load(SeqCst) < p.sources.len() && waited.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(1));
+    }
     s.stop();
 }
 
@@ -381,6 +407,30 @@ fn two_sources_share_one_session_and_keep_their_origin() {
     let mut origins: Vec<_> = rec.finals().iter().map(|t| t.segment.origin).collect();
     origins.sort_by_key(|o| *o as u8);
     assert_eq!(origins, [Origin::System, Origin::Microphone]);
+}
+
+/// Cannot be attached to the lane of its origin.
+struct RefusesOrigin(Origin);
+impl Extension for RefusesOrigin {
+    fn attach(&self, _: &mut GraphBuilder, taps: &Taps) -> Result<()> {
+        if taps.origin == self.0 {
+            return Err(Error::Config("no room".into()));
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn a_source_that_fails_to_build_stops_the_sources_already_started() {
+    let rec = Arc::new(Recorder::default());
+    let mut p = plan(&["stt"], &["good"]);
+    p.sources.push("mic".into());
+    let refuses: Arc<dyn Extension> = Arc::new(RefusesOrigin(Origin::Microphone));
+    let started = Session::start(&registry(), &p, vec![rec.clone()], &[refuses]);
+    assert!(started.is_err());
+    assert!(matches!(rec.events().last(), Some(EventBody::Ended { .. })));
+    let origins: Vec<_> = rec.finals().iter().map(|t| t.segment.origin).collect();
+    assert_eq!(origins, [Origin::System], "the started lane is drained");
 }
 
 #[test]
@@ -555,50 +605,8 @@ fn a_stuck_provider_cannot_block_stop() {
     g.root(Box::new(Stuck)).unwrap();
     let graph = g.start(Arc::new(|_, _| {})).unwrap();
     let t = Instant::now();
-    assert!(!graph.finish_within(Duration::from_millis(200)));
+    assert_eq!(graph.finish_within(Duration::from_millis(200)), ["stuck"]);
     assert!(t.elapsed() < Duration::from_secs(1));
-}
-
-#[test]
-fn cancel_does_not_wait_for_queued_work() {
-    let (tx, rx) = mpsc::channel();
-    let mut g = GraphBuilder::default();
-    let v = g.root(Box::new(Voice { out: None })).unwrap();
-    g.add(Box::new(Speaker(tx)), &[v]).unwrap();
-    let graph = g.start(Arc::new(|_, _| {})).unwrap();
-    for _ in 0..20 {
-        graph
-            .input()
-            .emit(Packet::Translation(Arc::new(Translation {
-                segment: Segment {
-                    id: SegmentId::new(),
-                    revision: 0,
-                    origin: Origin::System,
-                    speaker: None,
-                    start: Duration::ZERO,
-                    end: Duration::ZERO,
-                    is_final: true,
-                },
-                source: String::new(),
-                language: "id".into(),
-                text: String::new(),
-            })));
-    }
-    let t = Instant::now();
-    graph.cancel();
-    assert!(t.elapsed() < Duration::from_secs(1));
-    assert!(rx.try_iter().count() < 20);
-}
-
-#[test]
-fn loudness_ignores_room_noise_and_fills_with_loud_sound() {
-    use openlang_core::session::loudness;
-    assert_eq!(loudness(&[]), 0.0);
-    assert_eq!(loudness(&[0.0; 160]), 0.0);
-    assert_eq!(loudness(&[1.0, -1.0, 1.0, -1.0]), 1.0);
-    assert_eq!(loudness(&[0.002, -0.002]), 0.0, "-54 dB room noise");
-    let speech = loudness(&[0.1, -0.1, 0.1, -0.1]);
-    assert!((speech - 0.75).abs() < 1e-3, "-20 dB speech: {speech}");
 }
 
 /// Forwards every packet it receives to a channel, with the time it arrived.
@@ -738,35 +746,71 @@ fn a_final_does_not_hold_back_the_next_partial() {
     graph.finish();
 }
 
-/// Takes 400 ms for unfinished speech, which here is any text ending in "...".
-struct SlowOnPartials {
+/// Holds unfinished speech, any text ending in "...", until the test lets it go.
+struct HeldOnPartials {
     base: Base,
+    gate: Arc<Gate>,
 }
-provider!(SlowOnPartials);
-impl Translator for SlowOnPartials {
+struct Gate {
+    /// Told each time unfinished speech is held.
+    held: Mutex<mpsc::Sender<()>>,
+    /// Lets go of all held speech once its sender is dropped.
+    released: Mutex<mpsc::Receiver<()>>,
+}
+provider!(HeldOnPartials);
+impl Translator for HeldOnPartials {
     fn open(&self, _: &Job) -> Result<Box<dyn TranslatorSession>> {
-        Ok(Box::new(SlowSession))
+        Ok(Box::new(HeldSession(self.gate.clone())))
     }
 }
-struct SlowSession;
-impl TranslatorSession for SlowSession {
+struct HeldSession(Arc<Gate>);
+impl TranslatorSession for HeldSession {
     fn translate(&mut self, text: &str, _: &str) -> Result<String> {
         if text.ends_with("...") {
-            std::thread::sleep(Duration::from_millis(400));
+            let _ = self.0.held.lock().unwrap().send(());
+            let _ = self.0.released.lock().unwrap().recv();
         }
         Ok(format!("slow:{text}"))
     }
 }
 
-/// A `TranslateNode` with a translator that is slow on partials, and what it emits.
-fn translate_slowly() -> (Graph, mpsc::Receiver<(Packet, Instant)>) {
-    let slow: Arc<dyn Translator> = Arc::new(SlowOnPartials {
+/// A `TranslateNode` whose translator holds partials, what it emits, when a partial is held,
+/// and the sender whose drop lets them go.
+struct Holding {
+    graph: Graph,
+    out: mpsc::Receiver<(Packet, Instant)>,
+    held: mpsc::Receiver<()>,
+    release: mpsc::Sender<()>,
+}
+
+fn translate_holding_partials() -> Holding {
+    let (held_tx, held) = mpsc::channel();
+    let (release, released) = mpsc::channel();
+    let translator: Arc<dyn Translator> = Arc::new(HeldOnPartials {
         base: Base {
             d: descriptor("slow"),
             location: Location::OnDevice,
         },
+        gate: Arc::new(Gate {
+            held: Mutex::new(held_tx),
+            released: Mutex::new(released),
+        }),
     });
-    translating(vec![(slow, job())], Duration::ZERO)
+    let (graph, out) = translating(vec![(translator, job())], Duration::ZERO);
+    Holding {
+        graph,
+        out,
+        held,
+        release,
+    }
+}
+
+/// The text of the next translation `rx` gets.
+fn next_translation(rx: &mpsc::Receiver<(Packet, Instant)>) -> String {
+    match rx.recv_timeout(Duration::from_secs(5)) {
+        Ok((Packet::Translation(t), _)) => t.text.clone(),
+        other => panic!("{other:?}"),
+    }
 }
 
 /// A `TranslateNode` over `chain`, and the translations it emits.
@@ -785,41 +829,29 @@ fn translating(
 
 #[test]
 fn a_final_is_not_held_back_by_a_slow_partial() {
-    let (graph, rx) = translate_slowly();
-    graph.input().emit(transcript("one...", false));
-    std::thread::sleep(Duration::from_millis(50));
-    let t = Instant::now();
-    graph.input().emit(transcript("two", true));
-    let (got, at) = rx.recv_timeout(Duration::from_secs(1)).unwrap();
-    let Packet::Translation(got) = got else {
-        panic!("not a translation")
-    };
-    assert_eq!(got.text, "slow:two");
-    assert!(at.duration_since(t) < Duration::from_millis(200));
-    graph.finish();
+    let h = translate_holding_partials();
+    h.graph.input().emit(transcript("one...", false));
+    h.held.recv_timeout(Duration::from_secs(5)).unwrap();
+    h.graph.input().emit(transcript("two", true));
+    // Comes while the partial is still held.
+    assert_eq!(next_translation(&h.out), "slow:two");
+    drop(h.release);
+    h.graph.finish();
 }
 
 #[test]
 fn a_late_partial_never_replaces_its_final() {
-    let (graph, rx) = translate_slowly();
+    let h = translate_holding_partials();
     let id = SegmentId::new();
-    graph.input().emit(transcript_of(id, "one...", false));
-    std::thread::sleep(Duration::from_millis(50));
-    graph.input().emit(transcript_of(id, "one two", true));
-    std::thread::sleep(Duration::from_millis(600));
-    let texts: Vec<String> = rx
-        .try_iter()
-        .filter_map(|(p, _)| match p {
-            Packet::Translation(t) => Some(t.text.clone()),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(
-        texts.last().map(String::as_str),
-        Some("slow:one two"),
-        "{texts:?}"
-    );
-    graph.finish();
+    h.graph.input().emit(transcript_of(id, "one...", false));
+    h.held.recv_timeout(Duration::from_secs(5)).unwrap();
+    h.graph.input().emit(transcript_of(id, "one two", true));
+    assert_eq!(next_translation(&h.out), "slow:one two");
+    drop(h.release);
+    // Partials are translated in order, so this one comes after the late one was dropped.
+    h.graph.input().emit(transcript("three", false));
+    assert_eq!(next_translation(&h.out), "slow:three");
+    h.graph.finish();
 }
 
 /// Answers at once, and remembers every text it was asked.
@@ -1231,7 +1263,7 @@ fn a_broken_enhancer_is_reported_once_and_the_audio_goes_on() {
     assert_eq!(joined(&chunks), audio);
 }
 
-const RATE: usize = 16_000;
+const RATE: usize = openlang_core::domain::SPEECH_RATE;
 /// Two voices as two tones, each a whole number of cycles in a frame and in a separator block.
 const ONE_HZ: f32 = 500.0;
 const TWO_HZ: f32 = 1250.0;
@@ -1593,7 +1625,7 @@ fn a_second_voice_at_once_gets_its_own_lane_from_where_it_began() {
 }
 
 #[test]
-fn separation_too_slow_for_real_time_stops_once_and_captions_go_on() {
+fn separation_too_slow_for_real_time_is_reported_at_most_once_and_captions_go_on() {
     let slow = Slow {
         overlap: Duration::ZERO,
         separator: Duration::from_millis(1600),

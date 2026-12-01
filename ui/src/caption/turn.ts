@@ -1,11 +1,11 @@
 // One turn on screen: its two line slots and who said it. A turn that becomes the one before slides up into
 // place while it dims; nothing moves under prefers-reduced-motion.
+import { reducedMotion } from '../shared/motion';
 import { newestLines } from './newestLines';
 import { steady } from './steady';
 import type { Role } from './subtitles';
 
 const RISE = 150; // ms
-const reduced = matchMedia('(prefers-reduced-motion: reduce)');
 
 function line(root: HTMLElement, selector: string): HTMLElement {
   const span = root.querySelector<HTMLElement>(selector);
@@ -16,7 +16,7 @@ function line(root: HTMLElement, selector: string): HTMLElement {
 // Runs after the other turn has moved too, so `from` and the new place are both whole layouts.
 function rise(root: HTMLElement, from: number) {
   const by = from - root.getBoundingClientRect().top;
-  if (reduced.matches || by <= 0) return;
+  if (reducedMotion.matches || by <= 0) return;
   const style = getComputedStyle(root);
   const easing = style.getPropertyValue('--ease-out') || 'ease-out';
   root.animate(
@@ -37,7 +37,7 @@ export function turn(root: HTMLElement, onLayout: () => void) {
   return {
     original: steady(original),
     translation: steady(translation),
-    // Set on both lines; caption.css shows it before the first line on screen.
+    // Set on both lines; shared/subtitle.css shows it before the first line on screen.
     label(text: string | null) {
       if ((original.dataset.label ?? null) === text) return;
       for (const span of [original, translation]) {

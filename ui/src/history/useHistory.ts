@@ -1,6 +1,7 @@
 // The history window's state: saved sessions, the chosen one's lines, and lines saved while it is open.
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { explain } from '../shared/platform';
+import { isLive } from '../shared/status';
 import { commands } from '../shared/tauri';
 import type { HistoryLine, HistorySession, SavedLine } from '../shared/types';
 import { useTauriEvents } from '../shared/useTauriEvents';
@@ -18,7 +19,8 @@ function inOrder(lines: HistoryLine[], line: HistoryLine): HistoryLine[] {
   return [...lines.slice(0, after), line, ...lines.slice(after)];
 }
 
-export function useHistory() {
+/** `fail` shows a failure that has no place of its own on the page. */
+export function useHistory(fail: (e: unknown) => void) {
   const [sessions, setSessions] = useState<HistorySession[] | null>(null);
   const [listProblem, setListProblem] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
@@ -116,14 +118,14 @@ export function useHistory() {
         setSaving(s.history.save);
       },
       status: (s) => {
-        if (s.state === 'idle') setLive(null);
+        if (!isLive(s)) setLive(null);
       },
     },
     () => {
       void refresh();
-      void commands.current().then(([s]) => {
+      commands.current().then(([s]) => {
         setSaving(s.history.save);
-      });
+      }, fail);
     },
   );
 

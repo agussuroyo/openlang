@@ -267,7 +267,6 @@ struct Stretch {
     speaker: Speaker,
 }
 
-/// How much of `from..to` lies inside `stretch`.
 fn inside(stretch: &Stretch, from: Duration, to: Duration) -> Duration {
     stretch.to.min(to).saturating_sub(stretch.from.max(from))
 }
@@ -333,7 +332,7 @@ impl Listener {
             frame: Duration::from_secs_f32(overlap.frame_seconds()),
             overlap,
             embedder: embedder.open()?,
-            voices: Voices::new(),
+            voices: Voices::default(),
             enrollments: Enrollments::default(),
             heard: Vec::new(),
             active: Vec::new(),
@@ -543,7 +542,7 @@ fn talker_runs(active: &[u8], known: &[Option<Speaker>]) -> Vec<Run> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::graph::Probe;
+    use crate::{graph::Probe, voice::FRAME};
 
     const ONE: Option<Speaker> = Some(Speaker::Person { number: 1 });
     const TWO: Option<Speaker> = Some(Speaker::Person { number: 2 });
@@ -637,15 +636,6 @@ mod tests {
         fn location(&self, _: &Options) -> Location {
             Location::OnDevice
         }
-        fn languages(&self) -> Languages {
-            unimplemented!()
-        }
-        fn readiness(&self, _: &Job) -> Readiness {
-            Readiness::Ready
-        }
-        fn prepare(&self, _: &Job, _: &dyn Fn(f32)) -> Result<()> {
-            Ok(())
-        }
     }
     impl OverlapDetector for Models {
         fn open(&self) -> Result<Box<dyn OverlapSession>> {
@@ -684,8 +674,6 @@ mod tests {
             Ok(vec![[0.0; OVERLAP_SPEAKERS]; samples.len() / 256])
         }
     }
-
-    const FRAME: usize = 512;
 
     /// A node started against a manual clock, and what it emits.
     fn started(models: impl FnOnce(&Clock) -> Models) -> (SpeakerNode, Clock, Probe) {

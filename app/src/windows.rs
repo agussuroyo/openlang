@@ -1,6 +1,16 @@
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::{
+    sync::{
+        Mutex,
+        atomic::{AtomicU64, Ordering::SeqCst},
+    },
+    time::Duration,
+};
 
-use openlang_core::{Error, Result};
+use openlang_core::{
+    Error, Result,
+    domain::{EventBody, SessionEvent},
+    ports::EventSink,
+};
 use serde::{Deserialize, Serialize};
 use tauri::{
     AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, PhysicalPosition, PhysicalSize,
@@ -9,7 +19,7 @@ use tauri::{
 };
 
 use crate::{
-    commands::Shared,
+    lock::lock,
     placement::{self, Edge, Monitor, Place, Rect},
     settings::Settings,
 };
@@ -32,6 +42,12 @@ impl Floating {
         }
     }
 
+    pub fn from_label(label: &str) -> Option<Self> {
+        [Self::Caption, Self::Island]
+            .into_iter()
+            .find(|f| f.label() == label)
+    }
+
     fn place(self, s: &Settings) -> &Place {
         match self {
             Self::Caption => &s.caption_place,
@@ -44,15 +60,27 @@ impl Floating {
     }
 }
 
-/// Size the island asked for, and where a running drag began.
+/// Size the island asked for, where a running drag began, and how many caption resizes there were.
 #[derive(Default)]
 pub struct Desk {
     island: Mutex<(f64, f64)>,
     drag: Mutex<Option<(Floating, Rect)>>,
+    resizes: AtomicU64,
 }
 
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(PoisonError::into_inner)
+/// Sends each session event to the window that shows it: words to the caption, the rest to the island.
+pub struct SessionWindows(pub AppHandle);
+
+impl EventSink for SessionWindows {
+    fn accept(&self, event: &SessionEvent) -> Result<()> {
+        let target = match event.body {
+            EventBody::Transcript(_) | EventBody::Translation(_) => Floating::Caption,
+            _ => Floating::Island,
+        };
+        self.0
+            .emit_to(target.label(), "session", event)
+            .map_err(|e| Error::Provider(format!("window: {e}")))
+    }
 }
 
 /// Windows places windows in pixels across displays of different scales; macOS and Linux in
@@ -137,7 +165,6 @@ fn move_to(w: &WebviewWindow, r: Rect) {
     };
 }
 
-/// Moves both floating windows to where the settings say.
 pub fn arrange(app: &AppHandle, s: &Settings) {
     if lock(&app.state::<Desk>().drag).is_some() {
         return;
@@ -164,7 +191,7 @@ pub fn arrange(app: &AppHandle, s: &Settings) {
 
 /// Puts the windows back when a display is plugged, unplugged, resized or wakes up. While every
 /// display sleeps the list is empty and nothing can be placed.
-pub fn watch_displays(app: &AppHandle) {
+pub fn watch_displays(app: &AppHandle, settings: impl Fn() -> Settings + Send + 'static) {
     let app = app.clone();
     std::thread::spawn(move || {
         let mut known = Vec::new();
@@ -172,7 +199,7 @@ pub fn watch_displays(app: &AppHandle) {
             let now = monitors(&app);
             if !now.is_empty() && now != known {
                 known = now;
-                arrange(&app, &app.state::<Shared>().settings());
+                arrange(&app, &settings());
             }
             std::thread::sleep(std::time::Duration::from_secs(2));
         }
@@ -222,8 +249,16 @@ pub fn drag_end(app: &AppHandle) -> Option<(Floating, Place)> {
 
 /// Fixes the caption's height; its width stays free to resize.
 pub fn fit_caption(app: &AppHandle, height: f64) {
+    let min_width = app
+        .config()
+        .app
+        .windows
+        .iter()
+        .find(|w| w.label == Floating::Caption.label())
+        .and_then(|w| w.min_width)
+        .unwrap_or_default();
     if let Some(w) = Floating::Caption.window(app) {
-        let _ = w.set_min_size(Some(LogicalSize::new(240.0, height)));
+        let _ = w.set_min_size(Some(LogicalSize::new(min_width, height)));
         let _ = w.set_max_size(Some(LogicalSize::new(f64::from(u16::MAX), height)));
     }
 }
@@ -251,8 +286,7 @@ pub fn backdrop(app: &AppHandle, on: bool) {
     let _ = w.set_effects(effects);
 }
 
-/// The caption window's size after the user resized it.
-pub fn caption_size(app: &AppHandle) -> Option<(f64, f64)> {
+fn caption_size(app: &AppHandle) -> Option<(f64, f64)> {
     let w = Floating::Caption.window(app)?;
     let size = w
         .inner_size()
@@ -372,24 +406,21 @@ pub fn float(app: &AppHandle) {
 #[cfg(not(target_os = "macos"))]
 pub fn float(_: &AppHandle) {}
 
-/// Remembers the caption size shortly after the user stops resizing.
-pub fn remember_size(app: &AppHandle) {
+/// Hands the caption's size and place to `keep` once the user stopped resizing for a moment.
+pub fn remember_size(
+    app: &AppHandle,
+    keep: impl FnOnce((f64, f64), Option<Place>) + Send + 'static,
+) {
     let app = app.clone();
+    let resize = app.state::<Desk>().resizes.fetch_add(1, SeqCst) + 1;
     std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(400));
-        let engine = app.state::<Shared>().inner().clone();
-        let Some(size) = caption_size(&app) else {
+        std::thread::sleep(Duration::from_millis(400));
+        if app.state::<Desk>().resizes.load(SeqCst) != resize {
             return;
-        };
-        let place = rect_place(&app);
-        let _ = engine.update(|s| {
-            if (size.0 - s.caption_size.0).abs() > 1.0 || (size.1 - s.caption_size.1).abs() > 1.0 {
-                s.caption_size = size;
-                if let Some(place) = place {
-                    s.caption_place = place;
-                }
-            }
-        });
+        }
+        if let Some(size) = caption_size(&app) {
+            keep(size, rect_place(&app));
+        }
     });
 }
 

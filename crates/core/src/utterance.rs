@@ -9,10 +9,10 @@ use std::{
 use crate::domain::{EventBody, Origin, Segment, SegmentId, Speaker, Transcript, Translation};
 
 /// How long a final transcript waits for its translation before it is kept without one.
-pub const WAIT: Duration = Duration::from_secs(5);
+const WAIT: Duration = Duration::from_secs(5);
 /// How long a line with words and translation waits for its speaker when its voice is told apart:
 /// a voice is known only after some of its speech, and the final is told again once it is.
-pub const SPEAKER_WAIT: Duration = Duration::from_secs(2);
+const SPEAKER_WAIT: Duration = Duration::from_secs(2);
 /// Finished segments remembered, so words told again never make a second line.
 const FINISHED_KEPT: usize = 64;
 

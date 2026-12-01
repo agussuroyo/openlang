@@ -16,7 +16,7 @@ use runner::{Model, Runner};
 pub struct Separator;
 
 /// Audio the model learns a voice from: 3 s.
-const ENROLLMENT: usize = 48_000;
+const ENROLLMENT: usize = 3 * openlang_core::domain::SPEECH_RATE;
 /// Short-time Fourier frames: 512 samples every 128, centred by mirroring 256 at the start.
 const FFT: usize = 512;
 const HOP: usize = 128;
@@ -30,36 +30,35 @@ const GAIN: f32 = -0.5;
 /// How late the lifted voice comes out, in samples: a sample waits for its last run.
 const DELAY: usize = RUN;
 
+const ENROLL: File = File {
+    name: "voxlock-v2-enroll.onnx",
+    url: "https://huggingface.co/arbazsiddiqui/voxlock/resolve/1df3074af3359070ec1c08d9627f3a28d711b9b9/onnx/v2/enroll.onnx",
+    bytes: 21_023_799,
+    sha256: "81f305c9b7a32f13d1401f53bb4c6301826a607c9e807e60912f36ef1b9fae29",
+};
+const CHUNK: File = File {
+    name: "voxlock-v2-chunk-int8.onnx",
+    url: "https://huggingface.co/arbazsiddiqui/voxlock/resolve/1df3074af3359070ec1c08d9627f3a28d711b9b9/onnx/v2/chunk_int8.onnx",
+    bytes: 56_560_589,
+    sha256: "c50ffdc8d723fd4f91cb08889f3d0143491f95967b705f35c444a0b4afe88172",
+};
+
 impl Kind for Separator {
     const ID: &'static str = "voxlock";
     const NAME: &'static str = "Voice separation";
     const SUMMARY: &'static str = "Lifts each voice out when two talk at once, on this computer.";
-    const FILES: &'static [File] = &[
-        File {
-            name: "voxlock-v2-enroll.onnx",
-            url: "https://huggingface.co/arbazsiddiqui/voxlock/resolve/1df3074af3359070ec1c08d9627f3a28d711b9b9/onnx/v2/enroll.onnx",
-            bytes: 21_023_799,
-            sha256: "81f305c9b7a32f13d1401f53bb4c6301826a607c9e807e60912f36ef1b9fae29",
-        },
-        File {
-            name: "voxlock-v2-chunk-int8.onnx",
-            url: "https://huggingface.co/arbazsiddiqui/voxlock/resolve/1df3074af3359070ec1c08d9627f3a28d711b9b9/onnx/v2/chunk_int8.onnx",
-            bytes: 56_560_589,
-            sha256: "c50ffdc8d723fd4f91cb08889f3d0143491f95967b705f35c444a0b4afe88172",
-        },
-    ];
+    const FILES: &'static [File] = &[ENROLL, CHUNK];
     type Loaded = Model;
 
     fn load(directory: &Path) -> Result<Arc<Model>> {
         let model = Arc::new(Model::load(
-            &Self::FILES[0].path(directory),
-            &Self::FILES[1].path(directory),
+            &ENROLL.path(directory),
+            &CHUNK.path(directory),
         )?);
-        let learnt = Lift::new(&model, &[0.0; ENROLLMENT])?;
-        let fork = Lift::with(learnt.runner.fork(&model)?, &model);
+        // Not live lifting: the loading thread keeps its priority.
+        let learnt = Lift::new(&model, &[0.0; ENROLLMENT], Thread::Keep)?;
+        let fork = Lift::with(learnt.runner.fork(&model)?, &model, Thread::Keep);
         for mut warm in [learnt, fork] {
-            // Not live lifting: the loading thread keeps its priority.
-            warm.raised = true;
             warm.extract(&[0.0; 2 * ADVANCE], &mut Vec::new())?;
         }
         Ok(model)
@@ -72,8 +71,15 @@ impl VoiceSeparator for Module<Separator> {
     }
     /// `target` is 16 kHz mono of the wanted voice alone; its loudest 3 s are learnt.
     fn open(&self, target: &[f32]) -> Result<Box<dyn SeparatorSession>> {
-        Ok(Box::new(Lift::new(&self.loaded()?, target)?))
+        Ok(Box::new(Lift::new(&self.loaded()?, target, Thread::Raise)?))
     }
+}
+
+/// What the first `extract` does to the thread it runs on: live lifting raises it to keep up.
+#[derive(PartialEq)]
+enum Thread {
+    Raise,
+    Keep,
 }
 
 struct Lift {
@@ -84,23 +90,21 @@ struct Lift {
     /// The mirrored start and the samples not run yet.
     heard: Vec<f32>,
     started: bool,
-    /// The last run's frames.
     frames: Vec<f32>,
     /// Frames added up, and the windows under them, for the samples not finished yet.
     sum: Vec<f32>,
     weight: Vec<f32>,
     skip: usize,
     ready: VecDeque<f32>,
-    /// The thread lifting live runs at high priority from its first call.
-    raised: bool,
+    thread: Thread,
 }
 
 impl Lift {
-    fn new(model: &Arc<Model>, target: &[f32]) -> Result<Self> {
-        Ok(Self::with(model.learn(loudest(target)?)?, model))
+    fn new(model: &Arc<Model>, target: &[f32], thread: Thread) -> Result<Self> {
+        Ok(Self::with(model.learn(loudest(target)?)?, model, thread))
     }
 
-    fn with(runner: Runner, model: &Arc<Model>) -> Self {
+    fn with(runner: Runner, model: &Arc<Model>, thread: Thread) -> Self {
         let hann = |i: usize| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / FFT as f32).cos();
         Self {
             runner,
@@ -113,7 +117,7 @@ impl Lift {
             weight: vec![0.0; RUN],
             skip: PAD,
             ready: VecDeque::from(vec![0.0; DELAY]),
-            raised: false,
+            thread,
         }
     }
 
@@ -181,9 +185,9 @@ fn loudest(target: &[f32]) -> Result<Vec<f32>> {
 impl SeparatorSession for Lift {
     /// Comes out `DELAY` samples late: the first `DELAY` are silence.
     fn extract(&mut self, samples: &[f32], voice: &mut Vec<f32>) -> Result<()> {
-        if !self.raised {
+        if self.thread == Thread::Raise {
             priority::raise();
-            self.raised = true;
+            self.thread = Thread::Keep;
         }
         self.heard.extend_from_slice(samples);
         if !self.started && self.heard.len() > PAD {
@@ -204,6 +208,6 @@ impl SeparatorSession for Lift {
 
     fn fork(&self) -> Result<Box<dyn SeparatorSession>> {
         let runner = self.runner.fork(&self.model)?;
-        Ok(Box::new(Lift::with(runner, &self.model)))
+        Ok(Box::new(Lift::with(runner, &self.model, Thread::Raise)))
     }
 }

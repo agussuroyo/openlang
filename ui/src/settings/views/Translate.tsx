@@ -1,4 +1,4 @@
-// What you hear, what you read, and which engines do it.
+import { Icon } from '../../shared/icons';
 import { languageName } from '../../shared/platform';
 import type { ProviderInfo } from '../../shared/types';
 import { Badge, Select } from '../components/Controls';
@@ -60,17 +60,11 @@ export function Translate() {
                 wide
                 options={keep(spoken, source)}
                 value={source}
-                onChange={(v) => void save({ source_language: v || null }, true)}
+                onChange={(v) => void save({ source_language: v || null })}
               />
             )}
           </Field>
-          <svg
-            viewBox="0 0 24 24"
-            aria-hidden="true"
-            className="mb-2.5 size-4 fill-none stroke-muted stroke-2 [stroke-linecap:round] [stroke-linejoin:round]"
-          >
-            <path d="M5 12h14M13 6l6 6-6 6" />
-          </svg>
+          <Icon name="arrow" className="mb-2.5 text-muted" />
           <Field label="Translate to">
             {(id) => (
               <Select
@@ -78,7 +72,7 @@ export function Translate() {
                 wide
                 options={keep(target, s.target_language)}
                 value={s.target_language}
-                onChange={(v) => void save({ target_language: v }, true)}
+                onChange={(v) => void save({ target_language: v })}
               />
             )}
           </Field>

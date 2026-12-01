@@ -7,13 +7,15 @@ pub mod cpu;
 pub mod domain;
 pub mod error;
 pub mod graph;
+pub mod language;
 pub mod nodes;
 pub mod ports;
+mod progress;
 pub mod realtime;
 pub mod registry;
 pub mod session;
-pub mod speakers;
-pub mod timeline;
+mod speakers;
+mod timeline;
 pub mod utterance;
 pub mod voice;
 

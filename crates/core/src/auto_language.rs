@@ -6,7 +6,7 @@ use std::{
     collections::{BTreeSet, VecDeque},
     mem,
     sync::{
-        Arc, Mutex, MutexGuard, PoisonError,
+        Arc, Mutex,
         mpsc::{
             Receiver, RecvTimeoutError, SendError, SyncSender, TryRecvError, channel, sync_channel,
         },
@@ -16,15 +16,16 @@ use std::{
 };
 
 use crate::{
-    Result,
-    domain::{AudioChunk, AudioFormat, Speaker},
-    nodes::primary,
+    Error, Result,
+    domain::{AudioChunk, SPEECH_RATE, Speaker, speech_duration},
+    graph::lock,
+    language::primary,
     ports::*,
 };
 
-const RATE: usize = AudioFormat::SPEECH.sample_rate as usize;
+const RATE: usize = SPEECH_RATE;
 /// How much speech one detection hears.
-const WINDOW: usize = RATE * 3;
+pub const WINDOW: usize = RATE * 3;
 /// How often a detection starts.
 const STEP: usize = RATE;
 /// How often a detection starts while a recognizer is open and no switch is pending.
@@ -37,9 +38,10 @@ const WAITING: usize = RATE * 10;
 const KEPT: usize = WINDOW + 2 * STEP;
 /// Heard audio kept while a new recognizer opens, which may first download its model.
 const REPLAY: usize = RATE * 30;
-/// How long `finish` waits for a recognizer that is still opening, and a new recognizer for
-/// the last words of the one it replaces.
-const FINISH_LIMIT: Duration = Duration::from_secs(3);
+/// How long `finish` waits for a recognizer that is still opening.
+const OPEN_LIMIT: Duration = Duration::from_secs(3);
+/// How long a new recognizer's output waits for the last words of the one it replaces.
+const LAST_WORDS_LIMIT: Duration = Duration::from_secs(3);
 
 /// Opening needs one sure answer; switching needs the same new answer twice.
 const FIRST: Vote = Vote {
@@ -60,6 +62,9 @@ struct Vote {
 /// to another needs the same new answer twice. `T` marks where each answer was heard.
 #[derive(Debug)]
 pub struct Votes<T> {
+    current: Option<String>,
+    /// `current` was confirmed by a sure answer, so a switch needs more.
+    settled: bool,
     /// A new language, its answers so far, and where its first answer was heard.
     candidate: Option<(String, u32, T)>,
 }
@@ -77,7 +82,11 @@ pub enum Verdict<T> {
 
 impl<T> Default for Votes<T> {
     fn default() -> Self {
-        Self { candidate: None }
+        Self {
+            current: None,
+            settled: false,
+            candidate: None,
+        }
     }
 }
 
@@ -86,21 +95,39 @@ impl<T: Copy> Votes<T> {
         Self::default()
     }
 
-    /// `settled`: the current language was already confirmed, so a switch needs more.
-    pub fn hear(
-        &mut self,
-        found: &Detected,
-        at: T,
-        current: Option<&str>,
-        settled: bool,
-    ) -> Verdict<T> {
-        let rule = if settled { SWITCH } else { FIRST };
+    /// The settled language, or the guess before it.
+    pub fn current(&self) -> Option<&str> {
+        self.current.as_deref()
+    }
+
+    pub fn settled(&self) -> bool {
+        self.settled
+    }
+
+    /// Starts from a guess, such as the language heard last time: one sure answer replaces it.
+    pub fn guess(&mut self, language: String) {
+        self.current = Some(language);
+        self.settled = false;
+        self.candidate = None;
+    }
+
+    /// A switch failed, so the language is again `language`, the one before it. With none, the
+    /// next sure answer sets it, as at the start.
+    pub fn back_to(&mut self, language: Option<String>) {
+        self.settled = language.is_some();
+        self.current = language;
+        self.candidate = None;
+    }
+
+    pub fn hear(&mut self, found: &Detected, at: T) -> Verdict<T> {
+        let rule = if self.settled { SWITCH } else { FIRST };
         if found.confidence < rule.confidence {
             self.candidate = None;
             return Verdict::Wait;
         }
-        if current == Some(found.language.as_str()) {
+        if self.current() == Some(found.language.as_str()) {
             self.candidate = None;
+            self.settled = true;
             return Verdict::Agreed;
         }
         let (times, first) = match &self.candidate {
@@ -112,10 +139,11 @@ impl<T: Copy> Votes<T> {
             return Verdict::Wait;
         }
         self.candidate = None;
+        self.current = Some(found.language.clone());
+        self.settled = true;
         Verdict::Switch(found.language.clone(), first)
     }
 
-    /// A new language is gathering answers.
     pub fn pending(&self) -> bool {
         self.candidate.is_some()
     }
@@ -138,16 +166,27 @@ pub fn needs_detector(stt: &dyn Provider, job: &Job) -> bool {
     job.source.is_none() && !stt.languages().can_detect
 }
 
-/// The provider that must be ready before `stt` can run `job`.
-pub fn to_prepare<'a>(
-    stt: &'a dyn Provider,
-    detector: Option<&'a dyn Provider>,
+/// The provider that must be ready before `stt` can run `job`: the detector when it finds
+/// the language for `stt`.
+pub fn to_prepare(
+    stt: &Arc<dyn SpeechToText>,
+    detector: Option<&Arc<dyn LanguageDetector>>,
     job: &Job,
-) -> &'a dyn Provider {
+) -> Arc<dyn Provider> {
     match detector {
-        Some(d) if needs_detector(stt, job) => d,
-        _ => stt,
+        Some(detector) if needs_detector(stt.as_ref(), job) => detector.clone(),
+        _ => stt.clone(),
     }
+}
+
+/// The languages of `stt`, which can detect when a detector finds the language for it.
+pub fn languages(
+    stt: &dyn SpeechToText,
+    detector: Option<&Arc<dyn LanguageDetector>>,
+) -> Languages {
+    let mut languages = stt.languages();
+    languages.can_detect |= detector.is_some();
+    languages
 }
 
 /// What the current recognizer hears, shared with its output.
@@ -180,10 +219,9 @@ pub struct AutoLanguage {
     since_detection: usize,
     first_at: Option<Duration>,
     votes: Votes<Duration>,
-    /// The detector agreed with the recognizer's language, which may have been only a hint.
-    confirmed: bool,
     requests: SyncSender<(Duration, Vec<f32>)>,
-    answers: Receiver<(Duration, Result<Option<Detected>>)>,
+    /// `None` once the detector stopped.
+    answers: Option<Receiver<(Duration, Result<Option<Detected>>)>>,
 }
 
 /// A recognizer being prepared and opened on its own thread, so the graph never waits for it.
@@ -242,12 +280,11 @@ impl AutoLanguage {
             since_detection: 0,
             first_at: None,
             votes: Votes::new(),
-            confirmed: true,
             requests,
-            answers,
+            answers: Some(answers),
         };
         if let Some(hint) = hint {
-            auto.confirmed = false;
+            auto.votes.guess(hint.clone());
             auto.switch(hint, Duration::ZERO);
         }
         Ok(auto)
@@ -258,15 +295,13 @@ impl AutoLanguage {
         let excess = self.window.len().saturating_sub(WINDOW);
         self.window.drain(..excess);
         self.since_detection += chunk.samples.len();
-        let locked = self.confirmed
-            && !self.votes.pending()
-            && (self.recognizer.is_some() || self.opening.is_some());
+        let locked = self.votes.settled() && !self.votes.pending();
         let step = if locked { LOCKED_STEP } else { STEP };
         if self.since_detection < step || self.window.len() < WINDOW {
             return;
         }
         self.since_detection = 0;
-        let from = end(chunk).saturating_sub(Duration::from_secs_f64(seconds(WINDOW)));
+        let from = end(chunk).saturating_sub(speech_duration(WINDOW));
         // Full means a detection is still running; this window is skipped.
         let _ = self
             .requests
@@ -274,12 +309,16 @@ impl AutoLanguage {
     }
 
     fn read_answers(&mut self) {
-        loop {
-            match self.answers.try_recv() {
+        while let Some(answers) = &self.answers {
+            match answers.try_recv() {
                 Ok((from, Ok(Some(found)))) => self.vote(found, from),
                 Ok((_, Ok(None))) => {}
                 Ok((_, Err(e))) => (self.out)(Err(e)),
-                Err(TryRecvError::Empty | TryRecvError::Disconnected) => return,
+                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Disconnected) => {
+                    self.answers = None;
+                    (self.out)(Err(Error::Graph("language detection stopped".into())));
+                }
             }
         }
     }
@@ -290,19 +329,8 @@ impl AutoLanguage {
         if self.opening.is_some() {
             return;
         }
-        // A hint is not known yet, so one sure answer replaces it, as when nothing is open.
-        let settled = self.recognizer.is_some() && self.confirmed;
-        let current = lock(&self.current).language.clone();
-        match self
-            .votes
-            .hear(&found, from, Some(current.as_str()), settled)
-        {
-            Verdict::Wait => {}
-            Verdict::Agreed => self.confirmed = true,
-            Verdict::Switch(language, from) => {
-                self.confirmed = true;
-                self.switch(language, from);
-            }
+        if let Verdict::Switch(language, from) = self.votes.hear(&found, from) {
+            self.switch(language, from);
         }
     }
 
@@ -322,7 +350,9 @@ impl AutoLanguage {
         let provider = self.provider.clone();
         let (answer, done) = channel();
         std::thread::spawn(move || {
-            let opened = prepare(provider.as_ref(), &job).and_then(|()| provider.open(&job, out));
+            let opened = provider
+                .ensure(&job, &Progress::silent())
+                .and_then(|()| provider.open(&job, out));
             // Nobody waits any more: the session stopped first.
             if let Err(SendError(Ok(mut late))) = answer.send(opened) {
                 let _ = late.finish();
@@ -336,7 +366,7 @@ impl AutoLanguage {
     }
 
     /// The replaced recognizer says its last words on its own thread, after the one replaced
-    /// before it; the output of `next` waits for them, but never longer than `FINISH_LIMIT`.
+    /// before it; the output of `next` waits for them, but never longer than `LAST_WORDS_LIMIT`.
     /// Words that come later would mix with the new language, so they are dropped.
     fn retire(&mut self, mut old: Box<dyn SttSession>, next: Arc<Mutex<Current>>) {
         let replaced = self.current.clone();
@@ -355,7 +385,7 @@ impl AutoLanguage {
                 }
                 let _ = said.send(());
             });
-            if last_words.recv_timeout(FINISH_LIMIT).is_err() {
+            if last_words.recv_timeout(LAST_WORDS_LIMIT).is_err() {
                 lock(&replaced).held = Some(Vec::new());
             }
             let mut next = lock(&next);
@@ -372,13 +402,14 @@ impl AutoLanguage {
         };
         let next = match opening.done.recv_timeout(wait) {
             Ok(Ok(next)) => next,
-            // A language the recognizer cannot open keeps the one that works.
-            Ok(Err(e)) => return (self.out)(Err(e)),
+            Ok(Err(e)) => return self.open_failed(e),
             Err(RecvTimeoutError::Timeout) => {
                 self.opening = Some(opening);
                 return;
             }
-            Err(RecvTimeoutError::Disconnected) => return,
+            Err(RecvTimeoutError::Disconnected) => {
+                return self.open_failed(Error::Graph("opening the recognizer panicked".into()));
+            }
         };
         // Heard by the old recognizer, but already in the new language.
         let replay: Vec<AudioChunk> = mem::take(&mut self.heard)
@@ -400,6 +431,17 @@ impl AutoLanguage {
         for chunk in replay {
             self.hear(chunk);
         }
+    }
+
+    /// A language the recognizer cannot open keeps the one that works. With none open, the
+    /// next sure answer opens one, as at the start.
+    fn open_failed(&mut self, error: Error) {
+        let working = self
+            .recognizer
+            .is_some()
+            .then(|| lock(&self.current).language.clone());
+        self.votes.back_to(working);
+        (self.out)(Err(error));
     }
 
     /// Gives waiting audio to the recognizer. Until the first one opens, audio waits, bounded:
@@ -444,10 +486,6 @@ impl AutoLanguage {
     }
 }
 
-fn lock(current: &Mutex<Current>) -> MutexGuard<'_, Current> {
-    current.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 /// Output of one recognizer: labelled with its language and place, and held while the one
 /// before it finishes.
 fn output(current: &Arc<Mutex<Current>>, out: SttOutput) -> SttOutput {
@@ -462,20 +500,8 @@ fn output(current: &Arc<Mutex<Current>>, out: SttOutput) -> SttOutput {
     })
 }
 
-fn prepare(provider: &dyn SpeechToText, job: &Job) -> Result<()> {
-    if matches!(provider.readiness(job), Readiness::NeedsDownload { .. }) {
-        provider.prepare(job, &|_| {})?;
-    }
-    Ok(())
-}
-
-fn seconds(samples: usize) -> f64 {
-    samples as f64 / RATE as f64
-}
-
-/// Where the chunk's last sample ends in this session.
 fn end(chunk: &AudioChunk) -> Duration {
-    chunk.at + Duration::from_secs_f64(seconds(chunk.samples.len()))
+    chunk.at + speech_duration(chunk.samples.len())
 }
 
 fn label(current: &Current, mut update: SttUpdate) -> SttUpdate {
@@ -507,9 +533,9 @@ impl SttSession for AutoLanguage {
     }
 
     /// The detector thread ends by itself once its last request is done. A recognizer still
-    /// opening is waited for at most `FINISH_LIMIT`, then left to its thread to finish.
+    /// opening is waited for at most `OPEN_LIMIT`, then left to its thread to finish.
     fn finish(&mut self) -> Result<()> {
-        self.take_opened(FINISH_LIMIT);
+        self.take_opened(OPEN_LIMIT);
         self.opening = None;
         self.votes.clear();
         self.feed();

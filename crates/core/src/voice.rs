@@ -13,11 +13,10 @@ pub const FRAME: usize = 512;
 pub const SPEAKING: f32 = 0.5;
 /// A frame less likely than this is not speech. In between, the frame before decides, so a
 /// voice fading between words is not cut.
-pub const QUIET: f32 = 0.35;
+const QUIET: f32 = 0.35;
 /// Quieter than this is never speech, whatever the noise floor.
-pub const FLOOR: f32 = 0.004;
+const FLOOR: f32 = 0.004;
 
-/// Root mean square.
 pub fn level(samples: &[f32]) -> f32 {
     if samples.is_empty() {
         return 0.0;
@@ -47,6 +46,11 @@ impl Speaking {
     }
 }
 
+/// Loud means this many times the noise floor's level: clearly above it.
+const ABOVE_NOISE: f32 = 3.0;
+/// Share of the way a quiet frame moves the noise floor towards its level, so the floor adapts
+/// slowly.
+const NOISE_FOLLOWS: f32 = 0.05;
 /// The noise floor rises to the quietest frame of this stretch, so steady sound becomes
 /// background.
 const NOISE_WINDOW: usize = SPEECH_RATE * 3 / 2 / FRAME;
@@ -72,9 +76,9 @@ impl Default for Energy {
 impl Energy {
     fn chance(&mut self, frame: &[f32]) -> f32 {
         let level = level(frame);
-        let loud = level > (self.noise * 3.0).max(FLOOR);
+        let loud = level > (self.noise * ABOVE_NOISE).max(FLOOR);
         if !loud {
-            self.noise += (level - self.noise) * 0.05;
+            self.noise += (level - self.noise) * NOISE_FOLLOWS;
         }
         self.recent.push_back(level);
         if self.recent.len() > NOISE_WINDOW {

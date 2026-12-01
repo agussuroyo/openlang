@@ -37,7 +37,7 @@ export const live = (segment: Segment) => segment.original?.final === false;
 
 // Known to be two people: both known and different, or one is You and the other unknown, since the
 // microphone is always You and system audio never is.
-export function differ(a: string | null, b: string | null): boolean {
+function differ(a: string | null, b: string | null): boolean {
   if (a !== null && b !== null) return a !== b;
   return (a === YOU) !== (b === YOU);
 }

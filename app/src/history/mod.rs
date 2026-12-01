@@ -3,8 +3,6 @@
 mod store;
 mod writer;
 
-use std::sync::{Arc, atomic::AtomicBool};
-
 use openlang_core::{Error, Result};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -22,9 +20,14 @@ struct Saved<'a> {
     line: &'a Entry,
 }
 
-/// Saves a session into the conversation `file` while `saving` is set; the history window, when
+/// Saves a session into the conversation `file` while `saving` says so; the history window, when
 /// open, hears each line.
-pub fn writer(app: &AppHandle, store: Store, file: u64, saving: Arc<AtomicBool>) -> Writer {
+pub fn writer(
+    app: &AppHandle,
+    store: Store,
+    file: u64,
+    saving: impl Fn() -> bool + Send + 'static,
+) -> Writer {
     let app = app.clone();
     Writer::start(store, file, saving, move |session, line| {
         let saved = Saved {
@@ -35,31 +38,27 @@ pub fn writer(app: &AppHandle, store: Store, file: u64, saving: Arc<AtomicBool>)
     })
 }
 
-fn store(state: &State<'_, Store>) -> Store {
-    state.inner().clone()
-}
-
 #[tauri::command]
 pub async fn history_sessions(state: State<'_, Store>) -> Result<Vec<Summary>> {
-    let s = store(&state);
+    let s = state.inner().clone();
     background(move || s.sessions()).await
 }
 
 #[tauri::command]
 pub async fn history_read(state: State<'_, Store>, id: String) -> Result<Vec<Entry>> {
-    let s = store(&state);
+    let s = state.inner().clone();
     background(move || s.read(&id)).await
 }
 
 #[tauri::command]
 pub async fn history_delete(state: State<'_, Store>, id: String) -> Result<()> {
-    let s = store(&state);
+    let s = state.inner().clone();
     background(move || s.delete(&id)).await
 }
 
 #[tauri::command]
 pub async fn history_delete_all(state: State<'_, Store>) -> Result<()> {
-    let s = store(&state);
+    let s = state.inner().clone();
     background(move || s.delete_all()).await
 }
 
@@ -75,6 +74,6 @@ pub async fn history_export(
         .path()
         .download_dir()
         .map_err(|e| Error::Config(format!("no Downloads folder: {e}")))?;
-    let s = store(&state);
+    let s = state.inner().clone();
     background(move || s.export(&dir, &id, &text).map(|p| p.display().to_string())).await
 }

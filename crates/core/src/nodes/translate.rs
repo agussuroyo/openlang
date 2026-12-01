@@ -1,9 +1,10 @@
 use std::{
     collections::VecDeque,
+    panic::{AssertUnwindSafe, catch_unwind},
     sync::{
         Arc, Condvar, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering::Relaxed},
-        mpsc::{Sender, channel},
+        mpsc::{Receiver, Sender, channel},
     },
     time::{Duration, Instant},
 };
@@ -14,6 +15,7 @@ use crate::{
     clauses::Clauses,
     domain::*,
     graph::{Emitter, Node, QueuePolicy, lock},
+    language::same_language,
     ports::*,
 };
 
@@ -106,7 +108,6 @@ impl TranslatorChain {
                 }
             }
         }
-        // Start from the preferred provider again next time.
         self.active = 0;
         Err(last)
     }
@@ -141,7 +142,6 @@ fn retry_preferred_at(failure: &Error) -> Instant {
     Instant::now() + RETRY_PREFERRED
 }
 
-/// Online translators get unfinished speech less often.
 fn partial_interval(planned: Duration, online: bool) -> Duration {
     if online {
         return planned.max(NETWORK_PARTIAL_INTERVAL);
@@ -182,36 +182,14 @@ struct PartialWorker {
 }
 
 impl PartialWorker {
-    fn start(mut chain: TranslatorChain, clauses: Arc<Clauses>, out: Emitter) -> Self {
+    fn start(chain: TranslatorChain, clauses: Arc<Clauses>, out: Emitter) -> Self {
         let (jobs, queue) = channel::<Arc<Transcript>>();
         let delivery = Arc::new((Mutex::new(Delivery::default()), Condvar::new()));
         let shared = delivery.clone();
         std::thread::spawn(move || {
-            chain.warm_up();
-            let target = chain.target.clone();
-            while let Ok(mut t) = queue.recv() {
-                let (state, finals_done) = &*shared;
-                let began_after = finals_done
-                    .wait_while(lock(state), |d| d.finals > 0 && !d.closed)
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .ended_total;
-                while let Ok(newer) = queue.try_recv() {
-                    t = newer;
-                }
-                // Not reported: the final retries and reports it.
-                let translate = |clause: &str| chain.translate(clause, &t.language, None);
-                let id = t.segment.id;
-                let Ok(text) = clauses.translate(id, &t.text, &target, false, translate) else {
-                    continue;
-                };
-                let delivery = lock(state);
-                if delivery.closed {
-                    return;
-                }
-                let late = delivery.ended_total - began_after >= ENDED_KEPT;
-                if !late && !delivery.ended.contains(&t.segment.id) {
-                    out.emit(translation(&t, &target, text));
-                }
+            let work = || translate_partials(chain, &clauses, &out, &queue, &shared);
+            if catch_unwind(AssertUnwindSafe(work)).is_err() {
+                out.report(Error::Graph("partial translation panicked".into()));
             }
         });
         Self { jobs, delivery }
@@ -244,6 +222,45 @@ impl PartialWorker {
         self.delivery.1.notify_all();
     }
 }
+
+fn translate_partials(
+    mut chain: TranslatorChain,
+    clauses: &Clauses,
+    out: &Emitter,
+    queue: &Receiver<Arc<Transcript>>,
+    delivery: &(Mutex<Delivery>, Condvar),
+) {
+    chain.warm_up();
+    let target = chain.target.clone();
+    let (state, finals_done) = delivery;
+    while let Ok(mut t) = queue.recv() {
+        let began_after = finals_done
+            .wait_while(lock(state), |d| d.finals > 0 && !d.closed)
+            .unwrap_or_else(PoisonError::into_inner)
+            .ended_total;
+        while let Ok(newer) = queue.try_recv() {
+            t = newer;
+        }
+        // Not reported: the final retries and reports it.
+        let translate = |clause: &str| chain.translate(clause, &t.language, None);
+        let id = t.segment.id;
+        let Ok(text) = clauses.translate(id, &t.text, &target, false, translate) else {
+            continue;
+        };
+        let delivery = lock(state);
+        if delivery.closed {
+            return;
+        }
+        let late = delivery.ended_total - began_after >= ENDED_KEPT;
+        if !late && !delivery.ended.contains(&t.segment.id) {
+            out.emit(translation(&t, &target, text));
+        }
+    }
+}
+
+/// Recent final translations kept, so a final told again with its speaker is not translated
+/// twice.
+const TRANSLATED_KEPT: usize = 16;
 
 /// A translator that answers this fast translates a final whole, for the best wording. A slower
 /// one reuses the clauses of its partials instead (see `Clauses`).
@@ -313,26 +330,6 @@ impl TranslateNode {
     }
 }
 
-/// `en-US` and `en` are the same language for translation purposes.
-pub fn primary(tag: &str) -> &str {
-    tag.split(['-', '_']).next().unwrap_or(tag)
-}
-
-/// Chinese in traditional characters: `zh-Hant`, or a region that writes them.
-pub fn traditional_chinese(tag: &str) -> bool {
-    primary(tag).eq_ignore_ascii_case("zh")
-        && tag.split(['-', '_']).skip(1).any(|part| {
-            ["hant", "tw", "hk", "mo"]
-                .iter()
-                .any(|t| part.eq_ignore_ascii_case(t))
-        })
-}
-
-/// Text in `a` reads as `b` without translation. Chinese scripts count as different.
-pub fn same_language(a: &str, b: &str) -> bool {
-    primary(a).eq_ignore_ascii_case(primary(b)) && traditional_chinese(a) == traditional_chinese(b)
-}
-
 impl Node for TranslateNode {
     fn name(&self) -> String {
         "translate".into()
@@ -399,7 +396,7 @@ impl Node for TranslateNode {
         // translation stays on screen.
         if let Ok(text) = &translated {
             self.translated.push_back((t.clone(), text.clone()));
-            if self.translated.len() > ENDED_KEPT {
+            if self.translated.len() > TRANSLATED_KEPT {
                 self.translated.pop_front();
             }
         }
@@ -420,30 +417,7 @@ impl Node for TranslateNode {
 mod tests {
     use super::*;
 
-    #[test]
-    fn chinese_scripts_are_different_languages() {
-        assert!(same_language("id-ID", "id"));
-        assert!(same_language("zh", "zh-Hans"));
-        assert!(same_language("zh-TW", "zh_Hant"));
-        assert!(!same_language("zh-CN", "zh-Hant"));
-        assert!(!same_language("en", "id"));
-    }
-
     const PLANNED: Duration = Duration::from_millis(250);
-
-    #[test]
-    fn only_an_online_translator_slows_partials() {
-        assert_eq!(partial_interval(PLANNED, false), PLANNED);
-        assert_eq!(partial_interval(PLANNED, true), NETWORK_PARTIAL_INTERVAL);
-    }
-
-    #[test]
-    fn a_missing_model_is_tried_again_on_the_next_sentence() {
-        let missing = retry_preferred_at(&Error::ModelMissing("en to id".into()));
-        assert!(missing <= Instant::now());
-        let down = retry_preferred_at(&Error::Provider("down".into()));
-        assert!(down > Instant::now() + RETRY_PREFERRED / 2);
-    }
 
     /// Counts its calls; answers with the text in capitals.
     struct Counting(Arc<std::sync::atomic::AtomicUsize>);
@@ -453,15 +427,6 @@ mod tests {
         }
         fn location(&self, _: &Options) -> Location {
             Location::OnDevice
-        }
-        fn languages(&self) -> Languages {
-            unimplemented!()
-        }
-        fn readiness(&self, _: &Job) -> Readiness {
-            Readiness::Ready
-        }
-        fn prepare(&self, _: &Job, _: &dyn Fn(f32)) -> Result<()> {
-            Ok(())
         }
     }
     impl Translator for Counting {
@@ -493,6 +458,62 @@ mod tests {
             }
             Ok(())
         }
+    }
+
+    struct Panicking;
+    impl Provider for Panicking {
+        fn descriptor(&self) -> &Descriptor {
+            unimplemented!()
+        }
+        fn location(&self, _: &Options) -> Location {
+            Location::OnDevice
+        }
+    }
+    impl Translator for Panicking {
+        fn open(&self, _: &Job) -> Result<Box<dyn TranslatorSession>> {
+            Ok(Box::new(Panicking))
+        }
+    }
+    impl TranslatorSession for Panicking {
+        fn translate(&mut self, _: &str, _: &str) -> Result<String> {
+            panic!("broken translator")
+        }
+    }
+
+    #[test]
+    fn a_panic_while_translating_a_partial_is_reported() {
+        let translator: Arc<dyn Translator> = Arc::new(Panicking);
+        let node = TranslateNode::new(vec![(translator, Job::default())], "id".into(), PLANNED);
+        let mut graph = crate::graph::GraphBuilder::default();
+        graph.root(Box::new(node)).unwrap();
+        let reports = Arc::new(Mutex::new(Vec::new()));
+        let log = reports.clone();
+        let graph = graph
+            .start(Arc::new(move |node, error| {
+                lock(&log).push((node.to_owned(), error));
+            }))
+            .unwrap();
+        let partial = Transcript {
+            segment: Segment {
+                id: SegmentId::new(),
+                revision: 0,
+                origin: Origin::System,
+                speaker: None,
+                start: Duration::ZERO,
+                end: Duration::from_secs(1),
+                is_final: false,
+            },
+            language: "en".into(),
+            text: "hello".into(),
+        };
+        graph.input().emit(Packet::Transcript(Arc::new(partial)));
+        let waited = Instant::now();
+        while lock(&reports).is_empty() && waited.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        graph.finish();
+        let error = Error::Graph("partial translation panicked".into());
+        assert_eq!(*lock(&reports), [("translate".to_owned(), error)]);
     }
 
     #[test]

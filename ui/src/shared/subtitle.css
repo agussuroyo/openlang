@@ -1,0 +1,25 @@
+/* Subtitle turns as the caption and the Settings preview both draw them: what dims and who speaks.
+   The page sets data-show on an ancestor, so a hidden line takes no room. */
+.turn {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sub-turn-gap);
+}
+.turn[data-role='previous'] {
+  opacity: var(--sub-previous);
+}
+.original {
+  opacity: var(--sub-original);
+}
+/* Who speaks (shared/speakers.ts), before the first line on screen. Colour, font and outline come from the line. */
+.original > span[data-label]::before,
+[data-show='translation'] .translation > span[data-label]::before {
+  content: attr(data-label);
+  margin-inline-end: var(--sub-label-gap);
+  font-size: var(--sub-label-size);
+  opacity: var(--sub-label-dim);
+}
+[data-show='translation'] .original,
+[data-show='original'] .translation {
+  display: none;
+}

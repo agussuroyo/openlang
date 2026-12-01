@@ -1,7 +1,9 @@
 // Morph island. Width is stiffer than height, so a change lands sideways first, then drops.
 import { clamp, num, register, spring, tune, tuning, wake } from '../shared/motion';
+import type { Status } from '../shared/types';
 
-export type View = 'idle' | 'starting' | 'stopping' | 'listening' | 'panel' | 'preparing' | 'error';
+/** One shape per status, and the panel opened from listening. A new status needs a size and content. */
+export type View = Status['state'] | 'panel';
 
 const SIZE: Record<View, [number, number]> = {
   idle: [120, 36],
@@ -10,9 +12,14 @@ const SIZE: Record<View, [number, number]> = {
   listening: [128, 28],
   panel: [310, 44],
   preparing: [250, 44],
+  paused: [250, 44],
   error: [344, 44],
 };
 const INSET = 8; // room between the content and the island edge, 4 on each side
+const EDGE = 24; // room around a wide view's content, 12 on each side
+
+/** The width a wide view lays its content across, so its smallest shape stays the one source. */
+export const innerWidth = (view: View) => SIZE[view][0] - EDGE;
 
 export function shape(island: HTMLElement, onSize: (size: [number, number]) => void) {
   const w = tuning('--island-w');
@@ -66,6 +73,10 @@ export function shape(island: HTMLElement, onSize: (size: [number, number]) => v
   island.addEventListener('pointerdown', down);
   addEventListener('pointerup', up);
 
+  // Text that changes inside one view, such as the clock reaching 100:00, widens the island too.
+  const resized = new ResizeObserver(refit);
+  for (const content of island.querySelectorAll('[data-s]')) resized.observe(content);
+
   const unregister = register({
     springs: [W, H, press],
     render() {
@@ -82,6 +93,7 @@ export function shape(island: HTMLElement, onSize: (size: [number, number]) => v
     go,
     dispose() {
       unregister();
+      resized.disconnect();
       island.removeEventListener('pointerdown', down);
       removeEventListener('pointerup', up);
     },

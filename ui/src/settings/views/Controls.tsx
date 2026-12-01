@@ -1,4 +1,3 @@
-// The floating controls and the shortcut.
 import { usePlatform } from '../../shared/platform';
 import type { IslandMode } from '../../shared/types';
 import { Select, Switch } from '../components/Controls';
@@ -14,7 +13,7 @@ const MODES: [IslandMode, string][] = [
 ];
 
 export function Controls() {
-  const { snapshot, settings: s, save, report } = useStore();
+  const { snapshot, settings: s, save } = useStore();
   const { trayName } = usePlatform();
   return (
     <>
@@ -31,7 +30,7 @@ export function Controls() {
         </Row>
       </Group>
       <Group title="Position">
-        <PlaceGrid window="island" place={s.island_place} onError={report} />
+        <PlaceGrid window="island" place={s.island_place} />
       </Group>
       <Group title="Shortcut">
         <InfoRow
@@ -42,7 +41,7 @@ export function Controls() {
               : 'Another app uses this shortcut. Press it to choose another.'
           }
         >
-          <KeyRecorder value={s.hotkey} onChange={(v) => void save({ hotkey: v }, true)} />
+          <KeyRecorder value={s.hotkey} onChange={(v) => void save({ hotkey: v })} />
         </InfoRow>
       </Group>
     </>

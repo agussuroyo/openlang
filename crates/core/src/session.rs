@@ -9,7 +9,7 @@ use std::{
 
 use crate::{
     Error, Result,
-    auto_language::Detection,
+    auto_language::{self, Detection},
     domain::*,
     graph::{Graph, GraphBuilder, NodeId, Port, Reporter},
     nodes::*,
@@ -22,6 +22,9 @@ pub struct Choice {
     pub id: String,
     pub options: Options,
 }
+
+/// How often partials are translated, unless a plan asks otherwise.
+pub const PARTIAL_INTERVAL: Duration = Duration::from_millis(250);
 
 #[derive(Debug, Clone)]
 pub struct Plan {
@@ -36,6 +39,60 @@ pub struct Plan {
     pub allow_network: bool,
     pub partial_interval: Duration,
     pub speakers: Speakers,
+}
+
+/// A provider that must be ready before a plan starts, with the job it will run.
+pub struct Needed {
+    pub provider: Arc<dyn Provider>,
+    pub job: Job,
+    /// The session runs without it, such as the voice detector: loudness then decides.
+    pub optional: bool,
+}
+
+impl Plan {
+    /// The job of a provider with `options` in this plan.
+    pub fn job(&self, options: &Options) -> Job {
+        Job {
+            source: self.source_language.clone(),
+            target: self.target_language.clone(),
+            options: options.clone(),
+        }
+    }
+
+    /// What must be ready before this plan starts, after consent is checked. Only the preferred
+    /// recognizer and translator: fallbacks must already be usable. Speaker models are not
+    /// listed, a session starts without them (`Registry::speaker_models`).
+    pub fn needs(&self, registry: &Registry) -> Result<Vec<Needed>> {
+        let mut needs = Vec::new();
+        if let Some(c) = self.stt.first() {
+            let stt = registry.stt(&c.id)?;
+            check_consent(stt.as_ref(), &c.options, self.allow_network)?;
+            let job = self.job(&c.options);
+            let provider = auto_language::to_prepare(stt, registry.detector.as_ref(), &job);
+            needs.push(Needed {
+                provider,
+                job,
+                optional: false,
+            });
+        }
+        if let Some(c) = self.translators.first() {
+            let translator = registry.translator(&c.id)?;
+            check_consent(translator.as_ref(), &c.options, self.allow_network)?;
+            needs.push(Needed {
+                provider: translator.clone(),
+                job: self.job(&c.options),
+                optional: false,
+            });
+        }
+        if let Some(voice) = &registry.voice {
+            needs.push(Needed {
+                provider: voice.clone(),
+                job: Job::default(),
+                optional: true,
+            });
+        }
+        Ok(needs)
+    }
 }
 
 /// Where an extension can connect. Transcript and translation are lane A's only: lane B, the
@@ -186,22 +243,17 @@ impl Session {
             .resampler
             .clone()
             .ok_or_else(|| Error::Config("no resampler installed".into()))?;
-        let job = |c: &Choice| Job {
-            source: plan.source_language.clone(),
-            target: plan.target_language.clone(),
-            options: c.options.clone(),
-        };
         let mut stt = Vec::new();
         for c in &plan.stt {
             let p = registry.stt(&c.id)?.clone();
             check_consent(p.as_ref(), &c.options, plan.allow_network)?;
-            stt.push((p, job(c)));
+            stt.push((p, plan.job(&c.options)));
         }
         let mut translators = Vec::new();
         for c in &plan.translators {
             let p = registry.translator(&c.id)?.clone();
             check_consent(p.as_ref(), &c.options, plan.allow_network)?;
-            translators.push((p, job(c)));
+            translators.push((p, plan.job(&c.options)));
         }
         let sources = plan
             .sources
@@ -245,45 +297,17 @@ impl Session {
         // One clock for all lanes keeps the conversation in order.
         let clock = Instant::now();
         for source in sources {
-            let origin = source.origin();
-            let mut b = GraphBuilder::default();
-            let audio = match &registry.enhancer {
-                Some(enhancer) => {
-                    let raw = b.root(Box::new(TransformNode::new(
-                        resampler.create(enhancer.format()),
-                    )))?;
-                    let lifted = b.add(Box::new(EnhanceNode::new(enhancer.clone())), &[raw])?;
-                    b.add(
-                        Box::new(TransformNode::new(resampler.create(AudioFormat::SPEECH))),
-                        &[lifted],
-                    )?
-                }
-                None => b.root(Box::new(TransformNode::new(
-                    resampler.create(AudioFormat::SPEECH),
-                )))?,
-            };
-            let voice = b.add(Box::new(VoiceNode::new(registry.voice.clone())), &[audio])?;
-            let mut lanes = Vec::new();
-            let stage = speaker_stage(registry, plan, origin);
-            let starts = speech_lanes(&mut b, stage, voice, registry.voice.clone())?;
-            // Lane B is silent until two voices talk at once.
-            for (i, from) in starts.into_iter().enumerate() {
-                let lazy = i > 0;
-                lanes.push(speech.lane(&mut b, from, lazy, origin, &session.sinks, session.id)?);
-            }
-            let (transcript, translation) = lanes[0];
-            let taps = Taps {
-                session: session.id,
-                origin,
-                audio,
-                transcript,
-                translation,
-            };
-            for e in extensions {
-                e.attach(&mut b, &taps)?;
-            }
-            let lane = session.open_lane(b, source, clock);
-            match lane {
+            let opened = session
+                .build(
+                    registry,
+                    plan,
+                    &speech,
+                    &resampler,
+                    extensions,
+                    source.origin(),
+                )
+                .and_then(|b| session.open_lane(b, source, clock));
+            match opened {
                 Ok(lane) => session.lanes.push(lane),
                 Err(e) => {
                     session.stop();
@@ -292,6 +316,55 @@ impl Session {
             }
         }
         Ok(session)
+    }
+
+    /// The graph of one source, from its audio to the sinks and extensions.
+    fn build(
+        &self,
+        registry: &Registry,
+        plan: &Plan,
+        speech: &Speech,
+        resampler: &Arc<dyn TransformFactory>,
+        extensions: &[Arc<dyn Extension>],
+        origin: Origin,
+    ) -> Result<GraphBuilder> {
+        let mut b = GraphBuilder::default();
+        let audio = match &registry.enhancer {
+            Some(enhancer) => {
+                let raw = b.root(Box::new(TransformNode::new(
+                    resampler.create(enhancer.format()),
+                )))?;
+                let lifted = b.add(Box::new(EnhanceNode::new(enhancer.clone())), &[raw])?;
+                b.add(
+                    Box::new(TransformNode::new(resampler.create(AudioFormat::SPEECH))),
+                    &[lifted],
+                )?
+            }
+            None => b.root(Box::new(TransformNode::new(
+                resampler.create(AudioFormat::SPEECH),
+            )))?,
+        };
+        let voice = b.add(Box::new(VoiceNode::new(registry.voice.clone())), &[audio])?;
+        let mut lanes = Vec::new();
+        let stage = speaker_stage(registry, plan, origin);
+        let starts = speech_lanes(&mut b, stage, voice, registry.voice.clone())?;
+        // Lane B is silent until two voices talk at once.
+        for (i, from) in starts.into_iter().enumerate() {
+            let lazy = i > 0;
+            lanes.push(speech.lane(&mut b, from, lazy, origin, &self.sinks, self.id)?);
+        }
+        let (transcript, translation) = lanes[0];
+        let taps = Taps {
+            session: self.id,
+            origin,
+            audio,
+            transcript,
+            translation,
+        };
+        for e in extensions {
+            e.attach(&mut b, &taps)?;
+        }
+        Ok(b)
     }
 
     fn open_lane(
@@ -333,11 +406,15 @@ impl Session {
 
     /// Waits for the last spoken words to be translated and delivered, but never longer than
     /// `STOP_LIMIT` per source.
-    pub fn stop(self) {
+    pub fn stop(mut self) {
         self.stop.store(true, SeqCst);
-        for lane in self.lanes {
-            let _ = lane.pump.join();
-            lane.graph.finish_within(STOP_LIMIT);
+        for lane in std::mem::take(&mut self.lanes) {
+            if lane.pump.join().is_err() {
+                self.failed("source", "audio pump panicked");
+            }
+            for node in lane.graph.finish_within(STOP_LIMIT) {
+                self.failed(&node, "did not finish in time; its last words are lost");
+            }
         }
         broadcast(
             &self.sinks,
@@ -346,6 +423,14 @@ impl Session {
                 ended_at_unix_ms: unix_ms(),
             },
         );
+    }
+
+    fn failed(&self, node: &str, why: &str) {
+        let body = EventBody::Failed {
+            node: node.into(),
+            error: Error::Graph(why.into()),
+        };
+        broadcast(&self.sinks, self.id, body);
     }
 }
 
@@ -377,7 +462,7 @@ const NOISE_FLOOR: f32 = -50.0;
 const LOUD: f32 = -10.0;
 
 /// Loudness of a chunk from 0 to 1, from its RMS between `NOISE_FLOOR` and `LOUD`.
-pub fn loudness(samples: &[f32]) -> f32 {
+fn loudness(samples: &[f32]) -> f32 {
     if samples.is_empty() {
         return 0.0;
     }
@@ -470,5 +555,20 @@ impl Pump {
             segment: None,
             speech: None,
         })));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loudness_ignores_room_noise_and_fills_with_loud_sound() {
+        assert_eq!(loudness(&[]), 0.0);
+        assert_eq!(loudness(&[0.0; 160]), 0.0);
+        assert_eq!(loudness(&[1.0, -1.0, 1.0, -1.0]), 1.0);
+        assert_eq!(loudness(&[0.002, -0.002]), 0.0, "-54 dB room noise");
+        let speech = loudness(&[0.1, -0.1, 0.1, -0.1]);
+        assert!((speech - 0.75).abs() < 1e-3, "-20 dB speech: {speech}");
     }
 }

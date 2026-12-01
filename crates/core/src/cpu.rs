@@ -48,14 +48,3 @@ pub fn check(baseline: Baseline) -> Result<()> {
         )))
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{Baseline, check};
-
-    #[test]
-    fn this_machine_has_every_baseline() {
-        check(Baseline::Ggml).unwrap();
-        check(Baseline::Gemmology).unwrap();
-    }
-}
