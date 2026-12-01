@@ -1,4 +1,4 @@
-// How subtitles look and where they sit. A still frame shows the real look while its controls change.
+// A still frame shows the real look of subtitles while their controls change.
 import { useState } from 'react';
 import { speakerLabel } from '../../shared/speakers';
 import type { Speakers, SubtitleShow, SubtitleStyle } from '../../shared/types';

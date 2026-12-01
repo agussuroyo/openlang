@@ -1,4 +1,3 @@
-// What OpenLang listens to, and the system pages that allow it.
 import { usePlatform } from '../../shared/platform';
 import { commands } from '../../shared/tauri';
 import type { Origin } from '../../shared/types';

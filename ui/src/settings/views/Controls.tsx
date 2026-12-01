@@ -1,4 +1,3 @@
-// The floating controls and the shortcut.
 import { usePlatform } from '../../shared/platform';
 import type { IslandMode } from '../../shared/types';
 import { Select, Switch } from '../components/Controls';

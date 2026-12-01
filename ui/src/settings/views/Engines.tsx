@@ -1,5 +1,4 @@
 import { useState } from 'react';
-// The engines that hear and translate: one list per kind; the engine in use shows its own settings below.
 import type { Field as FieldInfo, ProviderInfo } from '../../shared/types';
 import { Icon } from '../../shared/icons';
 import { commands } from '../../shared/tauri';

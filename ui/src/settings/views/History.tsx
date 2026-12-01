@@ -1,4 +1,3 @@
-// Whether finished lines are saved, for how long, and removing them all.
 import { useState } from 'react';
 import { Button } from '../../shared/Button';
 import { Confirm } from '../../shared/Confirm';

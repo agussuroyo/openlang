@@ -1,4 +1,3 @@
-// What you hear, what you read, and which engines do it.
 import { Icon } from '../../shared/icons';
 import { languageName } from '../../shared/platform';
 import type { ProviderInfo } from '../../shared/types';
