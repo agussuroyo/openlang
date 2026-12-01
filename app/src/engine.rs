@@ -1,12 +1,13 @@
 //! Owns the running session and tells the windows what it is doing.
 
 mod settings_store;
+mod speakers;
 
 use std::{
     cell::Cell,
     sync::{
-        Arc, Mutex, MutexGuard, PoisonError, TryLockError,
-        atomic::{AtomicBool, AtomicU64, Ordering::SeqCst},
+        Arc, Mutex, MutexGuard, PoisonError, TryLockError, Weak,
+        atomic::{AtomicU64, Ordering::SeqCst},
     },
 };
 
@@ -19,7 +20,7 @@ use openlang_core::{
     session::{self, Plan, Session},
 };
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter};
 
 use crate::{
     history, hotkey,
@@ -27,6 +28,7 @@ use crate::{
     windows::{self, Floating, SessionWindows},
 };
 use settings_store::SettingsStore;
+use speakers::{Missing, SpeakerDownload};
 
 pub type Shared = Arc<Engine>;
 
@@ -85,18 +87,13 @@ pub struct Engine {
     heard: Arc<Mutex<Option<String>>>,
     history: history::Store,
     app: AppHandle,
-    /// Set while the speaker models download, so only one download runs.
-    fetching_speakers: AtomicBool,
     /// Pauses or cancels the download a Start waits for.
     start_halt: HaltFlag,
-    /// Pauses or cancels the speaker model download.
-    speakers_halt: HaltFlag,
-    /// How far the speaker models got when paused; a new Start does not go on with them by itself.
-    speakers_paused: Mutex<Option<f32>>,
-    /// Set when the running session went without speakers because their models were missing.
-    speakers_waiting: AtomicBool,
+    speakers: SpeakerDownload,
     /// The history file of the running session's conversation.
     history_file: Mutex<Option<u64>>,
+    /// For threads that outlive a call, such as the speaker model download.
+    this: Weak<Engine>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -125,9 +122,9 @@ impl Engine {
         file: SettingsFile,
         secrets: Box<dyn SecretStore>,
         history: history::Store,
-    ) -> Self {
+    ) -> Shared {
         let settings = Arc::new(SettingsStore::load(file, &registry));
-        Self {
+        Arc::new_cyclic(|this| Self {
             registry,
             secrets,
             settings,
@@ -137,13 +134,11 @@ impl Engine {
             heard: Arc::default(),
             history,
             app,
-            fetching_speakers: AtomicBool::new(false),
             start_halt: HaltFlag::default(),
-            speakers_halt: HaltFlag::default(),
-            speakers_paused: Mutex::new(None),
-            speakers_waiting: AtomicBool::new(false),
+            speakers: SpeakerDownload::default(),
             history_file: Mutex::new(None),
-        }
+            this: this.clone(),
+        })
     }
 
     pub fn settings(&self) -> Settings {
@@ -170,9 +165,6 @@ impl Engine {
     }
 
     fn start_locked(&self, session: &mut Option<Session>) -> Result<()> {
-        if session.is_some() {
-            return Ok(());
-        }
         let stops = self.stops_asked.load(SeqCst);
         self.start_halt.clear();
         self.set_status(Status::Starting);
@@ -202,16 +194,14 @@ impl Engine {
         let mut plan = settings.plan(&self.registry, self.secrets.as_ref())?;
         self.prepare_models(&plan)?;
         let tells_apart = self.tells_voices_apart(&plan);
-        if !tells_apart && !self.fetching_speakers.load(SeqCst) {
-            // A failed download shown earlier no longer matters.
-            self.show_download(None);
+        if !tells_apart {
+            self.forget_failed_download();
         }
-        // Set before the check, so a download ending meanwhile still reopens this session.
-        self.speakers_waiting.store(tells_apart, SeqCst);
         // Never waited for: captions start unlabelled, and the session reopens once they are here.
-        let speakers_waiting = tells_apart && self.speakers_missing(plan.speakers);
-        self.speakers_waiting.store(speakers_waiting, SeqCst);
-        if speakers_waiting {
+        if self
+            .speakers
+            .wait_for(tells_apart, || self.speakers_missing(plan.speakers))
+        {
             plan.speakers = Speakers::Off;
         }
         let mut sinks: Vec<Arc<dyn EventSink>> = vec![
@@ -271,8 +261,9 @@ impl Engine {
     }
 
     fn prepare(&self, provider: &dyn Provider, job: &Job) -> Result<()> {
-        if !matches!(provider.readiness(job), Readiness::NeedsDownload { .. }) {
-            return provider.readiness(job).into_result();
+        let readiness = provider.readiness(job);
+        if !matches!(readiness, Readiness::NeedsDownload { .. }) {
+            return readiness.into_result();
         }
         let name = provider.descriptor().name.to_owned();
         let can_halt = provider.can_halt();
@@ -288,7 +279,6 @@ impl Engine {
         provider.readiness(job).into_result()
     }
 
-    /// True when a source of `plan` gets a speaker stage.
     fn tells_voices_apart(&self, plan: &Plan) -> bool {
         plan.sources
             .iter()
@@ -303,34 +293,33 @@ impl Engine {
             .speaker_models(level)
             .into_iter()
             .any(needs_download);
-        if !missing && !self.fetching_speakers.load(SeqCst) {
-            // A failure shown earlier no longer matters.
-            self.show_download(None);
-        }
         if !missing {
+            self.forget_failed_download();
             return false;
         }
-        if let Some(progress) = *lock(&self.speakers_paused) {
-            self.show_download(Some(Download::speakers(progress, None, true)));
-            return true;
+        match self.speakers.when_missing() {
+            Missing::Fetch => self.fetch_speakers(level),
+            Missing::Fetching => {}
+            Missing::Paused(progress) => {
+                self.show_download(Some(Download::speakers(progress, None, true)));
+            }
         }
-        self.fetch_speakers(level, None);
         true
     }
 
-    /// Downloads the speaker models on their own thread, unless they already download.
-    /// `halt` is asked before the download begins: a Cancel throws away a paused one.
-    fn fetch_speakers(&self, level: Speakers, halt: Option<Halt>) {
-        if self.fetching_speakers.swap(true, SeqCst) {
+    /// A failed speaker download shown earlier no longer matters.
+    fn forget_failed_download(&self) {
+        if !self.speakers.is_fetching() {
+            self.show_download(None);
+        }
+    }
+
+    /// Runs the download `SpeakerDownload` just allowed on its own thread.
+    fn fetch_speakers(&self, level: Speakers) {
+        let Some(engine) = self.this.upgrade() else {
             return;
-        }
-        match halt {
-            Some(halt) => self.speakers_halt.ask(halt),
-            None => self.speakers_halt.clear(),
-        }
-        *lock(&self.speakers_paused) = None;
-        let app = self.app.clone();
-        std::thread::spawn(move || fetch_speakers(&app, level));
+        };
+        std::thread::spawn(move || engine.download_speakers(level));
     }
 
     /// Pause stops a download and keeps what it got; Cancel throws that away.
@@ -369,14 +358,9 @@ impl Engine {
     }
 
     fn halt_speakers_download(&self, halt: Halt) {
-        if self.fetching_speakers.load(SeqCst) {
-            self.speakers_halt.ask(halt);
-            return;
+        if self.speakers.halt(halt) {
+            self.fetch_speakers(self.settings().speakers);
         }
-        if halt == Halt::Pause || lock(&self.speakers_paused).is_none() {
-            return;
-        }
-        self.fetch_speakers(self.settings().speakers, Some(Halt::Cancel));
     }
 
     /// Goes on with a paused download.
@@ -384,7 +368,7 @@ impl Engine {
         if target == DownloadTarget::Start {
             return self.start();
         }
-        *lock(&self.speakers_paused) = None;
+        self.speakers.resume();
         self.speakers_missing(self.settings().speakers);
         Ok(())
     }
@@ -401,7 +385,7 @@ impl Engine {
     /// A level changed during the download fetches its own models first.
     fn join_speakers(&self) -> Result<()> {
         let level = self.settings().speakers;
-        if level == Speakers::Off || !self.speakers_waiting.load(SeqCst) {
+        if level == Speakers::Off || !self.speakers.is_waiting() {
             return Ok(());
         }
         if self.speakers_missing(level) {
@@ -482,6 +466,40 @@ impl Engine {
         }
     }
 
+    /// Downloads the speaker models, then reopens a running session so its speaker stage joins.
+    fn download_speakers(&self, level: Speakers) {
+        let models = self.registry.speaker_models(level);
+        let shown = Cell::new(0.0);
+        let shown_percent = Cell::new(None);
+        // One percent for all models, sent only when it moves.
+        let show = |progress: f32| {
+            shown.set(progress);
+            let percent = (progress * 100.0) as u32;
+            if shown_percent.replace(Some(percent)) == Some(percent) {
+                return;
+            }
+            self.show_download(Some(Download::speakers(progress, None, false)));
+        };
+        let progress = Progress::new(&show, self.speakers.halt_flag());
+        let share = 1.0 / models.len().max(1) as f32;
+        let fetched = models.iter().enumerate().try_for_each(|(done, model)| {
+            progress.part(done as f32 * share, share, |part| fetch(*model, part))
+        });
+        self.speakers.finished(&fetched, shown.get());
+        match fetched {
+            Ok(()) => {
+                self.show_download(None);
+                // A failed start is already visible as a status.
+                let _ = self.join_speakers();
+            }
+            Err(Error::Paused(_)) => {
+                self.show_download(Some(Download::speakers(shown.get(), None, true)));
+            }
+            Err(Error::Cancelled(_)) => self.show_download(None),
+            Err(error) => self.show_download(Some(Download::speakers(0.0, Some(error), false))),
+        }
+    }
+
     /// Changes the settings from their current value. Never call it on the main thread: replacing the
     /// shortcut may need that thread while another change waits here.
     pub fn update(&self, change: impl FnOnce(&mut Settings)) -> Result<()> {
@@ -525,57 +543,6 @@ fn needs_download(model: &dyn Provider) -> bool {
         model.readiness(&Job::default()),
         Readiness::NeedsDownload { .. }
     )
-}
-
-const SPEAKER_MODELS: &str = "speaker models";
-
-impl Download {
-    fn speakers(progress: f32, error: Option<Error>, paused: bool) -> Self {
-        Self {
-            name: SPEAKER_MODELS.into(),
-            progress,
-            error,
-            paused,
-        }
-    }
-}
-
-/// Downloads the speaker models, then reopens a running session so its speaker stage joins.
-fn fetch_speakers(app: &AppHandle, level: Speakers) {
-    let Some(engine) = app.try_state::<Shared>().map(|s| s.inner().clone()) else {
-        return;
-    };
-    let models = engine.registry.speaker_models(level);
-    let shown = Cell::new(0.0);
-    let shown_percent = Cell::new(None);
-    // One percent for all models, sent only when it moves.
-    let show = |progress: f32| {
-        shown.set(progress);
-        let percent = (progress * 100.0) as u32;
-        if shown_percent.replace(Some(percent)) == Some(percent) {
-            return;
-        }
-        engine.show_download(Some(Download::speakers(progress, None, false)));
-    };
-    let progress = Progress::new(&show, &engine.speakers_halt);
-    let share = 1.0 / models.len().max(1) as f32;
-    let fetched = models.iter().enumerate().try_for_each(|(done, model)| {
-        progress.part(done as f32 * share, share, |part| fetch(*model, part))
-    });
-    engine.fetching_speakers.store(false, SeqCst);
-    match fetched {
-        Ok(()) => {
-            engine.show_download(None);
-            // A failed start is already visible as a status.
-            drop(engine.join_speakers());
-        }
-        Err(Error::Paused(_)) => {
-            *lock(&engine.speakers_paused) = Some(shown.get());
-            engine.show_download(Some(Download::speakers(shown.get(), None, true)));
-        }
-        Err(Error::Cancelled(_)) => engine.show_download(None),
-        Err(error) => engine.show_download(Some(Download::speakers(0.0, Some(error), false))),
-    }
 }
 
 fn fetch(model: &dyn Provider, progress: &Progress) -> Result<()> {

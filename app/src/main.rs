@@ -12,7 +12,6 @@ mod windows;
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::Arc,
 };
 
 use tauri::{
@@ -80,13 +79,13 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let file = settings::SettingsFile(file);
     let secrets = Box::new(settings::Keychain(KEYCHAIN));
     let history = history::Store::new(history_folder);
-    let engine = Arc::new(engine::Engine::new(
+    let engine = engine::Engine::new(
         app.handle().clone(),
         modules::registry(&models),
         file,
         secrets,
         history.clone(),
-    ));
+    );
     let settings = engine.settings();
     forget_old(history.clone(), settings.history.keep_days);
     app.manage(history);
