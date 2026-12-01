@@ -195,7 +195,8 @@ export function Island() {
   const progress = status.state === 'preparing' ? Math.max(0, Math.min(1, status.progress)) : 0;
   const model = status.state === 'preparing' ? status.name : '';
   const downloaded = download ? Math.max(0, Math.min(1, download.progress)) : 0;
-  const panelNote = download ? downloadNote(download) : note;
+  // A note about the session itself, such as no sound yet, matters more than the speaker model.
+  const panelNote = download && note === LISTENING ? downloadNote(download) : note;
 
   return (
     <div ref={island} className="island" role="status" aria-live="polite">
