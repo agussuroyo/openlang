@@ -1,0 +1,13 @@
+/* Room for the macOS window buttons drawn over the page (windows::blend_title_bar). */
+[data-chrome='blend'] .side {
+  padding-top: 48px;
+}
+[data-chrome='blend'] .strip {
+  display: block;
+}
+[data-chrome='blend'] .pane {
+  padding-top: 4px;
+}
+.pane {
+  scrollbar-width: thin;
+}

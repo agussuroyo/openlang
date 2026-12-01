@@ -1,6 +1,7 @@
 // The settings window: a labelled sidebar, the chosen view beside it.
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
-import { explain, usePlatform } from '../shared/platform';
+import { useBlendedChrome } from '../shared/chrome';
+import { explain } from '../shared/platform';
 import { commands } from '../shared/tauri';
 import { Heading } from './components/Layout';
 import { StoreContext, useSettingsStore } from './useSettings';
@@ -92,17 +93,13 @@ function useHashView() {
 }
 
 export function App() {
-  const { isMac } = usePlatform();
   const store = useSettingsStore();
   const index = useHashView();
   const view = VIEWS[index] ?? VIEWS[0];
   const main = useRef<HTMLElement>(null);
   const links = useRef<(HTMLAnchorElement | null)[]>([]);
 
-  // macOS draws the window buttons over the page, so the sidebar and the strip above the view make room.
-  useEffect(() => {
-    if (isMac) document.documentElement.dataset.chrome = 'blend';
-  }, [isMac]);
+  useBlendedChrome();
 
   const preview = !!view?.preview;
   useEffect(() => {
