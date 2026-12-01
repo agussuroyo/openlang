@@ -56,6 +56,52 @@ struct Lane {
     pump: JoinHandle<()>,
 }
 
+/// What every speech lane of a session shares.
+struct Speech {
+    stt: Vec<(Arc<dyn SpeechToText>, Job)>,
+    translators: Vec<(Arc<dyn Translator>, Job)>,
+    detection: Option<Detection>,
+    target_language: String,
+    partial_interval: Duration,
+}
+
+impl Speech {
+    /// Wires recognition, translation and the sinks after `voice`. Returns the transcript and
+    /// translation nodes.
+    fn lane(
+        &self,
+        b: &mut GraphBuilder,
+        voice: NodeId,
+        origin: Origin,
+        sinks: &[Arc<dyn EventSink>],
+        session: SessionId,
+    ) -> Result<(NodeId, NodeId)> {
+        let transcript = b.add(
+            Box::new(SttNode::new(
+                self.stt.clone(),
+                self.detection.clone(),
+                origin,
+            )),
+            &[voice],
+        )?;
+        let translation = b.add(
+            Box::new(TranslateNode::new(
+                self.translators.clone(),
+                self.target_language.clone(),
+                self.partial_interval,
+            )),
+            &[transcript],
+        )?;
+        for sink in sinks {
+            b.add(
+                Box::new(SinkNode::new(sink.clone(), session)),
+                &[transcript, translation],
+            )?;
+        }
+        Ok((transcript, translation))
+    }
+}
+
 pub struct Session {
     pub id: SessionId,
     stop: Arc<AtomicBool>,
@@ -136,10 +182,16 @@ impl Session {
                 translators: plan.translators.iter().map(|c| c.id.clone()).collect(),
             }),
         );
-        let detection = registry.detector.clone().map(|detector| Detection {
-            detector,
-            hint: plan.language_hint.clone(),
-        });
+        let speech = Speech {
+            stt,
+            translators,
+            detection: registry.detector.clone().map(|detector| Detection {
+                detector,
+                hint: plan.language_hint.clone(),
+            }),
+            target_language: plan.target_language.clone(),
+            partial_interval: plan.partial_interval,
+        };
         // One clock for all lanes keeps the conversation in order.
         let clock = Instant::now();
         for source in sources {
@@ -161,24 +213,8 @@ impl Session {
                 )))?,
             };
             let voice = b.add(Box::new(VoiceNode::new(registry.voice.clone())), &[audio])?;
-            let transcript = b.add(
-                Box::new(SttNode::new(stt.clone(), detection.clone(), origin)),
-                &[voice],
-            )?;
-            let translation = b.add(
-                Box::new(TranslateNode::new(
-                    translators.clone(),
-                    plan.target_language.clone(),
-                    plan.partial_interval,
-                )),
-                &[transcript],
-            )?;
-            for sink in &session.sinks {
-                b.add(
-                    Box::new(SinkNode::new(sink.clone(), session.id)),
-                    &[transcript, translation],
-                )?;
-            }
+            let (transcript, translation) =
+                speech.lane(&mut b, voice, origin, &session.sinks, session.id)?;
             let taps = Taps {
                 session: session.id,
                 origin,
