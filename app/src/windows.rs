@@ -1,6 +1,6 @@
 use std::{
     sync::{
-        Mutex, MutexGuard, PoisonError,
+        Mutex,
         atomic::{AtomicU64, Ordering::SeqCst},
     },
     time::Duration,
@@ -19,6 +19,7 @@ use tauri::{
 };
 
 use crate::{
+    lock::lock,
     placement::{self, Edge, Monitor, Place, Rect},
     settings::Settings,
 };
@@ -80,10 +81,6 @@ impl EventSink for SessionWindows {
             .emit_to(target.label(), "session", event)
             .map_err(|e| Error::Provider(format!("window: {e}")))
     }
-}
-
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Windows places windows in pixels across displays of different scales; macOS and Linux in

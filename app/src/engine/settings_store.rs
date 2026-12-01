@@ -1,19 +1,18 @@
 //! The settings in memory and on disk.
 
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard};
 
 use openlang_core::{Result, registry::Registry};
 
-use crate::settings::{Settings, SettingsFile};
+use crate::{
+    lock::lock,
+    settings::{Settings, SettingsFile},
+};
 
 pub struct SettingsStore {
     file: SettingsFile,
     current: Mutex<Settings>,
     writing: Mutex<()>,
-}
-
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl SettingsStore {

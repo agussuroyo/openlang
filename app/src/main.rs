@@ -4,6 +4,7 @@ mod commands;
 mod engine;
 mod history;
 mod hotkey;
+mod lock;
 mod modules;
 mod placement;
 mod settings;
