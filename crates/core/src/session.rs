@@ -14,7 +14,7 @@ use crate::{
     graph::{Graph, GraphBuilder, NodeId, Port, Reporter},
     nodes::*,
     ports::*,
-    registry::{Registry, check_consent},
+    registry::{Registry, SpeakerStage, check_consent},
 };
 
 #[derive(Debug, Clone)]
@@ -104,40 +104,37 @@ impl Speech {
     }
 }
 
-/// How much work goes into telling the voices of `origin` apart. The only place that reads
+/// How the voices of `origin` are told apart, if at all. The only place that reads
 /// `Plan::speakers`.
-fn speaker_level(registry: &Registry, plan: &Plan, origin: Origin) -> Speakers {
-    let models = registry.overlap.is_some() && registry.embedder.is_some();
+fn speaker_stage<'a>(
+    registry: &'a Registry,
+    plan: &Plan,
+    origin: Origin,
+) -> Option<SpeakerStage<'a>> {
     // The microphone's user is known without listening.
-    if !models || Speaker::of(origin).is_some() {
-        return Speakers::Off;
+    if Speaker::of(origin).is_some() {
+        return None;
     }
-    plan.speakers
+    registry.speaker_stage(plan.speakers)
 }
 
-/// Where each speech lane starts after `voice`, from how much work goes into telling voices
-/// apart.
+/// Where each speech lane starts after `voice`, from how voices are told apart.
 fn speech_lanes(
     b: &mut GraphBuilder,
-    registry: &Registry,
-    level: Speakers,
+    stage: Option<SpeakerStage>,
     voice: NodeId,
 ) -> Result<Vec<Port>> {
-    let (Some(overlap), Some(embedder)) = (&registry.overlap, &registry.embedder) else {
+    let Some(stage) = stage else {
         return Ok(vec![voice.into()]);
     };
-    if level == Speakers::Off {
-        return Ok(vec![voice.into()]);
-    }
     let speakers = b.add(
-        Box::new(SpeakerNode::new(overlap.clone(), embedder.clone())),
+        Box::new(SpeakerNode::new(
+            stage.overlap.clone(),
+            stage.embedder.clone(),
+        )),
         &[voice],
     )?;
-    let Some(separator) = registry
-        .separator
-        .as_ref()
-        .filter(|_| level == Speakers::Separate)
-    else {
+    let Some(separator) = stage.separator else {
         return Ok(vec![speakers.into()]);
     };
     let separate = b.add(Box::new(SeparateNode::new(separator.clone())), &[speakers])?;
@@ -225,7 +222,7 @@ impl Session {
                 told_apart: sources
                     .iter()
                     .map(|s| s.origin())
-                    .filter(|&o| speaker_level(registry, plan, o) != Speakers::Off)
+                    .filter(|&o| speaker_stage(registry, plan, o).is_some())
                     .collect(),
             }),
         );
@@ -261,12 +258,7 @@ impl Session {
             };
             let voice = b.add(Box::new(VoiceNode::new(registry.voice.clone())), &[audio])?;
             let mut lanes = Vec::new();
-            for from in speech_lanes(
-                &mut b,
-                registry,
-                speaker_level(registry, plan, origin),
-                voice,
-            )? {
+            for from in speech_lanes(&mut b, speaker_stage(registry, plan, origin), voice)? {
                 lanes.push(speech.lane(&mut b, from, origin, &session.sinks, session.id)?);
             }
             let (transcript, translation) = lanes[0];
