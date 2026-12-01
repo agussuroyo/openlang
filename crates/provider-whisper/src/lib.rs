@@ -12,7 +12,7 @@ use std::{
 
 use openlang_core::{
     Error, Result,
-    auto_language::{self, Verdict, Votes},
+    auto_language::{self, Votes},
     domain::SPEECH_RATE,
     ports::*,
     registry::Registry,
@@ -146,8 +146,6 @@ impl SpeechToText for Whisper {
                 utterance: None,
                 heard: None,
                 checked: false,
-                session: None,
-                settled: false,
                 votes: Votes::new(),
                 languages: (0..=get_lang_max_id()).collect(),
             },
@@ -168,9 +166,6 @@ struct Listen {
     checked: bool,
     /// With Auto, the language this session settled on; utterances are heard in it, so a short
     /// or fast one is never taken for a neighbouring language.
-    session: Option<String>,
-    /// `session` was confirmed by a sure detection.
-    settled: bool,
     votes: Votes<()>,
     languages: Vec<i32>,
 }
@@ -284,21 +279,11 @@ impl Listen {
         };
         self.heard = (found.confidence >= LIKELY).then(|| found.language.clone());
         if is_final {
-            match self
-                .votes
-                .hear(&found, (), self.session.as_deref(), self.settled)
-            {
-                Verdict::Wait => {}
-                Verdict::Agreed => self.settled = true,
-                Verdict::Switch(language, ()) => {
-                    self.session = Some(language);
-                    self.settled = true;
-                }
-            }
+            self.votes.hear(&found, ());
         }
-        self.utterance = match &self.session {
+        self.utterance = match self.votes.current() {
             None => Some(found.language),
-            Some(session) if *session != found.language && found.confidence >= SURE => {
+            Some(session) if session != found.language && found.confidence >= SURE => {
                 Some(found.language)
             }
             Some(_) => None,
@@ -379,7 +364,7 @@ impl Recognizer for Listen {
             .language
             .clone()
             .or_else(|| self.utterance.clone())
-            .or_else(|| self.session.clone());
+            .or_else(|| self.votes.current().map(str::to_owned));
         let mut decoded = self.decode(samples, known.as_deref(), is_final)?;
         if is_final && let Some(heard) = self.heard.take().filter(|h| known.as_ref() != Some(h)) {
             let other = self.decode(samples, Some(&heard), is_final)?;

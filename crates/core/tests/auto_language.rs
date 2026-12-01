@@ -465,33 +465,22 @@ fn found(language: &str, confidence: f32) -> Detected {
 fn one_sure_answer_sets_the_language_and_a_switch_needs_two() {
     use openlang_core::auto_language::{Verdict, Votes};
     let mut votes = Votes::new();
-    assert_eq!(votes.hear(&found("ms", 0.4), 0, None, false), Verdict::Wait);
+    assert_eq!(votes.hear(&found("ms", 0.4), 0), Verdict::Wait);
     assert_eq!(
-        votes.hear(&found("id", 0.7), 1, None, false),
+        votes.hear(&found("id", 0.7), 1),
         Verdict::Switch("id".into(), 1)
     );
-    assert_eq!(
-        votes.hear(&found("id", 0.9), 2, Some("id"), true),
-        Verdict::Agreed
-    );
+    assert_eq!((votes.current(), votes.settled()), (Some("id"), true));
+    assert_eq!(votes.hear(&found("id", 0.9), 2), Verdict::Agreed);
     // A neighbouring language once, even sure, does not move a settled one.
-    assert_eq!(
-        votes.hear(&found("ms", 0.8), 3, Some("id"), true),
-        Verdict::Wait
-    );
+    assert_eq!(votes.hear(&found("ms", 0.8), 3), Verdict::Wait);
     assert!(votes.pending());
     // An unsure answer in between starts the count again.
-    assert_eq!(
-        votes.hear(&found("ms", 0.3), 4, Some("id"), true),
-        Verdict::Wait
-    );
+    assert_eq!(votes.hear(&found("ms", 0.3), 4), Verdict::Wait);
     assert!(!votes.pending());
+    assert_eq!(votes.hear(&found("en", 0.8), 5), Verdict::Wait);
     assert_eq!(
-        votes.hear(&found("en", 0.8), 5, Some("id"), true),
-        Verdict::Wait
-    );
-    assert_eq!(
-        votes.hear(&found("en", 0.8), 6, Some("id"), true),
+        votes.hear(&found("en", 0.8), 6),
         Verdict::Switch("en".into(), 5)
     );
 }
