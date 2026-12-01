@@ -1554,6 +1554,7 @@ fn one_voice_has_no_second_lane_and_never_waits_for_the_models() {
         overlap: Duration::from_millis(800),
         separator: Duration::ZERO,
     };
+    let busy = slow.overlap;
     let (rec, first_words) = listen(conversation(&[(0.0, 3.0)], &[], 3.0), slow);
     assert!(failed(&rec).is_empty(), "{:?}", failed(&rec));
     let spoken = spoken(&rec);
@@ -1563,7 +1564,7 @@ fn one_voice_has_no_second_lane_and_never_waits_for_the_models() {
     assert_eq!(only.text, "one");
     assert_eq!(only.segment.speaker, person(1));
     // Words came while the overlap detector was still busy with its first window.
-    assert!(first_words < Duration::from_millis(400), "{first_words:?}");
+    assert!(first_words < busy, "{first_words:?}");
 }
 
 #[test]

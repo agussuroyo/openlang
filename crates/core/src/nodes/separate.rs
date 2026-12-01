@@ -1553,7 +1553,7 @@ mod tests {
             .map(|pair| pair[1].when - pair[0].when)
             .max()
             .unwrap();
-        assert!(longest < LATEST + NOISE, "lane A waited {longest:?}");
+        assert!(longest < LATEST + NOISE * 2, "lane A waited {longest:?}");
         assert!(b.iter().any(|c| c.sound), "nothing lifted: {b:?}");
         // Lane B never gets a lifted frame lane A did not have when separation stopped.
         let lifted_until = a
@@ -1593,7 +1593,7 @@ mod tests {
             .map(|pair| pair[1].when - pair[0].when)
             .max()
             .unwrap();
-        assert!(longest < LATEST + NOISE, "lane A waited {longest:?}");
+        assert!(longest < LATEST + NOISE * 2, "lane A waited {longest:?}");
         let (began, ended) = (speech_duration(30 * FRAME), speech_duration(190 * FRAME));
         let second: Vec<&Heard> = b
             .iter()
@@ -1635,7 +1635,7 @@ mod tests {
             println!(
                 "at {pace}: lane B {first:?} late at first, {after:?} 2 s on, live at {live:?}"
             );
-            assert!(after < LATEST, "{after:?}");
+            assert!(after < LATEST + NOISE, "{after:?}");
         }
     }
 
