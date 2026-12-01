@@ -1,12 +1,20 @@
 //! Joins what was said, its translation and who said it into one finished line per segment.
 //! Pure: the caller passes the time, so the waiting rule is tested without a clock.
 
-use std::{collections::HashMap, time::Duration};
+use std::{
+    collections::{HashMap, VecDeque},
+    time::Duration,
+};
 
 use crate::domain::{EventBody, SegmentId, Speaker, Transcript, Translation};
 
 /// How long a final transcript waits for its translation before it is kept without one.
 pub const WAIT: Duration = Duration::from_secs(5);
+/// How long a line with words and translation waits for its speaker: a voice is known only after
+/// some of its speech, and the final is told again once it is.
+pub const SPEAKER_WAIT: Duration = Duration::from_secs(2);
+/// Finished segments remembered, so words told again never make a second line.
+const FINISHED_KEPT: usize = 64;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Line {
@@ -28,6 +36,12 @@ struct Pending {
 }
 
 impl Pending {
+    fn complete(&self, now: Duration) -> bool {
+        let speaker_known =
+            self.speaker.is_some() || now.saturating_sub(self.since) >= SPEAKER_WAIT;
+        self.transcript.is_some() && self.translation.is_some() && speaker_known
+    }
+
     fn line(self) -> Option<Line> {
         let t = self.transcript?;
         Some(Line {
@@ -43,11 +57,21 @@ impl Pending {
 #[derive(Default)]
 pub struct Utterances {
     pending: HashMap<SegmentId, Pending>,
+    finished: VecDeque<SegmentId>,
 }
 
 impl Utterances {
-    /// Takes one event; returns the line it finished, if any. Partials are ignored.
+    /// Takes one event; returns the line it finished, if any. Partials and what comes again
+    /// about a finished line are ignored.
     pub fn accept(&mut self, body: &EventBody, now: Duration) -> Option<Line> {
+        let id = match body {
+            EventBody::Transcript(t) => t.segment.id,
+            EventBody::Translation(t) => t.segment.id,
+            _ => return None,
+        };
+        if self.finished.contains(&id) {
+            return None;
+        }
         match body {
             EventBody::Transcript(t) if t.segment.is_final => self.transcript(t, now),
             EventBody::Translation(t) if t.segment.is_final => self.translation(t, now),
@@ -62,9 +86,11 @@ impl Utterances {
         let id = t.segment.id;
         let pending = self.entry(id, now);
         pending.speaker = t.segment.speaker.or(pending.speaker);
+        if pending.transcript.is_none() {
+            pending.since = now;
+        }
         pending.transcript = Some(t.clone());
-        pending.since = now;
-        self.finish(id)
+        self.finish(id, now)
     }
 
     fn translation(&mut self, t: &Translation, now: Duration) -> Option<Line> {
@@ -72,16 +98,26 @@ impl Utterances {
         let pending = self.entry(id, now);
         pending.speaker = t.segment.speaker.or(pending.speaker);
         pending.translation = Some(t.text.clone());
-        self.finish(id)
+        self.finish(id, now)
     }
 
-    /// The line, once both its words and their translation are here.
-    fn finish(&mut self, id: SegmentId) -> Option<Line> {
+    /// The line, once its words, their translation and its speaker are here, or the speaker
+    /// was waited for long enough.
+    fn finish(&mut self, id: SegmentId, now: Duration) -> Option<Line> {
         let p = self.pending.get(&id)?;
-        if p.transcript.is_none() || p.translation.is_none() {
+        if !p.complete(now) {
             return None;
         }
-        self.pending.remove(&id)?.line()
+        self.take(id)
+    }
+
+    fn take(&mut self, id: SegmentId) -> Option<Line> {
+        let line = self.pending.remove(&id)?.line()?;
+        self.finished.push_back(id);
+        if self.finished.len() > FINISHED_KEPT {
+            self.finished.pop_front();
+        }
+        Some(line)
     }
 
     fn entry(&mut self, id: SegmentId, now: Duration) -> &mut Pending {
@@ -91,19 +127,17 @@ impl Utterances {
         })
     }
 
-    /// Lines whose translation did not come within `WAIT`, oldest first. A translation whose
-    /// transcript never came is dropped after the same wait.
+    /// Lines whose speaker or translation did not come in time, oldest first: a speaker within
+    /// `SPEAKER_WAIT`, a translation within `WAIT`. A translation whose transcript never came is
+    /// dropped after the same wait.
     pub fn due(&mut self, now: Duration) -> Vec<Line> {
         let late: Vec<SegmentId> = self
             .pending
             .iter()
-            .filter(|(_, p)| now.saturating_sub(p.since) >= WAIT)
+            .filter(|(_, p)| p.complete(now) || now.saturating_sub(p.since) >= WAIT)
             .map(|(id, _)| *id)
             .collect();
-        let lines = late
-            .into_iter()
-            .filter_map(|id| self.pending.remove(&id)?.line())
-            .collect();
+        let lines = late.into_iter().filter_map(|id| self.take(id)).collect();
         sorted(lines)
     }
 
@@ -129,7 +163,7 @@ mod tests {
             id,
             revision: 0,
             origin: Origin::System,
-            speaker: None,
+            speaker: Some(Speaker::Person { number: 1 }),
             start: Duration::from_secs(start),
             end: Duration::from_secs(start + 1),
             is_final,
@@ -151,6 +185,16 @@ mod tests {
             language: "id".into(),
             text: text.into(),
         })
+    }
+
+    /// The same event, about a voice not known yet.
+    fn unknown(mut body: EventBody) -> EventBody {
+        match &mut body {
+            EventBody::Transcript(t) => t.segment.speaker = None,
+            EventBody::Translation(t) => t.segment.speaker = None,
+            _ => {}
+        }
+        body
     }
 
     const fn secs(s: u64) -> Duration {
@@ -203,7 +247,7 @@ mod tests {
     fn the_speaker_comes_from_whichever_part_knows_it() {
         let mut u = Utterances::default();
         let id = SegmentId::new();
-        u.accept(&said(id, "Hello", true), secs(0));
+        u.accept(&unknown(said(id, "Hello", true)), secs(0));
         let mut heard = translated(id, "Halo");
         if let EventBody::Translation(t) = &mut heard {
             t.segment.speaker = Some(Speaker::Person { number: 2 });
@@ -228,5 +272,33 @@ mod tests {
             lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(),
             ["First", "Second"]
         );
+    }
+
+    #[test]
+    fn a_line_waits_for_its_speaker_told_again_and_is_never_doubled() {
+        let mut u = Utterances::default();
+        let id = SegmentId::new();
+        assert_eq!(u.accept(&unknown(said(id, "Hello", true)), secs(0)), None);
+        assert_eq!(u.accept(&unknown(translated(id, "Halo")), secs(0)), None);
+        let line = u.accept(&said(id, "Hello", true), secs(1)).unwrap();
+        assert_eq!(line.speaker, Some(Speaker::Person { number: 1 }));
+        assert_eq!(line.at, secs(1));
+        assert_eq!(u.accept(&said(id, "Hello", true), secs(1)), None);
+        assert_eq!(u.accept(&translated(id, "Halo"), secs(1)), None);
+        assert!(u.drain().is_empty());
+    }
+
+    #[test]
+    fn a_speaker_not_known_in_time_is_left_out() {
+        let mut u = Utterances::default();
+        let id = SegmentId::new();
+        u.accept(&unknown(said(id, "Hello", true)), secs(10));
+        u.accept(&unknown(translated(id, "Halo")), secs(10));
+        assert!(u.due(secs(11)).is_empty());
+        let lines = u.due(secs(12));
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].speaker, None);
+        assert_eq!(u.accept(&said(id, "Hello", true), secs(13)), None);
+        assert!(u.drain().is_empty());
     }
 }
