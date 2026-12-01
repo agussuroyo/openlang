@@ -1,6 +1,6 @@
 use std::{
     collections::VecDeque,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -9,7 +9,7 @@ use crate::{
     Error, Result,
     auto_language::{AutoLanguage, Detection, needs_detector},
     domain::*,
-    graph::{Emitter, Node},
+    graph::{Emitter, Node, lock},
     ports::*,
     timeline::Timeline,
 };
@@ -152,19 +152,13 @@ impl SttNode {
         self
     }
 
-    fn segmenter(&self) -> std::sync::MutexGuard<'_, Segmenter> {
-        self.segmenter
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-    }
-
     /// Remembers who talks, tells again the recent finals it names a speaker for, and tells
     /// the recognizer when someone else starts.
     fn hear_talkers(&mut self, said: Arc<Talkers>) -> Result<()> {
         let (from, to) = (said.from, said.to);
         let first = said.talkers.first().map(|t| t.speaker);
         let offset = {
-            let mut segmenter = self.segmenter();
+            let mut segmenter = lock(&self.segmenter);
             segmenter.talk.forget(to.saturating_sub(REMEMBER));
             segmenter.talk.insert(said);
             let out = started(&self.out)?;
@@ -246,7 +240,7 @@ impl Node for SttNode {
         let output: SttOutput = Arc::new(move |update| match update {
             Ok(u) if u.text.trim().is_empty() && !u.is_final => {}
             Ok(u) => {
-                let mut s = segmenter.lock().unwrap_or_else(PoisonError::into_inner);
+                let mut s = lock(&segmenter);
                 let transcript = if u.text.trim().is_empty() {
                     s.close(u)
                 } else {
@@ -279,11 +273,7 @@ impl Node for SttNode {
             return Ok(());
         };
         // Times from the recognizer start at the first audio it heard.
-        let segmenter = self.segmenter.lock();
-        segmenter
-            .unwrap_or_else(PoisonError::into_inner)
-            .offset
-            .get_or_insert(chunk.at);
+        lock(&self.segmenter).offset.get_or_insert(chunk.at);
         // One bad chunk must not end recognition for the rest of the session.
         match session.push(&chunk) {
             Ok(()) => self.push_failed = false,

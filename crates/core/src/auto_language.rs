@@ -6,7 +6,7 @@ use std::{
     collections::{BTreeSet, VecDeque},
     mem,
     sync::{
-        Arc, Mutex, MutexGuard, PoisonError,
+        Arc, Mutex,
         mpsc::{
             Receiver, RecvTimeoutError, SendError, SyncSender, TryRecvError, channel, sync_channel,
         },
@@ -18,6 +18,7 @@ use std::{
 use crate::{
     Result,
     domain::{AudioChunk, SPEECH_RATE, Speaker, speech_duration},
+    graph::lock,
     language::primary,
     ports::*,
 };
@@ -442,10 +443,6 @@ impl AutoLanguage {
             (self.out)(Err(e));
         }
     }
-}
-
-fn lock(current: &Mutex<Current>) -> MutexGuard<'_, Current> {
-    current.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Output of one recognizer: labelled with its language and place, and held while the one
