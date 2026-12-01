@@ -290,14 +290,15 @@ impl SeparateNode {
         Ok(())
     }
 
-    /// Starts lifting once the session asked for is open.
+    /// Starts lifting once the session asked for is open. An opener that died while asked never
+    /// answers: it is given up on.
     fn opened(&mut self) -> Result<()> {
-        let Some(opener) = &self.opener else {
-            return Ok(());
-        };
-        let answers: Vec<Opened> = opener.opened.try_iter().collect();
-        for answer in answers {
-            self.answered(answer)?;
+        while let Some(answer) = self.opener.as_ref().map(|o| o.opened.try_recv()) {
+            match answer {
+                Ok(answer) => self.answered(answer)?,
+                Err(TryRecvError::Disconnected) if self.opening.is_some() => return self.stopped(),
+                Err(_) => return Ok(()),
+            }
         }
         Ok(())
     }
@@ -1411,6 +1412,40 @@ mod tests {
         assert!(!backlog.is_empty(), "{b:?}");
         assert!(backlog.iter().all(|c| c.sound), "silent: {backlog:?}");
         assert_no_time_lost(&b);
+    }
+
+    /// Opening a session panics.
+    struct Broken;
+    impl Provider for Broken {
+        fn descriptor(&self) -> &Descriptor {
+            unimplemented!()
+        }
+        fn location(&self, _: &Options) -> Location {
+            Location::OnDevice
+        }
+        fn languages(&self) -> Languages {
+            unimplemented!()
+        }
+        fn readiness(&self, _: &Job) -> Readiness {
+            Readiness::Ready
+        }
+        fn prepare(&self, _: &Job, _: &dyn Fn(f32)) -> Result<()> {
+            Ok(())
+        }
+    }
+    impl VoiceSeparator for Broken {
+        fn open(&self, _: &[f32]) -> Result<Box<dyn SeparatorSession>> {
+            panic!("the separator broke")
+        }
+    }
+
+    #[test]
+    fn a_separator_that_dies_while_opening_is_reported_once() {
+        let (a, _, reports) = play_paused(Broken, 30, &[(9, said(0, 10, &[1, 2]))], None);
+        let nodes: Vec<&str> = reports.iter().map(|(node, _)| node.as_str()).collect();
+        assert_eq!(nodes, ["separate"]);
+        assert_no_time_lost(&a);
+        assert_eq!(a.last().map(|c| c.end), Some(speech_duration(30 * FRAME)));
     }
 
     #[test]
