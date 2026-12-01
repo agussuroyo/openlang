@@ -1,12 +1,20 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { explain, short, usePlatform, type Explained } from '../shared/platform';
 import { commands } from '../shared/tauri';
-import type { AppError, Download, Edge, SessionEvent, Settings, Status } from '../shared/types';
+import type {
+  AppError,
+  Download,
+  DownloadTarget,
+  Edge,
+  SessionEvent,
+  Settings,
+  Status,
+} from '../shared/types';
 import { useDrag } from '../shared/useDrag';
 import { useTauriEvents } from '../shared/useTauriEvents';
 import { soundBars, type SoundBars } from './bars';
 import { Clock } from './Clock';
-import { Icon } from './icons';
+import { Icon, type IconName } from './icons';
 import { shape, type Shape, type View } from './shape';
 
 const PAD = 10; // room around the island for its overshoot
@@ -79,19 +87,25 @@ export function Island() {
 
   const startText = slowStart === status ? 'Check the macOS prompt' : 'Starting';
   // A failed download is only a note: captions go on without that model.
-  const downloading = download !== null && !download.error;
+  const downloading = download !== null && !download.error && !download.paused;
+  const canHalt = status.state === 'preparing' && status.can_halt;
   const pair = settings ? `${short(settings.source_language)} to ${short(settings.target_language)}` : '';
 
   // Measured after React wrote the text, so a longer pair or message widens the island.
   useLayoutEffect(() => {
     shapeRef.current?.go(view);
-  }, [view, pair, problem, startText, downloading]);
+  }, [view, pair, problem, startText, downloading, canHalt]);
 
   const state = status.state;
   const mode = settings?.island_mode;
   useEffect(() => {
     if (!mode) return;
-    const busy = problem !== null || state === 'preparing' || state === 'starting' || state === 'error';
+    const busy =
+      problem !== null ||
+      state === 'preparing' ||
+      state === 'paused' ||
+      state === 'starting' ||
+      state === 'error';
     const on = busy || mode === 'always' || (mode === 'hide_listening' && state !== 'listening');
     void commands.setVisible('island', on);
   }, [problem, state, mode]);
@@ -194,11 +208,13 @@ export function Island() {
     void (allow ? commands.openPrivacy(pane) : commands.showSettings()).catch(() => undefined);
   };
 
-  const progress = status.state === 'preparing' ? Math.max(0, Math.min(1, status.progress)) : 0;
-  const model = status.state === 'preparing' ? status.name : '';
+  const fetching = status.state === 'preparing' || status.state === 'paused';
+  const progress = fetching ? Math.max(0, Math.min(1, status.progress)) : 0;
+  const model = fetching ? status.name : '';
   const downloaded = download ? Math.max(0, Math.min(1, download.progress)) : 0;
   // A note about the session itself, such as no sound yet, matters more than the speaker model.
   const showsDownload = download !== null && note === LISTENING;
+  const controlsDownload = showsDownload && !download.error;
   const panelNote = showsDownload ? downloadNote(download) : note;
 
   return (
@@ -237,22 +253,28 @@ export function Island() {
         <b>{pair}</b>
         {status.state === 'listening' && <Clock key={startedAt} since={startedAt} />}
       </Content>
-      <Content name="panel" view={view} className="w-[286px]">
-        <Text
-          title={pair}
-          detail={panelNote}
-          amount={showsDownload && downloading ? percent(downloaded) : undefined}
-        />
+      <Content name="panel" view={view} className="min-w-[286px]">
+        <Text title={pair} detail={panelNote} amount={controlsDownload ? percent(downloaded) : undefined} />
+        {controlsDownload && <DownloadControls target="speakers" paused={download.paused} />}
         <IconButton label="History" icon="history" onClick={openHistory} />
         <IconButton label="Settings" icon="settings" onClick={openSettings} />
         <IconButton label="Stop" icon="stop" main onClick={() => void commands.stop()} />
       </Content>
-      <Content name="preparing" view={view} className="w-[224px]">
+      <Content name="preparing" view={view} className="min-w-[224px]">
         <Ring progress={progress} />
         <Text title="Downloading model" detail={model} />
         <span className="font-semibold text-live tabular-nums" aria-live="off">
           {percent(progress)}
         </span>
+        {canHalt && <DownloadControls target="start" paused={false} />}
+      </Content>
+      <Content name="paused" view={view} className="min-w-[224px]">
+        <Ring progress={progress} />
+        <Text title="Download paused" detail={model} />
+        <span className="font-semibold text-text-2 tabular-nums" aria-live="off">
+          {percent(progress)}
+        </span>
+        <DownloadControls target="start" paused />
       </Content>
       <Content name="error" view={view} className="w-[320px]">
         <Text title={problem?.title ?? ''} detail={problem?.detail ?? ''} warn />
@@ -289,12 +311,7 @@ function Content({ name, view, className = '', children, as = 'div', onClick, la
   );
 }
 
-function IconButton(props: {
-  label: string;
-  icon: 'settings' | 'history' | 'start' | 'stop' | 'close';
-  main?: boolean;
-  onClick: () => void;
-}) {
+function IconButton(props: { label: string; icon: IconName; main?: boolean; onClick: () => void }) {
   return (
     <button
       className={`btn icon ${props.main ? 'main' : ''}`}
@@ -307,8 +324,37 @@ function IconButton(props: {
   );
 }
 
+/** Pause or Resume, and Cancel, for one download. */
+function DownloadControls({ target, paused }: { target: DownloadTarget; paused: boolean }) {
+  const ignore = () => undefined;
+  return (
+    <>
+      {paused ? (
+        <IconButton
+          label="Resume download"
+          icon="start"
+          main
+          onClick={() => void commands.resumeDownload(target).catch(ignore)}
+        />
+      ) : (
+        <IconButton
+          label="Pause download"
+          icon="pause"
+          onClick={() => void commands.pauseDownload(target).catch(ignore)}
+        />
+      )}
+      <IconButton
+        label="Cancel download"
+        icon="close"
+        onClick={() => void commands.cancelDownload(target).catch(ignore)}
+      />
+    </>
+  );
+}
+
 function downloadNote(download: Download): string {
   if (download.error) return `No speaker labels: ${explain(download.error).detail}`;
+  if (download.paused) return `${download.name} paused`;
   return `Getting ${download.name}`;
 }
 

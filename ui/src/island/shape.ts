@@ -1,7 +1,8 @@
 // Morph island. Width is stiffer than height, so a change lands sideways first, then drops.
 import { clamp, num, register, spring, tune, tuning, wake } from '../shared/motion';
 
-export type View = 'idle' | 'starting' | 'stopping' | 'listening' | 'panel' | 'preparing' | 'error';
+export type View =
+  'idle' | 'starting' | 'stopping' | 'listening' | 'panel' | 'preparing' | 'paused' | 'error';
 
 const SIZE: Record<View, [number, number]> = {
   idle: [120, 36],
@@ -10,6 +11,7 @@ const SIZE: Record<View, [number, number]> = {
   listening: [128, 28],
   panel: [310, 44],
   preparing: [250, 44],
+  paused: [250, 44],
   error: [344, 44],
 };
 const INSET = 8; // room between the content and the island edge, 4 on each side

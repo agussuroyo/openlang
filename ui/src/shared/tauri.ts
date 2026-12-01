@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import type {
   Download,
+  DownloadTarget,
   Edge,
   Floating,
   HistoryLine,
@@ -25,6 +26,9 @@ export const commands = {
     invoke<null>('set_secret', { provider, key, value }),
   start: () => invoke<null>('start'),
   stop: () => invoke<null>('stop'),
+  pauseDownload: (target: DownloadTarget) => invoke<null>('pause_download', { target }),
+  resumeDownload: (target: DownloadTarget) => invoke<null>('resume_download', { target }),
+  cancelDownload: (target: DownloadTarget) => invoke<null>('cancel_download', { target }),
   showSettings: () => invoke<null>('show_settings'),
   showHistory: () => invoke<null>('show_history'),
   historySessions: () => invoke<HistorySession[]>('history_sessions'),

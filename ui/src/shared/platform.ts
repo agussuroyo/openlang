@@ -47,6 +47,8 @@ const titles: Record<AppError['code'], string> = {
   device: 'Audio device problem',
   provider: 'Engine failed',
   graph: 'Internal error',
+  paused: 'Download paused',
+  cancelled: 'Download cancelled',
 };
 export interface Explained {
   title: string;

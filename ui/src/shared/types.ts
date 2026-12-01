@@ -2,7 +2,15 @@
 
 /** `crates/core/src/error.rs` `Error` */
 export type ErrorCode =
-  'permission' | 'language' | 'model_missing' | 'config' | 'device' | 'provider' | 'graph';
+  | 'permission'
+  | 'language'
+  | 'model_missing'
+  | 'config'
+  | 'device'
+  | 'provider'
+  | 'graph'
+  | 'paused'
+  | 'cancelled';
 export interface AppError {
   code: ErrorCode;
   detail: string;
@@ -59,7 +67,8 @@ export type Speakers = 'off' | 'labels' | 'separate';
 export type Status =
   | { state: 'idle' }
   | { state: 'starting' }
-  | { state: 'preparing'; name: string; progress: number }
+  | { state: 'preparing'; name: string; progress: number; can_halt: boolean }
+  | { state: 'paused'; name: string; progress: number }
   | { state: 'listening' }
   | { state: 'stopping' }
   | { state: 'error'; error: AppError };
@@ -69,7 +78,11 @@ export interface Download {
   name: string;
   progress: number;
   error: AppError | null;
+  paused: boolean;
 }
+
+/** `app/src/engine.rs` `DownloadTarget` */
+export type DownloadTarget = 'start' | 'speakers';
 
 /** `crates/core/src/ports.rs` `Location`, `Descriptor`, `Field`, `FieldKind`, `Readiness`, `Languages` */
 export type Location = 'on_device' | 'network';
