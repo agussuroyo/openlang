@@ -2,7 +2,7 @@
 
 use std::{
     path::Path,
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Arc, Mutex, PoisonError},
 };
 
 use openlang_core::Result;
@@ -14,20 +14,24 @@ use ort::{
 
 use crate::module::failed;
 
-/// onnxruntime allows one environment per process, ever, so it is kept once made.
-static ENVIRONMENT: OnceLock<Environment> = OnceLock::new();
+/// onnxruntime allows one environment per process, ever, so it is built under the lock and kept.
+/// A failed build is tried again on the next load.
+static ENVIRONMENT: Mutex<Option<&'static Environment>> = Mutex::new(None);
 
 fn environment() -> Result<&'static Environment> {
-    if let Some(environment) = ENVIRONMENT.get() {
-        return Ok(environment);
+    let mut environment = ENVIRONMENT.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(built) = *environment {
+        return Ok(built);
     }
-    let built = ort::init().build().map_err(failed)?;
-    Ok(ENVIRONMENT.get_or_init(|| built))
+    let built: &'static Environment = Box::leak(Box::new(ort::init().build().map_err(failed)?));
+    *environment = Some(built);
+    Ok(built)
 }
 
 pub struct Model {
     enroll: Arc<Mutex<Session>>,
     /// Two, so the audio kept from before a voice was known is lifted alongside the live audio.
+    /// A voice and its forks therefore lift on at most two threads at once.
     chunks: [Arc<Mutex<Session>>; 2],
 }
 
@@ -69,7 +73,6 @@ impl Model {
         Runner::new(self.chunks[0].clone(), Arc::new(voice))
     }
 
-    /// The chunk session other than `chunk`.
     fn beside(&self, chunk: &Arc<Mutex<Session>>) -> Arc<Mutex<Session>> {
         let other = usize::from(Arc::ptr_eq(chunk, &self.chunks[0]));
         self.chunks[other].clone()
@@ -103,6 +106,7 @@ impl Runner {
     }
 
     /// The same voice, from no audio heard, on the other chunk session so both can run at once.
+    /// A fork of a fork shares the first runner's session: only two lift at once without waiting.
     pub fn fork(&self, model: &Model) -> Result<Self> {
         Runner::new(model.beside(&self.chunk), self.voice.clone())
     }
