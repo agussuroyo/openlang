@@ -138,7 +138,11 @@ export function subtitles(turns: readonly [Turn, Turn], onQuiet: (quiet: boolean
     const segment = remember(id, speaker);
     segment[line] = heard;
     const hidden = line === 'original' ? 'translation' : 'original';
-    if (shown === hidden) return;
+    if (shown === hidden) {
+      // A final sent again names its speaker, on either line.
+      if (turnOf(id)) label();
+      return;
+    }
     const turn = turnOf(id) ?? take(id, segment);
     if (!turn) return;
     if (turn === previous) freshen();
