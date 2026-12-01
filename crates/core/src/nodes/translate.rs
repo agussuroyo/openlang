@@ -1,9 +1,10 @@
 use std::{
     collections::VecDeque,
+    panic::{AssertUnwindSafe, catch_unwind},
     sync::{
         Arc, Condvar, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering::Relaxed},
-        mpsc::{Sender, channel},
+        mpsc::{Receiver, Sender, channel},
     },
     time::{Duration, Instant},
 };
@@ -183,36 +184,14 @@ struct PartialWorker {
 }
 
 impl PartialWorker {
-    fn start(mut chain: TranslatorChain, clauses: Arc<Clauses>, out: Emitter) -> Self {
+    fn start(chain: TranslatorChain, clauses: Arc<Clauses>, out: Emitter) -> Self {
         let (jobs, queue) = channel::<Arc<Transcript>>();
         let delivery = Arc::new((Mutex::new(Delivery::default()), Condvar::new()));
         let shared = delivery.clone();
         std::thread::spawn(move || {
-            chain.warm_up();
-            let target = chain.target.clone();
-            while let Ok(mut t) = queue.recv() {
-                let (state, finals_done) = &*shared;
-                let began_after = finals_done
-                    .wait_while(lock(state), |d| d.finals > 0 && !d.closed)
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .ended_total;
-                while let Ok(newer) = queue.try_recv() {
-                    t = newer;
-                }
-                // Not reported: the final retries and reports it.
-                let translate = |clause: &str| chain.translate(clause, &t.language, None);
-                let id = t.segment.id;
-                let Ok(text) = clauses.translate(id, &t.text, &target, false, translate) else {
-                    continue;
-                };
-                let delivery = lock(state);
-                if delivery.closed {
-                    return;
-                }
-                let late = delivery.ended_total - began_after >= ENDED_KEPT;
-                if !late && !delivery.ended.contains(&t.segment.id) {
-                    out.emit(translation(&t, &target, text));
-                }
+            let work = || translate_partials(chain, &clauses, &out, &queue, &shared);
+            if catch_unwind(AssertUnwindSafe(work)).is_err() {
+                out.report(Error::Graph("partial translation panicked".into()));
             }
         });
         Self { jobs, delivery }
@@ -243,6 +222,41 @@ impl PartialWorker {
     fn close(&self) {
         lock(&self.delivery.0).closed = true;
         self.delivery.1.notify_all();
+    }
+}
+
+fn translate_partials(
+    mut chain: TranslatorChain,
+    clauses: &Clauses,
+    out: &Emitter,
+    queue: &Receiver<Arc<Transcript>>,
+    delivery: &(Mutex<Delivery>, Condvar),
+) {
+    chain.warm_up();
+    let target = chain.target.clone();
+    let (state, finals_done) = delivery;
+    while let Ok(mut t) = queue.recv() {
+        let began_after = finals_done
+            .wait_while(lock(state), |d| d.finals > 0 && !d.closed)
+            .unwrap_or_else(PoisonError::into_inner)
+            .ended_total;
+        while let Ok(newer) = queue.try_recv() {
+            t = newer;
+        }
+        // Not reported: the final retries and reports it.
+        let translate = |clause: &str| chain.translate(clause, &t.language, None);
+        let id = t.segment.id;
+        let Ok(text) = clauses.translate(id, &t.text, &target, false, translate) else {
+            continue;
+        };
+        let delivery = lock(state);
+        if delivery.closed {
+            return;
+        }
+        let late = delivery.ended_total - began_after >= ENDED_KEPT;
+        if !late && !delivery.ended.contains(&t.segment.id) {
+            out.emit(translation(&t, &target, text));
+        }
     }
 }
 
@@ -456,6 +470,71 @@ mod tests {
             }
             Ok(())
         }
+    }
+
+    struct Panicking;
+    impl Provider for Panicking {
+        fn descriptor(&self) -> &Descriptor {
+            unimplemented!()
+        }
+        fn location(&self, _: &Options) -> Location {
+            Location::OnDevice
+        }
+        fn languages(&self) -> Languages {
+            unimplemented!()
+        }
+        fn readiness(&self, _: &Job) -> Readiness {
+            Readiness::Ready
+        }
+        fn prepare(&self, _: &Job, _: &dyn Fn(f32)) -> Result<()> {
+            Ok(())
+        }
+    }
+    impl Translator for Panicking {
+        fn open(&self, _: &Job) -> Result<Box<dyn TranslatorSession>> {
+            Ok(Box::new(Panicking))
+        }
+    }
+    impl TranslatorSession for Panicking {
+        fn translate(&mut self, _: &str, _: &str) -> Result<String> {
+            panic!("broken translator")
+        }
+    }
+
+    #[test]
+    fn a_panic_while_translating_a_partial_is_reported() {
+        let translator: Arc<dyn Translator> = Arc::new(Panicking);
+        let node = TranslateNode::new(vec![(translator, Job::default())], "id".into(), PLANNED);
+        let mut graph = crate::graph::GraphBuilder::default();
+        graph.root(Box::new(node)).unwrap();
+        let reports = Arc::new(Mutex::new(Vec::new()));
+        let log = reports.clone();
+        let graph = graph
+            .start(Arc::new(move |node, error| {
+                lock(&log).push((node.to_owned(), error));
+            }))
+            .unwrap();
+        let partial = Transcript {
+            segment: Segment {
+                id: SegmentId::new(),
+                revision: 0,
+                origin: Origin::System,
+                speaker: None,
+                start: Duration::ZERO,
+                end: Duration::from_secs(1),
+                is_final: false,
+            },
+            language: "en".into(),
+            text: "hello".into(),
+        };
+        graph.input().emit(Packet::Transcript(Arc::new(partial)));
+        let waited = Instant::now();
+        while lock(&reports).is_empty() && waited.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        graph.finish();
+        let error = Error::Graph("partial translation panicked".into());
+        assert_eq!(*lock(&reports), [("translate".to_owned(), error)]);
     }
 
     #[test]
