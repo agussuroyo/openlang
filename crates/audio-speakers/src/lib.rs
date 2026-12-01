@@ -13,8 +13,6 @@ use openlang_core::registry::Registry;
 
 use crate::module::Module;
 
-pub use separator::DELAY as SEPARATOR_DELAY;
-
 /// `models` is the app's model folder; these live in its `speakers` folder.
 pub fn register(registry: &mut Registry, models: PathBuf) {
     let directory = models.join("speakers");

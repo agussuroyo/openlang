@@ -1421,6 +1421,10 @@ impl SeparatorSession for ToneSeparatorSession {
             .map(|i| sine * wave(i, hz, f32::sin) + cosine * wave(i, hz, f32::cos))
             .collect())
     }
+
+    fn delay(&self) -> usize {
+        0
+    }
 }
 
 /// When the first words reached the screen.

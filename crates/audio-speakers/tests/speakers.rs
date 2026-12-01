@@ -202,7 +202,7 @@ fn lift(f: &Fixture, enrollment: Range<usize>, source: &[f32], name: &str) {
         out.extend(session.extract(chunk).unwrap());
     }
     report(&format!("{name} lifted"), started, f.talk.mix.len());
-    let late = openlang_audio_speakers::SEPARATOR_DELAY;
+    let late = session.delay();
     let both = f.talk.both.clone();
     let before = si_sdr(&f.talk.mix[both.clone()], &source[both.clone()]);
     let after = si_sdr(&out[both.start + late..both.end + late], &source[both]);

@@ -206,14 +206,16 @@ pub trait SpeakerSession: Send {
 
 /// Lifts one known voice out of several talking at once.
 pub trait VoiceSeparator: Provider {
-    /// `target` is the voice's vector from the `SpeakerEmbedder`.
-    fn open(&self, target: &[f32]) -> Result<Box<dyn SeparatorSession>>;
+    /// `enrollment` is 16 kHz mono of the wanted voice alone, about 3 s.
+    fn open(&self, enrollment: &[f32]) -> Result<Box<dyn SeparatorSession>>;
 }
 
 pub trait SeparatorSession: Send {
     /// 16 kHz mono, in order; state carries over between calls. Returns the target voice alone,
-    /// as many samples as given.
+    /// as many samples as given, `delay` samples late.
     fn extract(&mut self, samples: &[f32]) -> Result<Vec<f32>>;
+    /// Samples the voice comes out late; the first ones out are silence.
+    fn delay(&self) -> usize;
 }
 
 pub trait Translator: Provider {

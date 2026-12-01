@@ -29,7 +29,7 @@ const RUN: usize = ADVANCE - HOP + FFT;
 /// The model's voice comes out inverted and twice as loud as in the mix (measured).
 const GAIN: f32 = -0.5;
 /// How late the lifted voice comes out, in samples: a sample waits for its last run.
-pub const DELAY: usize = RUN;
+const DELAY: usize = RUN;
 const STATE: [usize; 3] = [6, 32, 256];
 
 impl Kind for Separator {
@@ -211,5 +211,9 @@ impl SeparatorSession for Lift {
         Ok((0..samples.len())
             .map(|_| self.ready.pop_front().unwrap_or(0.0))
             .collect())
+    }
+
+    fn delay(&self) -> usize {
+        DELAY
     }
 }
