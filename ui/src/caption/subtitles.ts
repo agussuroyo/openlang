@@ -92,20 +92,26 @@ export function subtitles(turns: readonly [Turn, Turn], onQuiet: (quiet: boolean
     fading = setTimeout(retire, QUIET_AFTER);
   }
 
-  // A newer segment takes the bottom turn. Another speaker's turn there moves up first, unless it went
-  // quiet QUIET_AFTER ago: then both go and the caption starts empty.
+  // The line on screen has its final: nothing more of this segment moves the caption on.
+  function ended(segment: Segment): boolean {
+    return (shown === 'translation' ? segment.translation : segment.original)?.final === true;
+  }
+
+  // A newer segment takes the bottom turn. The turn there moves up first while it is still being said (two
+  // voices or sources at once) or another speaker said it, unless it went quiet QUIET_AFTER ago: then both
+  // go and the caption starts empty.
   function take(id: string, segment: Segment): Turn | undefined {
     const newest = held(current);
     if (newest && segment.rank < newest.rank) return undefined;
     if (Date.now() - currentAt > QUIET_AFTER) {
       retire();
-    } else if (newest && differ(newest.speaker, segment.speaker)) {
+    } else if (newest && (!ended(newest) || differ(newest.speaker, segment.speaker))) {
       [current, previous] = [previous, current];
       previous.place('previous');
       freshen();
     } else {
       const before = held(previous);
-      if (before && !differ(before.speaker, segment.speaker)) retire();
+      if (before && ended(before) && !differ(before.speaker, segment.speaker)) retire();
     }
     empty(current);
     holds.set(current, id);
