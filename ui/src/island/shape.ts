@@ -73,6 +73,10 @@ export function shape(island: HTMLElement, onSize: (size: [number, number]) => v
   island.addEventListener('pointerdown', down);
   addEventListener('pointerup', up);
 
+  // Text that changes inside one view, such as the clock reaching 100:00, widens the island too.
+  const resized = new ResizeObserver(refit);
+  for (const content of island.querySelectorAll('[data-s]')) resized.observe(content);
+
   const unregister = register({
     springs: [W, H, press],
     render() {
@@ -89,6 +93,7 @@ export function shape(island: HTMLElement, onSize: (size: [number, number]) => v
     go,
     dispose() {
       unregister();
+      resized.disconnect();
       island.removeEventListener('pointerdown', down);
       removeEventListener('pointerup', up);
     },

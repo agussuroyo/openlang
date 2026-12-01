@@ -98,10 +98,10 @@ export function Island() {
   const canHalt = status.state === 'preparing' && status.can_halt;
   const pair = settings ? `${short(settings.source_language)} to ${short(settings.target_language)}` : '';
 
-  // Measured after every render, so any longer text widens the island. Unchanged, it does nothing.
+  // Text changes within a view are followed by shape.ts itself.
   useLayoutEffect(() => {
     shapeRef.current?.go(view);
-  });
+  }, [view]);
 
   const state = status.state;
   const mode = settings?.island_mode;
