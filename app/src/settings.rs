@@ -5,12 +5,11 @@ use openlang_core::{
     domain::Speakers,
     ports::{Descriptor, FieldKind, Options, SecretStore},
     registry::Registry,
-    session::{Choice, Plan},
+    session::{self, Choice, Plan},
 };
 use serde::{Deserialize, Serialize};
 
 use crate::placement::{Edge, Place};
-use std::time::Duration;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -324,7 +323,7 @@ impl Settings {
             language_hint: self.heard_language.clone(),
             target_language: self.target_language.clone(),
             allow_network: self.allow_network,
-            partial_interval: Duration::from_millis(250),
+            partial_interval: session::PARTIAL_INTERVAL,
             speakers: self.speakers,
         })
     }

@@ -23,6 +23,9 @@ pub struct Choice {
     pub options: Options,
 }
 
+/// How often partials are translated, unless a plan asks otherwise.
+pub const PARTIAL_INTERVAL: Duration = Duration::from_millis(250);
+
 #[derive(Debug, Clone)]
 pub struct Plan {
     pub sources: Vec<String>,

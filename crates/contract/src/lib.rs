@@ -15,7 +15,7 @@ use openlang_core::{
     ports::*,
     realtime::{self, AudioReader},
     registry::Registry,
-    session::{Choice, Plan, Session},
+    session::{Choice, PARTIAL_INTERVAL, Plan, Session},
 };
 
 /// 16 kHz mono speech made by macOS `say`.
@@ -487,7 +487,7 @@ fn play(engines: &Engines, job: &Job, samples: &[f32], stress: bool) -> (Instant
         language_hint,
         target_language: job.target.clone(),
         allow_network: false,
-        partial_interval: Duration::from_millis(250),
+        partial_interval: PARTIAL_INTERVAL,
         speakers: openlang_core::domain::Speakers::Off,
     };
     registry.stt.push(engines.stt.clone());
