@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { speakerLabel } from '../../shared/speakers';
 import type { Speakers, SubtitleShow, SubtitleStyle } from '../../shared/types';
 import { Segmented, Switch } from '../components/Controls';
-import { Group, Row } from '../components/Layout';
+import { Group, Row, Stack } from '../components/Layout';
 import { PlaceGrid } from '../components/PlaceGrid';
 import { Slider } from '../components/Slider';
 import { useStore } from '../useSettings';
@@ -85,7 +85,7 @@ function Preview(props: { size: number; show: SubtitleShow; backdrop: boolean; s
 }
 
 export function Subtitles() {
-  const { snapshot, settings: s, save, saveIn, report } = useStore();
+  const { snapshot, settings: s, save, saveIn } = useStore();
   // Separation needs a separator; the Rust side turns a saved 'separate' into 'labels' without one.
   const speakers = SPEAKERS.filter(([value]) => value !== 'separate' || snapshot.separates);
   // The size while the slider moves; the saved one otherwise, so a change from elsewhere shows.
@@ -97,7 +97,7 @@ export function Subtitles() {
     <>
       <Preview size={size} show={s.subtitle.show} backdrop={s.subtitle.backdrop} speakers={s.speakers} />
       <Group title="Look">
-        <div className="flex flex-col gap-2.5 px-4 pt-3.5 pb-4">
+        <Stack>
           <Slider
             label="Text size"
             min={11}
@@ -110,8 +110,8 @@ export function Subtitles() {
               setDragged(null);
             }}
           />
-        </div>
-        <div className="flex flex-col gap-2.5 px-4 pt-3.5 pb-4">
+        </Stack>
+        <Stack>
           <span className="text-sm font-medium">Show</span>
           <Segmented
             label="Show"
@@ -121,8 +121,8 @@ export function Subtitles() {
               saveSubtitle({ show: v });
             }}
           />
-        </div>
-        <div className="flex flex-col gap-2.5 px-4 pt-3.5 pb-4">
+        </Stack>
+        <Stack>
           <span className="text-sm font-medium">Speakers</span>
           <Segmented
             label="Speakers"
@@ -133,7 +133,7 @@ export function Subtitles() {
           <p className="text-[13px] leading-snug text-muted">
             {SPEAKERS.find(([value]) => value === s.speakers)?.[2]}
           </p>
-        </div>
+        </Stack>
         <Row
           title="Background blur"
           note="A see-through panel behind the text, easier to read on bright video."
@@ -152,7 +152,7 @@ export function Subtitles() {
         </Row>
       </Group>
       <Group title="Position">
-        <PlaceGrid window="caption" place={s.caption_place} onError={report} />
+        <PlaceGrid window="caption" place={s.caption_place} />
       </Group>
     </>
   );

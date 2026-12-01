@@ -14,7 +14,7 @@ const MODES: [IslandMode, string][] = [
 ];
 
 export function Controls() {
-  const { snapshot, settings: s, save, report } = useStore();
+  const { snapshot, settings: s, save } = useStore();
   const { trayName } = usePlatform();
   return (
     <>
@@ -31,7 +31,7 @@ export function Controls() {
         </Row>
       </Group>
       <Group title="Position">
-        <PlaceGrid window="island" place={s.island_place} onError={report} />
+        <PlaceGrid window="island" place={s.island_place} />
       </Group>
       <Group title="Shortcut">
         <InfoRow

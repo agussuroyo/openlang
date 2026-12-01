@@ -25,8 +25,8 @@ export function Group({ title, note, children }: { title?: string; note?: string
   );
 }
 
-const rowClass = 'relative flex min-h-14 w-full items-center gap-4 px-4 py-3 text-left';
-const hover = 'cursor-pointer [@media(hover:hover)]:hover:bg-fill-1';
+export const rowClass = 'relative flex min-h-14 w-full items-center gap-4 px-4 py-3 text-left';
+export const rowHover = 'cursor-pointer [@media(hover:hover)]:hover:bg-fill-1';
 
 export function Words({ title, note }: { title: string; note?: string | null }) {
   return (
@@ -40,7 +40,7 @@ export function Words({ title, note }: { title: string; note?: string | null }) 
 /** A label row makes the whole line clickable for its control. */
 export function Row({ title, note, children }: { title: string; note?: string | null; children: ReactNode }) {
   return (
-    <label className={`${rowClass} ${hover}`}>
+    <label className={`${rowClass} ${rowHover}`}>
       <Words title={title} note={note} />
       {children}
     </label>
@@ -71,12 +71,17 @@ export function LinkRow(props: {
   end?: ReactNode;
 }) {
   return (
-    <button type="button" className={`${rowClass} ${hover}`} onClick={props.onClick}>
+    <button type="button" className={`${rowClass} ${rowHover}`} onClick={props.onClick}>
       <Words title={props.title} note={props.note} />
       {props.end}
       <Icon name="chevron" className="text-muted" />
     </button>
   );
+}
+
+/** A control with its label above it, on its own lines inside a group. */
+export function Stack({ children }: { children: ReactNode }) {
+  return <div className="flex flex-col gap-2.5 px-4 pt-3.5 pb-4">{children}</div>;
 }
 
 /** A labelled control on its own lines, for engine options. */

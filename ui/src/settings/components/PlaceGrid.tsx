@@ -1,6 +1,7 @@
 // Where a floating window sits: nine spots on a small screen, or wherever it was dragged.
 import type { Edge, Floating, Place } from '../../shared/types';
 import { commands } from '../../shared/tauri';
+import { useStore } from '../useSettings';
 import { InfoRow } from './Layout';
 
 const EDGES: Edge[] = ['start', 'middle', 'end'];
@@ -11,8 +12,9 @@ const SPOTS = [
 ];
 const LABELS: Record<Floating, string> = { caption: 'Subtitle position', island: 'Controls position' };
 
-export function PlaceGrid(props: { window: Floating; place: Place; onError: (e: unknown) => void }) {
+export function PlaceGrid(props: { window: Floating; place: Place }) {
   const { place } = props;
+  const { report } = useStore();
   return (
     <InfoRow
       title="On screen"
@@ -36,7 +38,7 @@ export function PlaceGrid(props: { window: Floating; place: Place; onError: (e: 
                 aria-label={spot}
                 aria-pressed={on}
                 onClick={() => {
-                  commands.setPreset(props.window, h, v).catch(props.onError);
+                  commands.setPreset(props.window, h, v).catch(report);
                 }}
                 className="place relative rounded-[7px]"
               />

@@ -4,7 +4,7 @@ import type { Field as FieldInfo, ProviderInfo } from '../../shared/types';
 import { Icon } from '../../shared/icons';
 import { commands } from '../../shared/tauri';
 import { Badge, CommitInput, Select, Switch } from '../components/Controls';
-import { Field, Group, Row, Words } from '../components/Layout';
+import { Field, Group, Row, rowClass, rowHover, Words } from '../components/Layout';
 import { provider, readiness } from '../providers';
 import { useStore } from '../useSettings';
 
@@ -23,7 +23,7 @@ function EngineList({ title, kind, list }: { title: string; kind: Kind; list: Pr
           return (
             <label
               key={d.id}
-              className="relative flex min-h-14 w-full cursor-pointer items-center gap-4 px-4 py-3 text-left has-focus-visible:outline-2 has-focus-visible:-outline-offset-2 has-focus-visible:outline-text [@media(hover:hover)]:hover:bg-fill-1"
+              className={`${rowClass} ${rowHover} has-focus-visible:outline-2 has-focus-visible:-outline-offset-2 has-focus-visible:outline-text`}
             >
               <input
                 type="radio"
