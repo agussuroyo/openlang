@@ -99,8 +99,9 @@ pub fn stops_without_audio(stt: &dyn SpeechToText, job: &Job) {
 }
 
 /// A voice detector answers every frame, never takes music for a voice, and hears `speech`
-/// (when given) through music 6 dB under it. Returns the share of `speech`'s voiced frames heard.
-pub fn voice(detector: &dyn VoiceDetector, speech: Option<&[f32]>) -> f32 {
+/// (when given) through music 6 dB under it. Returns the share of `speech`'s voiced frames heard,
+/// `None` without speech.
+pub fn voice(detector: &dyn VoiceDetector, speech: Option<&[f32]>) -> Option<f32> {
     use openlang_core::voice::{FRAME, Framer, SPEAKING};
     make_ready(detector, &Job::default());
     let hear = |samples: &[f32]| {
@@ -120,9 +121,7 @@ pub fn voice(detector: &dyn VoiceDetector, speech: Option<&[f32]>) -> f32 {
     let music = soundtrack(RATE * 10);
     let taken = hear(&music).iter().filter(|c| **c >= SPEAKING).count();
     assert_eq!(taken, 0, "music taken for a voice");
-    let Some(speech) = speech else {
-        return 1.0;
-    };
+    let speech = speech?;
     let mixed = Talk::default().turn(speech, "", 0, 0.0).with_music(-6.0);
     let chances = hear(&mixed.samples);
     let voiced: Vec<bool> = speech.chunks(FRAME).map(|f| loudness(f) > 0.0).collect();
@@ -131,7 +130,7 @@ pub fn voice(detector: &dyn VoiceDetector, speech: Option<&[f32]>) -> f32 {
         .zip(&chances)
         .filter(|(v, c)| **v && **c >= SPEAKING)
         .count();
-    heard as f32 / voiced.iter().filter(|v| **v).count().max(1) as f32
+    Some(heard as f32 / voiced.iter().filter(|v| **v).count().max(1) as f32)
 }
 
 /// An enhancer returns every sample once and on time, lowers music by at least 10 dB, and keeps
