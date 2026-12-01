@@ -2,9 +2,11 @@ use std::{
     collections::VecDeque,
     sync::{
         Arc,
-        mpsc::{Receiver, Sender, SyncSender, TryRecvError, TrySendError, channel, sync_channel},
+        mpsc::{
+            Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError, TrySendError, channel,
+            sync_channel,
+        },
     },
-    thread::JoinHandle,
     time::Duration,
 };
 
@@ -29,6 +31,9 @@ const RETOLD: Duration = Duration::from_secs(3);
 const ACTIVE: f32 = 0.5;
 /// A voice's vector is taken from at most this much of one stretch.
 const LONGEST_PRINT: usize = SPEECH_RATE * 3;
+/// How long the end waits for each look still unanswered: one look's model calls, a first one
+/// slower.
+const LAST_LOOK: Duration = Duration::from_secs(1);
 
 /// Tells who talks: every `STEP` with speech, the overlap detector hears the last `WINDOW`, and
 /// each stretch of one voice of `NEW_VOICE` or more gets a speaker. Audio passes on at once;
@@ -46,11 +51,10 @@ pub struct SpeakerNode {
     looks: Option<SyncSender<Look>>,
     /// Looks the listener has not answered yet.
     asking: usize,
-    /// Windows the listener is done with, to fill again.
+    /// Windows the listener is done with, to fill again. Disconnected once the listener ended.
     spare: Option<Receiver<Vec<f32>>>,
     /// A window the busy listener did not take, to fill again.
     unsent: Vec<f32>,
-    listener: Option<JoinHandle<()>>,
     out: Option<Emitter>,
 }
 
@@ -73,7 +77,6 @@ impl SpeakerNode {
             asking: 0,
             spare: None,
             unsent: Vec::new(),
-            listener: None,
             out: None,
         }
     }
@@ -148,6 +151,21 @@ impl SpeakerNode {
         }
         Ok(())
     }
+
+    /// Waits for the listener to end while it answers each look within `LAST_LOOK`; true when
+    /// it did.
+    fn listener_ended(&mut self) -> bool {
+        let Some(spare) = self.spare.take() else {
+            return true;
+        };
+        loop {
+            match spare.recv_timeout(LAST_LOOK) {
+                Ok(_) => continue,
+                Err(RecvTimeoutError::Disconnected) => return true,
+                Err(RecvTimeoutError::Timeout) => return false,
+            }
+        }
+    }
 }
 
 impl Node for SpeakerNode {
@@ -167,12 +185,12 @@ impl Node for SpeakerNode {
         let (spare, done) = channel();
         let (overlap, embedder) = (self.overlap.clone(), self.embedder.clone());
         let emitter = out.clone();
-        self.listener = Some(std::thread::spawn(move || {
+        std::thread::spawn(move || {
             match Listener::open(overlap.as_ref(), embedder.as_ref(), emitter.clone(), spare) {
                 Ok(listener) => listener.run(&wanted),
                 Err(e) => emitter.report(e),
             }
-        }));
+        });
         self.looks = Some(looks);
         self.spare = Some(done);
         self.out = Some(out);
@@ -198,13 +216,16 @@ impl Node for SpeakerNode {
         self.since_look = 0;
         self.look()
     }
-    /// The last look waits for the listener, which answers within one model call.
+    /// The last look is waited for, though not a listener still opening its models: it ends
+    /// on its own, and nobody is told after the last look.
     fn finish(&mut self) -> Result<()> {
         if self.since_look > 0 {
             self.look()?;
         }
         self.looks = None;
-        self.listener.take().map(JoinHandle::join);
+        if !self.listener_ended() {
+            return Ok(());
+        }
         self.asking = 0;
         if self.spoke {
             return Ok(());
@@ -703,6 +724,35 @@ mod tests {
         let graph = graph.start(Arc::new(|_, _| {})).unwrap();
         assert!(began.elapsed() < Duration::from_millis(200), "{began:?}");
         graph.finish();
+    }
+
+    #[test]
+    fn stop_never_waits_for_the_voice_print_model_to_open() {
+        // As measured: the voice-print model takes 3 s to open.
+        let models = Arc::new(Models {
+            open: Duration::from_secs(3),
+            first: Duration::from_millis(70),
+            later: Duration::from_millis(70),
+        });
+        let mut graph = crate::graph::GraphBuilder::default();
+        graph
+            .root(Box::new(SpeakerNode::new(models.clone(), models)))
+            .unwrap();
+        let graph = graph.start(Arc::new(|_, _| {})).unwrap();
+        let input = graph.input();
+        for i in 0..16 {
+            input.emit(Packet::Audio(Arc::new(AudioChunk {
+                format: AudioFormat::SPEECH,
+                samples: vec![0.1; 512],
+                at: speech_duration(i * 512),
+                segment: None,
+                speech: Some(1.0),
+            })));
+        }
+        let stopping = std::time::Instant::now();
+        graph.finish();
+        let took = stopping.elapsed();
+        assert!(took < LAST_LOOK + Duration::from_millis(200), "{took:?}");
     }
 
     #[test]
