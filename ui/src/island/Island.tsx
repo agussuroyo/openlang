@@ -194,7 +194,7 @@ export function Island() {
   const progress = status.state === 'preparing' ? Math.max(0, Math.min(1, status.progress)) : 0;
   const model = status.state === 'preparing' ? status.name : '';
   const downloaded = download ? Math.max(0, Math.min(1, download.progress)) : 0;
-  const panelNote = download ? `Getting ${download.name} ${Math.round(downloaded * 100)}%` : note;
+  const panelNote = download ? `Getting ${download.name}` : note;
 
   return (
     <div ref={island} className="island" role="status" aria-live="polite">
@@ -233,7 +233,7 @@ export function Island() {
         {status.state === 'listening' && <Clock key={startedAt} since={startedAt} />}
       </Content>
       <Content name="panel" view={view} className="w-[286px]">
-        <Text title={pair} detail={panelNote} />
+        <Text title={pair} detail={panelNote} amount={download ? percent(downloaded) : undefined} />
         <IconButton label="History" icon="history" onClick={openHistory} />
         <IconButton label="Settings" icon="settings" onClick={openSettings} />
         <IconButton label="Stop" icon="stop" main onClick={() => void commands.stop()} />
@@ -241,7 +241,9 @@ export function Island() {
       <Content name="preparing" view={view} className="w-[224px]">
         <Ring progress={progress} />
         <Text title="Downloading model" detail={model} />
-        <span className="font-semibold text-live tabular-nums">{Math.round(progress * 100)}%</span>
+        <span className="font-semibold text-live tabular-nums" aria-live="off">
+          {percent(progress)}
+        </span>
       </Content>
       <Content name="error" view={view} className="w-[320px]">
         <Text title={problem?.title ?? ''} detail={problem?.detail ?? ''} warn />
@@ -296,12 +298,20 @@ function IconButton(props: {
   );
 }
 
-function Text({ title, detail, warn = false }: { title: string; detail: string; warn?: boolean }) {
+// The island is a live region: a percent that moves every 1 % is not read out each time.
+const percent = (progress: number) => `${Math.round(progress * 100)}%`;
+
+function Text(props: { title: string; detail: string; amount?: string; warn?: boolean }) {
+  const { title, detail, amount, warn = false } = props;
   return (
     <span className="min-w-0 flex-1 text-left leading-[1.3]">
       <b className={`block truncate ${warn ? 'text-warn' : ''}`}>{title}</b>
-      <span className="block truncate text-[11px] text-text-2" title={detail}>
+      <span
+        className="block truncate text-[11px] text-text-2"
+        title={amount ? `${detail} ${amount}` : detail}
+      >
         {detail}
+        {amount && <span aria-live="off"> {amount}</span>}
       </span>
     </span>
   );
