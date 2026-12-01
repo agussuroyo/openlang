@@ -41,7 +41,7 @@ export function differ(a: string | null, b: string | null): boolean {
 }
 
 // A sentence whose speaker is not told yet counts as said by whoever finished the sentence before it, so one
-// speaker's turn above and label never blink. The real speaker corrects it.
+// speaker's turn above never blinks. Only for choosing that turn: its label waits for the real speaker.
 function speakerOf(current: Segment, fresh: Segment[], mode: SubtitleShow): string | null {
   if (current.speaker !== null) return current.speaker;
   const before = fresh.find(
@@ -69,7 +69,12 @@ export function layout(segments: Iterable<Segment>, voices: number, now: number,
   const speaker = lane ? current.speaker : speakerOf(current, fresh, mode);
   const previous =
     lane ?? fresh.find((segment) => segment !== current && differ(speaker, segment.speaker)) ?? null;
-  const labelled = voices > 1 || speaker === YOU || previous?.speaker === YOU;
+  const labelled = voices > 1 || current.speaker === YOU || previous?.speaker === YOU;
   if (!labelled) return { current, previous, labels: { current: null, previous: null }, next };
-  return { current, previous, labels: { current: speaker, previous: previous?.speaker ?? null }, next };
+  return {
+    current,
+    previous,
+    labels: { current: current.speaker, previous: previous?.speaker ?? null },
+    next,
+  };
 }
