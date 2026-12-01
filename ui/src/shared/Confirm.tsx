@@ -34,12 +34,14 @@ export function Confirm(props: {
       </Button>
     );
 
+  // The caller shows its own failure; either way the question is over.
   const run = () => {
-    setBusy(true);
-    void props.onConfirm().finally(() => {
+    const done = () => {
       setBusy(false);
       setAsking(false);
-    });
+    };
+    setBusy(true);
+    props.onConfirm().then(done, done);
   };
   return (
     <span

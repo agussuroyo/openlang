@@ -44,7 +44,7 @@ export function History() {
       </Group>
       <Group note="History stays on this computer and is never sent anywhere.">
         <InfoRow title="Saved sessions" note="Read, copy or export what was said.">
-          <Button onClick={() => void commands.showHistory()}>Open History</Button>
+          <Button onClick={() => void commands.showHistory().catch(report)}>Open History</Button>
         </InfoRow>
         <InfoRow
           title="Delete all history"
