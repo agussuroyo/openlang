@@ -27,7 +27,7 @@ const MOST_GAIN: f32 = 1.5;
 const KEEP: Duration = Duration::from_secs(3);
 /// Separation this far behind real time stops for the rest of the session.
 const BEHIND: Duration = Duration::from_secs(1);
-/// A lifted piece later than this passes as it came: the mix to lane A, nothing to lane B.
+/// A lifted piece later than this passes as it came: the mix to lane A, silence to lane B.
 const LATEST: Duration = Duration::from_millis(150);
 
 fn seconds(samples: usize) -> Duration {
@@ -194,6 +194,7 @@ impl SeparateNode {
                 .late(self.began.elapsed(), end(&lifted.chunk) + delay, since);
             if late > LATEST {
                 self.send_a(&lifted.chunk, Packet::Audio(lifted.chunk.clone()))?;
+                self.quiet_b(&lifted.chunk)?;
                 continue;
             }
             let speech = lifted.chunk.speech;
@@ -592,5 +593,101 @@ mod tests {
         assert!(a.talkers.is_empty() && b.talkers.is_empty());
         assert_eq!(second(&[talker(1)]), None);
         assert_eq!(second(&[talker(1), talker(2)]), Some(&talker(2)));
+    }
+
+    /// Gives the mix back as the voice, at once, but its first call takes `SLOW_ONCE`.
+    struct SlowOnce;
+    const SLOW_ONCE: Duration = Duration::from_millis(300);
+    impl Provider for SlowOnce {
+        fn descriptor(&self) -> &Descriptor {
+            unimplemented!()
+        }
+        fn location(&self, _: &Options) -> Location {
+            Location::OnDevice
+        }
+        fn languages(&self) -> Languages {
+            unimplemented!()
+        }
+        fn readiness(&self, _: &Job) -> Readiness {
+            Readiness::Ready
+        }
+        fn prepare(&self, _: &Job, _: &dyn Fn(f32)) -> Result<()> {
+            Ok(())
+        }
+    }
+    impl VoiceSeparator for SlowOnce {
+        fn open(&self, _: &[f32]) -> Result<Box<dyn SeparatorSession>> {
+            Ok(Box::new(SlowOnceSession(true)))
+        }
+    }
+    struct SlowOnceSession(bool);
+    impl SeparatorSession for SlowOnceSession {
+        fn extract(&mut self, samples: &[f32]) -> Result<Vec<f32>> {
+            if std::mem::replace(&mut self.0, false) {
+                std::thread::sleep(SLOW_ONCE);
+            }
+            Ok(samples.to_vec())
+        }
+        fn delay(&self) -> usize {
+            0
+        }
+    }
+
+    /// Where each chunk of one lane begins and ends.
+    struct Lane(Arc<std::sync::Mutex<Vec<(Duration, Duration)>>>);
+    impl Node for Lane {
+        fn name(&self) -> String {
+            "lane".into()
+        }
+        fn accepts(&self) -> &'static [PacketKind] {
+            &[PacketKind::Audio]
+        }
+        fn emits(&self) -> &'static [PacketKind] {
+            &[]
+        }
+        fn handle(&mut self, packet: Packet) -> Result<()> {
+            if let Packet::Audio(chunk) = packet {
+                self.0.lock().unwrap().push((chunk.at, end(&chunk)));
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn lane_b_loses_no_time_when_lifted_audio_comes_too_late() {
+        let mut graph = crate::graph::GraphBuilder::default();
+        let separate = graph
+            .root(Box::new(SeparateNode::new(Arc::new(SlowOnce))))
+            .unwrap();
+        let (a, b) = (Lane(Arc::default()), Lane(Arc::default()));
+        let (a_lane, b_lane) = (a.0.clone(), b.0.clone());
+        graph
+            .add_from(Box::new(a), &[separate.output(LANE_A)])
+            .unwrap();
+        graph
+            .add_from(Box::new(b), &[separate.output(LANE_B)])
+            .unwrap();
+        let graph = graph.start(Arc::new(|_, _| {})).unwrap();
+        let input = graph.input();
+        // In real time; the first lift is so slow its audio passes as it came.
+        const FRAME: usize = 512;
+        for i in 0..30 {
+            input.emit(Packet::Audio(frame(i * FRAME, tone(330.0, FRAME))));
+            if i == 9 {
+                input.emit(Packet::Talkers(Arc::new(Talkers {
+                    from: Duration::ZERO,
+                    to: seconds(FRAME * 10),
+                    talkers: vec![talker(1), talker(2)],
+                })));
+            }
+            std::thread::sleep(seconds(FRAME));
+        }
+        graph.finish();
+        let (a, b) = (a_lane.lock().unwrap(), b_lane.lock().unwrap());
+        assert_eq!(b.first().map(|c| c.0), Some(Duration::ZERO), "{b:?}");
+        for pair in b.windows(2) {
+            assert_eq!(pair[0].1, pair[1].0, "lane B lost time: {b:?}");
+        }
+        assert_eq!(b.last().map(|c| c.1), a.last().map(|c| c.1));
     }
 }
