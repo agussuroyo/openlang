@@ -135,11 +135,16 @@ impl Queue {
     }
 }
 
+struct Target {
+    output: usize,
+    accepts: &'static [PacketKind],
+    queue: Arc<Queue>,
+}
+
 #[derive(Clone)]
 pub struct Emitter {
     name: Arc<str>,
-    /// Output, what the target accepts, its queue.
-    targets: Arc<[(usize, &'static [PacketKind], Arc<Queue>)]>,
+    targets: Arc<[Target]>,
     reporter: Reporter,
 }
 
@@ -151,9 +156,9 @@ impl Emitter {
 
     /// Sends to the nodes added on `output` of this one.
     pub fn emit_on(&self, output: usize, packet: Packet) {
-        for (on, accepts, queue) in self.targets.iter() {
-            if *on == output && accepts.contains(&packet.kind()) {
-                queue.push(packet.clone());
+        for target in self.targets.iter() {
+            if target.output == output && target.accepts.contains(&packet.kind()) {
+                target.queue.push(packet.clone());
             }
         }
     }
@@ -163,8 +168,8 @@ impl Emitter {
     }
 
     fn close(&self) {
-        for (_, _, queue) in self.targets.iter() {
-            queue.close_input();
+        for target in self.targets.iter() {
+            target.queue.close_input();
         }
     }
 }
@@ -278,7 +283,11 @@ impl GraphBuilder {
             name: name.into(),
             targets: targets
                 .iter()
-                .map(|&(t, output)| (output, accepts[t], queues[t].clone()))
+                .map(|&(t, output)| Target {
+                    output,
+                    accepts: accepts[t],
+                    queue: queues[t].clone(),
+                })
                 .collect(),
             reporter: reporter.clone(),
         };
