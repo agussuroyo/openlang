@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use crate::{
     Error, Result,
-    domain::{AudioChunk, AudioFormat, Origin, SessionEvent},
+    domain::{AudioChunk, AudioFormat, Origin, SessionEvent, Speaker},
     realtime::AudioReader,
 };
 
@@ -127,6 +127,9 @@ pub trait SpeechToText: Provider {
 
 pub trait SttSession: Send {
     fn push(&mut self, chunk: &AudioChunk) -> Result<()>;
+    /// Who talks from `at` on, an offset like `SttUpdate::start`. A recognizer that cuts the
+    /// stream ends an utterance there; others need not care.
+    fn talker(&mut self, _at: Duration, _speaker: Speaker) {}
     /// Returns after the last final update was delivered.
     fn finish(&mut self) -> Result<()>;
 }
