@@ -209,9 +209,13 @@ impl Engine {
         if let Some(voice) = &self.registry.voice {
             let _ = self.prepare(voice.as_ref(), &Job::default());
         }
+        let tells_apart = self.tells_voices_apart(&plan);
+        if !tells_apart && !self.fetching_speakers.load(SeqCst) {
+            // A failed download shown earlier no longer matters.
+            self.show_download(None);
+        }
         // Never waited for: captions start unlabelled, and the session reopens once they are here.
-        let speakers_waiting =
-            self.tells_voices_apart(&plan) && self.speakers_missing(plan.speakers);
+        let speakers_waiting = tells_apart && self.speakers_missing(plan.speakers);
         self.speakers_waiting.store(speakers_waiting, SeqCst);
         if speakers_waiting {
             plan.speakers = Speakers::Off;
