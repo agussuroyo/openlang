@@ -46,13 +46,6 @@ pub struct Download {
     pub error: Option<Error>,
 }
 
-/// Whether a reopened session goes on saving into the history file of the one before.
-#[derive(Clone, Copy)]
-enum Conversation {
-    New,
-    Same,
-}
-
 pub struct Engine {
     pub registry: Registry,
     pub secrets: Box<dyn SecretStore>,
@@ -156,20 +149,22 @@ impl Engine {
         let _ = self.app.emit("status", status);
     }
 
+    /// A Start begins a new conversation, with its own history file. A reopen keeps the file.
     pub fn start(&self) -> Result<()> {
-        self.start_locked(&mut lock(&self.session), Conversation::New)
+        let mut session = lock(&self.session);
+        if session.is_some() {
+            return Ok(());
+        }
+        *lock(&self.history_file) = None;
+        self.start_locked(&mut session)
     }
 
-    fn start_locked(
-        &self,
-        session: &mut Option<Session>,
-        conversation: Conversation,
-    ) -> Result<()> {
+    fn start_locked(&self, session: &mut Option<Session>) -> Result<()> {
         if session.is_some() {
             return Ok(());
         }
         self.set_status(Status::Starting);
-        match self.open(conversation) {
+        match self.open() {
             Ok(s) => {
                 *session = Some(s);
                 self.set_status(Status::Listening);
@@ -184,7 +179,7 @@ impl Engine {
         }
     }
 
-    fn open(&self, conversation: Conversation) -> Result<Session> {
+    fn open(&self) -> Result<Session> {
         let settings = self.settings();
         let mut plan = settings.plan(&self.registry, self.secrets.as_ref())?;
         let job = |options: &openlang_core::ports::Options| Job {
@@ -226,7 +221,7 @@ impl Engine {
             Arc::new(Windows(self.app.clone())),
             Arc::new(HeardLanguage(self.heard.clone())),
         ];
-        let file = self.history_file(conversation);
+        let file = self.history_file();
         sinks.push(Arc::new(history::writer(
             &self.app,
             self.history.clone(),
@@ -236,13 +231,8 @@ impl Engine {
         Session::start(&self.registry, &plan, sinks, &[])
     }
 
-    fn history_file(&self, conversation: Conversation) -> u64 {
-        let mut file = lock(&self.history_file);
-        let kept = match conversation {
-            Conversation::New => None,
-            Conversation::Same => *file,
-        };
-        *file.insert(kept.unwrap_or_else(history::now_ms))
+    fn history_file(&self) -> u64 {
+        *lock(&self.history_file).get_or_insert_with(history::now_ms)
     }
 
     pub fn detector(&self) -> Option<&dyn Provider> {
@@ -311,12 +301,12 @@ impl Engine {
         if self.speakers_missing(level) {
             return Ok(());
         }
-        self.reopen(Conversation::Same)
+        self.reopen()
     }
 
     /// Stops and starts a running session under one lock, so it is built again from the settings
-    /// and models. A Stop asked for meanwhile wins.
-    fn reopen(&self, conversation: Conversation) -> Result<()> {
+    /// and models, and goes on saving into the same history file. A Stop asked for meanwhile wins.
+    fn reopen(&self) -> Result<()> {
         let mut session = lock(&self.session);
         if session.is_none() {
             return Ok(());
@@ -327,7 +317,7 @@ impl Engine {
         let started = if stop_asked() {
             Ok(())
         } else {
-            self.start_locked(&mut session, conversation)
+            self.start_locked(&mut session)
         };
         if stop_asked() {
             self.stop_locked(&mut session);
@@ -413,7 +403,7 @@ impl Engine {
             windows::backdrop(&self.app, new.subtitle.backdrop);
         }
         if old.pipeline_differs(&new) {
-            self.reopen(Conversation::New)?;
+            self.reopen()?;
         }
         Ok(())
     }
