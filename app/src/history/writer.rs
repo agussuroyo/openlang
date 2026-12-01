@@ -67,7 +67,10 @@ impl<F: Fn(u64, &Entry)> Session<F> {
     fn run(mut self, inbox: &mpsc::Receiver<EventBody>) {
         loop {
             match inbox.recv_timeout(CHECK) {
-                Ok(EventBody::Started(info)) => self.started_at = Some(info.started_at_unix_ms),
+                Ok(EventBody::Started(info)) => {
+                    self.started_at = Some(info.started_at_unix_ms);
+                    self.lines = Utterances::new(info.told_apart);
+                }
                 Ok(EventBody::Ended { .. }) | Err(RecvTimeoutError::Disconnected) => break,
                 Ok(body) => {
                     let line = self.lines.accept(&body, self.clock.elapsed());

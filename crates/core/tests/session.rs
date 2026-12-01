@@ -1584,3 +1584,28 @@ fn separation_too_slow_for_real_time_stops_once_and_captions_go_on() {
     let spoken = spoken(&rec);
     assert!(spoken.iter().any(|t| t.text == "one two"), "{spoken:?}");
 }
+
+/// Which sources the session says it tells apart, for `speakers`.
+fn told_apart(speakers: Speakers) -> Vec<Origin> {
+    let rec = Arc::new(Recorder::default());
+    let mut p = plan(&["tones"], &["good"]);
+    p.sources = vec!["recording".into()];
+    p.speakers = speakers;
+    let slow = Slow {
+        overlap: Duration::ZERO,
+        separator: Duration::ZERO,
+    };
+    let registry = speakers_registry(two_at_once(), slow);
+    let s = Session::start(&registry, &p, vec![rec.clone()], &[]).unwrap();
+    s.stop();
+    match rec.events().into_iter().next() {
+        Some(EventBody::Started(info)) => info.told_apart,
+        other => panic!("first event {other:?}"),
+    }
+}
+
+#[test]
+fn the_session_says_which_sources_get_a_speaker() {
+    assert_eq!(told_apart(Speakers::Labels), [Origin::System]);
+    assert!(told_apart(Speakers::Off).is_empty());
+}

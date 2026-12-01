@@ -6,12 +6,12 @@ use std::{
     time::Duration,
 };
 
-use crate::domain::{EventBody, SegmentId, Speaker, Transcript, Translation};
+use crate::domain::{EventBody, Origin, Segment, SegmentId, Speaker, Transcript, Translation};
 
 /// How long a final transcript waits for its translation before it is kept without one.
 pub const WAIT: Duration = Duration::from_secs(5);
-/// How long a line with words and translation waits for its speaker: a voice is known only after
-/// some of its speech, and the final is told again once it is.
+/// How long a line with words and translation waits for its speaker when its voice is told apart:
+/// a voice is known only after some of its speech, and the final is told again once it is.
 pub const SPEAKER_WAIT: Duration = Duration::from_secs(2);
 /// Finished segments remembered, so words told again never make a second line.
 const FINISHED_KEPT: usize = 64;
@@ -33,13 +33,16 @@ struct Pending {
     translation: Option<String>,
     speaker: Option<Speaker>,
     since: Duration,
+    /// Its voice is told apart, so a speaker may still come.
+    speaker_may_come: bool,
 }
 
 impl Pending {
     fn complete(&self, now: Duration) -> bool {
-        let speaker_known =
-            self.speaker.is_some() || now.saturating_sub(self.since) >= SPEAKER_WAIT;
-        self.transcript.is_some() && self.translation.is_some() && speaker_known
+        let speaker_settled = self.speaker.is_some()
+            || !self.speaker_may_come
+            || now.saturating_sub(self.since) >= SPEAKER_WAIT;
+        self.transcript.is_some() && self.translation.is_some() && speaker_settled
     }
 
     fn line(self) -> Option<Line> {
@@ -58,9 +61,19 @@ impl Pending {
 pub struct Utterances {
     pending: HashMap<SegmentId, Pending>,
     finished: VecDeque<SegmentId>,
+    /// Sources whose lines wait for a speaker; without any, every line finishes at once.
+    told_apart: Vec<Origin>,
 }
 
 impl Utterances {
+    /// Lines from `told_apart` wait up to `SPEAKER_WAIT` for a speaker; `SessionInfo::told_apart`.
+    pub fn new(told_apart: Vec<Origin>) -> Self {
+        Self {
+            told_apart,
+            ..Self::default()
+        }
+    }
+
     /// Takes one event; returns the line it finished, if any. Partials and what comes again
     /// about a finished line are ignored.
     pub fn accept(&mut self, body: &EventBody, now: Duration) -> Option<Line> {
@@ -84,7 +97,7 @@ impl Utterances {
             return None;
         }
         let id = t.segment.id;
-        let pending = self.entry(id, now);
+        let pending = self.entry(&t.segment, now);
         pending.speaker = t.segment.speaker.or(pending.speaker);
         if pending.transcript.is_none() {
             pending.since = now;
@@ -95,7 +108,7 @@ impl Utterances {
 
     fn translation(&mut self, t: &Translation, now: Duration) -> Option<Line> {
         let id = t.segment.id;
-        let pending = self.entry(id, now);
+        let pending = self.entry(&t.segment, now);
         pending.speaker = t.segment.speaker.or(pending.speaker);
         pending.translation = Some(t.text.clone());
         self.finish(id, now)
@@ -120,9 +133,11 @@ impl Utterances {
         Some(line)
     }
 
-    fn entry(&mut self, id: SegmentId, now: Duration) -> &mut Pending {
-        self.pending.entry(id).or_insert_with(|| Pending {
+    fn entry(&mut self, segment: &Segment, now: Duration) -> &mut Pending {
+        let speaker_may_come = self.told_apart.contains(&segment.origin);
+        self.pending.entry(segment.id).or_insert_with(|| Pending {
             since: now,
+            speaker_may_come,
             ..Pending::default()
         })
     }
@@ -156,7 +171,6 @@ fn sorted(mut lines: Vec<Line>) -> Vec<Line> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{Origin, Segment};
 
     fn segment(id: SegmentId, is_final: bool, start: u64) -> Segment {
         Segment {
@@ -199,6 +213,11 @@ mod tests {
 
     const fn secs(s: u64) -> Duration {
         Duration::from_secs(s)
+    }
+
+    /// A session that tells the voices of system audio apart.
+    fn telling_apart() -> Utterances {
+        Utterances::new(vec![Origin::System])
     }
 
     #[test]
@@ -276,7 +295,7 @@ mod tests {
 
     #[test]
     fn a_line_waits_for_its_speaker_told_again_and_is_never_doubled() {
-        let mut u = Utterances::default();
+        let mut u = telling_apart();
         let id = SegmentId::new();
         assert_eq!(u.accept(&unknown(said(id, "Hello", true)), secs(0)), None);
         assert_eq!(u.accept(&unknown(translated(id, "Halo")), secs(0)), None);
@@ -290,7 +309,7 @@ mod tests {
 
     #[test]
     fn a_speaker_not_known_in_time_is_left_out() {
-        let mut u = Utterances::default();
+        let mut u = telling_apart();
         let id = SegmentId::new();
         u.accept(&unknown(said(id, "Hello", true)), secs(10));
         u.accept(&unknown(translated(id, "Halo")), secs(10));
@@ -300,5 +319,34 @@ mod tests {
         assert_eq!(lines[0].speaker, None);
         assert_eq!(u.accept(&said(id, "Hello", true), secs(13)), None);
         assert!(u.drain().is_empty());
+    }
+
+    #[test]
+    fn without_telling_voices_apart_a_line_never_waits_for_a_speaker() {
+        let mut u = Utterances::default();
+        let id = SegmentId::new();
+        u.accept(&unknown(said(id, "Hello", true)), secs(0));
+        let line = u.accept(&unknown(translated(id, "Halo")), secs(0)).unwrap();
+        assert_eq!(line.speaker, None);
+    }
+
+    #[test]
+    fn a_source_not_told_apart_never_waits_for_a_speaker() {
+        let mut u = Utterances::new(vec![Origin::Microphone]);
+        let id = SegmentId::new();
+        u.accept(&unknown(said(id, "Hello", true)), secs(0));
+        assert!(
+            u.accept(&unknown(translated(id, "Halo")), secs(0))
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn a_line_whose_speaker_is_known_finishes_at_once() {
+        let mut u = telling_apart();
+        let id = SegmentId::new();
+        u.accept(&said(id, "Hello", true), secs(0));
+        let line = u.accept(&translated(id, "Halo"), secs(0)).unwrap();
+        assert_eq!(line.speaker, Some(Speaker::Person { number: 1 }));
     }
 }

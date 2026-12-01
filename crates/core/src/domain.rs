@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 /// Bump when a serialized event changes shape, so stored history stays readable.
-pub const EVENT_SCHEMA: u32 = 4;
+pub const EVENT_SCHEMA: u32 = 5;
 
 macro_rules! id {
     ($name:ident) => {
@@ -223,4 +223,6 @@ pub struct SessionInfo {
     pub target_language: String,
     pub stt: Vec<String>,
     pub translators: Vec<String>,
+    /// Sources whose voices are told apart, so their lines may still get a speaker.
+    pub told_apart: Vec<Origin>,
 }

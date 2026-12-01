@@ -104,20 +104,29 @@ impl Speech {
     }
 }
 
+/// How much work goes into telling the voices of `origin` apart. The only place that reads
+/// `Plan::speakers`.
+fn speaker_level(registry: &Registry, plan: &Plan, origin: Origin) -> Speakers {
+    let models = registry.overlap.is_some() && registry.embedder.is_some();
+    // The microphone's user is known without listening.
+    if !models || Speaker::of(origin).is_some() {
+        return Speakers::Off;
+    }
+    plan.speakers
+}
+
 /// Where each speech lane starts after `voice`, from how much work goes into telling voices
-/// apart. The only place that reads `Plan::speakers`.
+/// apart.
 fn speech_lanes(
     b: &mut GraphBuilder,
     registry: &Registry,
     level: Speakers,
-    origin: Origin,
     voice: NodeId,
 ) -> Result<Vec<Port>> {
     let (Some(overlap), Some(embedder)) = (&registry.overlap, &registry.embedder) else {
         return Ok(vec![voice.into()]);
     };
-    // The microphone's user is known without listening.
-    if level == Speakers::Off || Speaker::of(origin).is_some() {
+    if level == Speakers::Off {
         return Ok(vec![voice.into()]);
     }
     let speakers = b.add(
@@ -213,6 +222,11 @@ impl Session {
                 target_language: plan.target_language.clone(),
                 stt: plan.stt.iter().map(|c| c.id.clone()).collect(),
                 translators: plan.translators.iter().map(|c| c.id.clone()).collect(),
+                told_apart: sources
+                    .iter()
+                    .map(|s| s.origin())
+                    .filter(|&o| speaker_level(registry, plan, o) != Speakers::Off)
+                    .collect(),
             }),
         );
         let speech = Speech {
@@ -247,7 +261,12 @@ impl Session {
             };
             let voice = b.add(Box::new(VoiceNode::new(registry.voice.clone())), &[audio])?;
             let mut lanes = Vec::new();
-            for from in speech_lanes(&mut b, registry, plan.speakers, origin, voice)? {
+            for from in speech_lanes(
+                &mut b,
+                registry,
+                speaker_level(registry, plan, origin),
+                voice,
+            )? {
                 lanes.push(speech.lane(&mut b, from, origin, &session.sinks, session.id)?);
             }
             let (transcript, translation) = lanes[0];
