@@ -18,9 +18,13 @@ pub use transform::TransformNode;
 pub use translate::TranslateNode;
 pub use voice::VoiceNode;
 
-use crate::{Error, Result, graph::Emitter};
+use crate::{Error, Result};
 
-fn started(out: &Option<Emitter>) -> Result<&Emitter> {
-    out.as_ref()
-        .ok_or_else(|| Error::Graph("node used before start".into()))
+/// What `Node::start` sets, or an error when it was not called.
+fn started<T>(value: &Option<T>) -> Result<&T> {
+    value.as_ref().ok_or_else(not_started)
+}
+
+fn not_started() -> Error {
+    Error::Graph("node used before start".into())
 }

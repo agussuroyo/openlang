@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::{started, voice::Marker};
+use super::{not_started, started, voice::Marker};
 use crate::{
     Error, Result,
     clock::{Clock, Feed, Inbox},
@@ -294,7 +294,7 @@ impl SeparateNode {
             .opener
             .get_or_insert_with(|| Opener::start(self.separator.clone(), &self.clock));
         if opener.asks.send(ask).is_err() {
-            return self.give_up(Error::Graph("voice separation stopped".into()));
+            return self.stopped();
         }
         self.opening = Some(Opening {
             ask: self.asked,
@@ -627,9 +627,7 @@ impl SeparateNode {
     }
 
     fn lane_b(&mut self) -> Result<&mut Marker> {
-        self.lane_b
-            .as_mut()
-            .ok_or_else(|| Error::Graph("node used before start".into()))
+        self.lane_b.as_mut().ok_or_else(not_started)
     }
 
     /// The voice lifted for `speaker`, or silence once that voice is known to have stopped.

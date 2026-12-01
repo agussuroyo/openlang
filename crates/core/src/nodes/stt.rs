@@ -185,10 +185,7 @@ impl SttNode {
     /// Tries providers in order until one opens; each failure is reported.
     fn open_first(&mut self) -> Result<()> {
         let out = started(&self.out)?.clone();
-        let output = self
-            .output
-            .clone()
-            .ok_or_else(|| Error::Graph("node used before start".into()))?;
+        let output = started(&self.output)?.clone();
         let mut last = Error::Config("no speech recognizer selected".into());
         for (provider, job) in &self.providers {
             match self.open(provider, job, output.clone()) {
