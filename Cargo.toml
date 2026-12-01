@@ -16,6 +16,7 @@ openlang-audio-coreaudio = { path = "crates/audio-coreaudio" }
 openlang-audio-cpal = { path = "crates/audio-cpal" }
 openlang-audio-dialogue = { path = "crates/audio-dialogue" }
 openlang-audio-dsp = { path = "crates/audio-dsp" }
+openlang-audio-speakers = { path = "crates/audio-speakers" }
 openlang-contract = { path = "crates/contract" }
 openlang-models = { path = "crates/models" }
 openlang-provider-openai = { path = "crates/provider-openai" }
@@ -53,9 +54,21 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.tract-core]
 opt-level = 3
+debug-assertions = false
 [profile.dev.package.tract-linalg]
 opt-level = 3
+debug-assertions = false
 [profile.dev.package.tract-data]
+opt-level = 3
+debug-assertions = false
+# Speaker models load and optimize through these; unoptimized a load takes 10 s.
+[profile.dev.package.tract-hir]
+opt-level = 3
+[profile.dev.package.tract-onnx]
+opt-level = 3
+[profile.dev.package.tract-onnx-opl]
+opt-level = 3
+[profile.dev.package.tract-nnef]
 opt-level = 3
 [profile.dev.package.ndarray]
 opt-level = 3

@@ -3304,6 +3304,7 @@ dependencies = [
  "openlang-audio-cpal",
  "openlang-audio-dialogue",
  "openlang-audio-dsp",
+ "openlang-audio-speakers",
  "openlang-core",
  "openlang-provider-apple",
  "openlang-provider-bergamot",
@@ -3357,6 +3358,17 @@ version = "0.1.0"
 dependencies = [
  "openlang-core",
  "rubato",
+]
+
+[[package]]
+name = "openlang-audio-speakers"
+version = "0.1.0"
+dependencies = [
+ "openlang-contract",
+ "openlang-core",
+ "openlang-models",
+ "rustfft",
+ "tract-onnx",
 ]
 
 [[package]]
