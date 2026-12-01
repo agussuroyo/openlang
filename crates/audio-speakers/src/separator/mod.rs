@@ -55,7 +55,10 @@ impl Kind for Separator {
             &Self::FILES[0].path(directory),
             &Self::FILES[1].path(directory),
         )?);
-        Lift::new(&model, &[0.0; ENROLLMENT])?.extract(&[0.0; 2 * ADVANCE], &mut Vec::new())?;
+        let mut warm = Lift::new(&model, &[0.0; ENROLLMENT])?;
+        // Not live lifting: the loading thread keeps its priority.
+        warm.raised = true;
+        warm.extract(&[0.0; 2 * ADVANCE], &mut Vec::new())?;
         Ok(model)
     }
 }
@@ -85,7 +88,7 @@ struct Lift {
     weight: Vec<f32>,
     skip: usize,
     ready: VecDeque<f32>,
-    /// The calling thread runs at high priority once it separates.
+    /// The thread lifting live runs at high priority from its first call.
     raised: bool,
 }
 
