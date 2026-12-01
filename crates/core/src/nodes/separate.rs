@@ -259,7 +259,7 @@ impl SeparateNode {
 
     /// Starts loading the separator once a second voice is known, before it talks over the first.
     fn warm(&mut self, said: &Talkers) {
-        if self.opener.is_some() {
+        if self.opener.is_some() || self.gave_up {
             return;
         }
         for talker in &said.talkers {
@@ -549,9 +549,10 @@ impl SeparateNode {
         Ok(())
     }
 
-    /// Reported once; what was being separated passes as it came.
+    /// Reported once; what was being separated passes as it came. The model loaded is let go.
     fn give_up(&mut self, error: Error) -> Result<()> {
         self.gave_up = true;
+        self.opener = None;
         started(&self.out)?.report(error);
         self.drop_opening()?;
         self.pass_waiting()
@@ -1446,6 +1447,58 @@ mod tests {
         assert_eq!(nodes, ["separate"]);
         assert_no_time_lost(&a);
         assert_eq!(a.last().map(|c| c.end), Some(speech_duration(30 * FRAME)));
+    }
+
+    /// Loads, though no voice opens; tells when the model loaded is let go.
+    struct Unopened(Arc<std::sync::Mutex<Option<Instant>>>);
+    struct Loaded(Arc<std::sync::Mutex<Option<Instant>>>);
+    impl Drop for Loaded {
+        fn drop(&mut self) {
+            *self.0.lock().unwrap() = Some(Instant::now());
+        }
+    }
+    impl Provider for Unopened {
+        fn descriptor(&self) -> &Descriptor {
+            unimplemented!()
+        }
+        fn location(&self, _: &Options) -> Location {
+            Location::OnDevice
+        }
+        fn languages(&self) -> Languages {
+            unimplemented!()
+        }
+        fn readiness(&self, _: &Job) -> Readiness {
+            Readiness::Ready
+        }
+        fn prepare(&self, _: &Job, _: &dyn Fn(f32)) -> Result<()> {
+            Ok(())
+        }
+    }
+    impl VoiceSeparator for Unopened {
+        fn warm(&self) -> Result<Warm> {
+            Ok(Box::new(Loaded(self.0.clone())))
+        }
+        fn open(&self, _: &[f32]) -> Result<Box<dyn SeparatorSession>> {
+            Err(Error::Provider("no voice".into()))
+        }
+    }
+
+    #[test]
+    fn the_model_is_let_go_once_separation_gives_up() {
+        let unopened = Unopened(Arc::default());
+        let let_go = unopened.0.clone();
+        // Two voices again after giving up load nothing.
+        let told = [(9, said(0, 10, &[1, 2])), (29, said(10, 30, &[1, 2]))];
+        let (_, _, reports) = play_paused(unopened, 40, &told, None);
+        let [(_, gave_up)] = &reports[..] else {
+            panic!("{reports:?}")
+        };
+        let let_go = let_go.lock().unwrap().expect("the model stays loaded");
+        assert!(
+            let_go <= *gave_up + NOISE,
+            "let go {:?} late",
+            let_go - *gave_up
+        );
     }
 
     #[test]
