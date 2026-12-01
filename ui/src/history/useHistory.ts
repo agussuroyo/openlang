@@ -28,22 +28,28 @@ export function useHistory() {
   const chosen = useRef<string | null>(null);
   // Lines saved while the chosen session is being read; added once the read is done.
   const arrived = useRef<HistoryLine[]>([]);
+  // Set at once by `open`, so a line that comes before the next render is not lost.
+  const loading = useRef(false);
 
   const open = useCallback((id: string | null) => {
     chosen.current = id;
     arrived.current = [];
     setSelected(id);
+    loading.current = id !== null;
     if (!id) return;
     setLines({ state: 'loading' });
     commands.historyRead(id).then(
       (read) => {
         if (chosen.current !== id) return;
+        loading.current = false;
         const extra = arrived.current.filter((l) => !read.some((r) => same(r, l)));
         arrived.current = [];
         setLines({ state: 'ready', lines: extra.reduce(inOrder, read) });
       },
       (e: unknown) => {
-        if (chosen.current === id) setLines({ state: 'error', detail: detail(e) });
+        if (chosen.current !== id) return;
+        loading.current = false;
+        setLines({ state: 'error', detail: detail(e) });
       },
     );
   }, []);
@@ -85,7 +91,7 @@ export function useHistory() {
         ) ?? null,
     );
     if (session !== chosen.current) return;
-    if (lines.state === 'loading') arrived.current.push(line);
+    if (loading.current) arrived.current.push(line);
     else setLines((l) => (l.state === 'ready' ? { ...l, lines: inOrder(l.lines, line) } : l));
   };
 
