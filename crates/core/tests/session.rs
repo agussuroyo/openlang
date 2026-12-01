@@ -1225,3 +1225,345 @@ fn a_broken_enhancer_is_reported_once_and_the_audio_goes_on() {
     assert_eq!(seen, ["enhance"]);
     assert_eq!(joined(&chunks), audio);
 }
+
+const RATE: usize = 16_000;
+/// Two voices as two tones, each a whole number of cycles in a frame and in a separator block.
+const ONE_HZ: f32 = 500.0;
+const TWO_HZ: f32 = 1250.0;
+
+fn wave(i: usize, hz: f32, f: fn(f32) -> f32) -> f32 {
+    f(i as f32 * hz * std::f32::consts::TAU / RATE as f32)
+}
+
+/// How strong the tone at `hz` is in `samples`, whatever its phase: half its amplitude.
+fn tone_in(samples: &[f32], hz: f32) -> f32 {
+    let along = |f| -> f32 {
+        samples
+            .iter()
+            .enumerate()
+            .map(|(i, s)| s * wave(i, hz, f))
+            .sum()
+    };
+    let (sine, cosine) = (along(f32::sin), along(f32::cos));
+    (sine * sine + cosine * cosine).sqrt() / samples.len().max(1) as f32
+}
+
+fn talks(samples: &[f32], hz: f32) -> bool {
+    tone_in(samples, hz) > 0.02
+}
+
+/// Voice one and voice two talking in the given stretches of seconds.
+fn conversation(one: &[(f32, f32)], two: &[(f32, f32)], length: f32) -> Vec<f32> {
+    let within =
+        |at: f32, stretches: &[(f32, f32)]| stretches.iter().any(|&(f, t)| f <= at && at < t);
+    (0..(length * RATE as f32) as usize)
+        .map(|i| {
+            let at = i as f32 / RATE as f32;
+            let one = if within(at, one) {
+                wave(i, ONE_HZ, f32::sin)
+            } else {
+                0.0
+            };
+            let two = if within(at, two) {
+                wave(i, TWO_HZ, f32::sin)
+            } else {
+                0.0
+            };
+            (one + two) * 0.1
+        })
+        .collect()
+}
+
+/// Gives its whole recording at once.
+struct Tape {
+    d: Descriptor,
+    audio: Vec<f32>,
+}
+impl AudioSource for Tape {
+    fn descriptor(&self) -> &Descriptor {
+        &self.d
+    }
+    fn origin(&self) -> Origin {
+        Origin::System
+    }
+    fn open(&self) -> Result<(AudioReader, Box<dyn Capture>)> {
+        let (mut w, r) = realtime::channel(AudioFormat::SPEECH, 10);
+        w.write(&self.audio);
+        Ok((r, Box::new(Running)))
+    }
+}
+
+/// Says which tones it heard, as a partial for every chunk and a final when the session ends.
+struct ToneStt {
+    base: Base,
+}
+provider!(ToneStt);
+impl SpeechToText for ToneStt {
+    fn open(&self, _: &Job, out: SttOutput) -> Result<Box<dyn SttSession>> {
+        Ok(Box::new(ToneSttSession {
+            out,
+            one: false,
+            two: false,
+            heard: 0,
+        }))
+    }
+}
+struct ToneSttSession {
+    out: SttOutput,
+    one: bool,
+    two: bool,
+    heard: usize,
+}
+impl ToneSttSession {
+    fn say(&self, is_final: bool) {
+        let words: Vec<&str> = [(self.one, "one"), (self.two, "two")]
+            .into_iter()
+            .filter_map(|(said, word)| said.then_some(word))
+            .collect();
+        (self.out)(Ok(SttUpdate {
+            text: words.join(" "),
+            language: None,
+            start: Duration::ZERO,
+            end: Duration::from_secs_f64(self.heard as f64 / RATE as f64),
+            is_final,
+        }));
+    }
+}
+impl SttSession for ToneSttSession {
+    fn push(&mut self, chunk: &AudioChunk) -> Result<()> {
+        self.heard += chunk.samples.len();
+        self.one |= talks(&chunk.samples, ONE_HZ);
+        self.two |= talks(&chunk.samples, TWO_HZ);
+        self.say(false);
+        Ok(())
+    }
+    fn finish(&mut self) -> Result<()> {
+        self.say(true);
+        Ok(())
+    }
+}
+
+/// Says for each frame which tones talk, taking `slow` per call.
+struct ToneOverlap {
+    base: Base,
+    slow: Duration,
+}
+provider!(ToneOverlap);
+impl OverlapDetector for ToneOverlap {
+    fn open(&self) -> Result<Box<dyn OverlapSession>> {
+        Ok(Box::new(ToneOverlapSession(self.slow)))
+    }
+}
+struct ToneOverlapSession(Duration);
+impl OverlapSession for ToneOverlapSession {
+    fn frame_seconds(&self) -> f32 {
+        FRAME as f32 / RATE as f32
+    }
+    fn activity(&mut self, samples: &[f32]) -> Result<Vec<[f32; OVERLAP_SPEAKERS]>> {
+        std::thread::sleep(self.0);
+        let chance = |frame: &[f32], hz| if talks(frame, hz) { 0.9 } else { 0.1 };
+        Ok(samples
+            .chunks(FRAME)
+            .map(|f| [chance(f, ONE_HZ), chance(f, TWO_HZ), 0.0])
+            .collect())
+    }
+}
+
+/// A voice's vector is how strong each tone is.
+struct ToneEmbedder {
+    base: Base,
+}
+provider!(ToneEmbedder);
+impl SpeakerEmbedder for ToneEmbedder {
+    fn open(&self) -> Result<Box<dyn SpeakerSession>> {
+        Ok(Box::new(ToneEmbedderSession))
+    }
+}
+struct ToneEmbedderSession;
+impl SpeakerSession for ToneEmbedderSession {
+    fn embed(&mut self, samples: &[f32]) -> Result<Vec<f32>> {
+        Ok(vec![tone_in(samples, ONE_HZ), tone_in(samples, TWO_HZ)])
+    }
+}
+
+/// Lifts its target's tone out of each block, taking `slow` per call.
+struct ToneSeparator {
+    base: Base,
+    slow: Duration,
+}
+provider!(ToneSeparator);
+impl VoiceSeparator for ToneSeparator {
+    fn open(&self, target: &[f32]) -> Result<Box<dyn SeparatorSession>> {
+        let hz = if target[0] > target[1] {
+            ONE_HZ
+        } else {
+            TWO_HZ
+        };
+        Ok(Box::new(ToneSeparatorSession(hz, self.slow)))
+    }
+}
+struct ToneSeparatorSession(f32, Duration);
+impl SeparatorSession for ToneSeparatorSession {
+    fn extract(&mut self, samples: &[f32]) -> Result<Vec<f32>> {
+        std::thread::sleep(self.1);
+        let hz = self.0;
+        let fit = |f: fn(f32) -> f32| {
+            let shared: f32 = samples
+                .iter()
+                .enumerate()
+                .map(|(i, s)| s * wave(i, hz, f))
+                .sum();
+            let power: f32 = (0..samples.len()).map(|i| wave(i, hz, f).powi(2)).sum();
+            shared / power.max(f32::EPSILON)
+        };
+        let (sine, cosine) = (fit(f32::sin), fit(f32::cos));
+        Ok((0..samples.len())
+            .map(|i| sine * wave(i, hz, f32::sin) + cosine * wave(i, hz, f32::cos))
+            .collect())
+    }
+}
+
+/// When the first words reached the screen.
+#[derive(Default)]
+struct FirstWords(Mutex<Option<Instant>>);
+impl EventSink for FirstWords {
+    fn accept(&self, e: &SessionEvent) -> Result<()> {
+        if matches!(e.body, EventBody::Transcript(_)) {
+            self.0.lock().unwrap().get_or_insert_with(Instant::now);
+        }
+        Ok(())
+    }
+}
+
+struct Slow {
+    overlap: Duration,
+    separator: Duration,
+}
+
+fn speakers_registry(audio: Vec<f32>, slow: Slow) -> Registry {
+    let base = |id| Base {
+        d: descriptor(id),
+        location: Location::OnDevice,
+    };
+    let mut r = registry();
+    r.sources.push(Arc::new(Tape {
+        d: descriptor("recording"),
+        audio,
+    }));
+    r.stt.push(Arc::new(ToneStt {
+        base: base("tones"),
+    }));
+    r.voice = Some(Arc::new(voice(true, usize::MAX)));
+    r.overlap = Some(Arc::new(ToneOverlap {
+        base: base("overlap"),
+        slow: slow.overlap,
+    }));
+    r.embedder = Some(Arc::new(ToneEmbedder {
+        base: base("embedder"),
+    }));
+    r.separator = Some(Arc::new(ToneSeparator {
+        base: base("separator"),
+        slow: slow.separator,
+    }));
+    r
+}
+
+/// Runs a session on `audio` until every lane said its last words. Returns what it said and
+/// how long the first words took.
+fn listen(audio: Vec<f32>, slow: Slow) -> (Arc<Recorder>, Duration) {
+    let (rec, first) = (
+        Arc::new(Recorder::default()),
+        Arc::new(FirstWords::default()),
+    );
+    let mut p = plan(&["tones"], &["good"]);
+    p.sources = vec!["recording".into()];
+    p.speakers = Speakers::Separate;
+    let registry = speakers_registry(audio, slow);
+    let started = Instant::now();
+    let s = Session::start(&registry, &p, vec![rec.clone(), first.clone()], &[]).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    s.stop();
+    let first = first.0.lock().unwrap().expect("no words");
+    (rec, first - started)
+}
+
+fn spoken(rec: &Recorder) -> Vec<Transcript> {
+    rec.transcripts()
+        .into_iter()
+        .filter(|t| t.segment.is_final)
+        .collect()
+}
+
+fn failed(rec: &Recorder) -> Vec<String> {
+    rec.events()
+        .into_iter()
+        .filter_map(|e| match e {
+            EventBody::Failed { node, .. } => Some(node),
+            _ => None,
+        })
+        .collect()
+}
+
+fn person(number: u8) -> Option<openlang_core::domain::Speaker> {
+    Some(openlang_core::domain::Speaker::Person { number })
+}
+
+/// Voice two alone from 1.5 s, voice one joins it from 3 s to 4 s.
+fn two_at_once() -> Vec<f32> {
+    conversation(&[(0.0, 1.5), (3.0, 4.0)], &[(1.5, 4.0)], 4.5)
+}
+
+#[test]
+fn one_voice_has_no_second_lane_and_never_waits_for_the_models() {
+    let slow = Slow {
+        overlap: Duration::from_millis(800),
+        separator: Duration::ZERO,
+    };
+    let (rec, first_words) = listen(conversation(&[(0.0, 3.0)], &[], 3.0), slow);
+    assert!(failed(&rec).is_empty(), "{:?}", failed(&rec));
+    let spoken = spoken(&rec);
+    let [only] = &spoken[..] else {
+        panic!("{spoken:?}")
+    };
+    assert_eq!(only.text, "one");
+    assert_eq!(only.segment.speaker, person(1));
+    // Words came while the overlap detector was still busy with its first window.
+    assert!(first_words < Duration::from_millis(400), "{first_words:?}");
+}
+
+#[test]
+fn a_second_voice_at_once_gets_its_own_lane_from_where_it_began() {
+    let slow = Slow {
+        overlap: Duration::ZERO,
+        separator: Duration::ZERO,
+    };
+    let (rec, _) = listen(two_at_once(), slow);
+    assert!(failed(&rec).is_empty(), "{:?}", failed(&rec));
+    let spoken = spoken(&rec);
+    let [a, b] = &spoken[..] else {
+        panic!("{spoken:?}")
+    };
+    let (a, b) = if a.segment.start < b.segment.start {
+        (a, b)
+    } else {
+        (b, a)
+    };
+    assert!(a.text.contains("two"), "{spoken:?}");
+    assert_eq!(a.segment.speaker, person(2));
+    assert_eq!(b.text, "one");
+    assert_eq!(b.segment.speaker, person(1));
+    let start = b.segment.start.as_secs_f32();
+    assert!((2.95..=3.05).contains(&start), "lane B began at {start}");
+}
+
+#[test]
+fn separation_too_slow_for_real_time_stops_once_and_captions_go_on() {
+    let slow = Slow {
+        overlap: Duration::ZERO,
+        separator: Duration::from_millis(1600),
+    };
+    let (rec, _) = listen(two_at_once(), slow);
+    assert_eq!(failed(&rec), ["separate"]);
+    let spoken = spoken(&rec);
+    assert!(spoken.iter().any(|t| t.text == "one two"), "{spoken:?}");
+}

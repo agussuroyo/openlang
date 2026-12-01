@@ -11,7 +11,7 @@ use crate::{
     Error, Result,
     auto_language::Detection,
     domain::*,
-    graph::{Graph, GraphBuilder, NodeId, Reporter},
+    graph::{Graph, GraphBuilder, NodeId, Port, Reporter},
     nodes::*,
     ports::*,
     registry::{Registry, check_consent},
@@ -67,23 +67,23 @@ struct Speech {
 }
 
 impl Speech {
-    /// Wires recognition, translation and the sinks after `voice`. Returns the transcript and
+    /// Wires recognition, translation and the sinks after `from`. Returns the transcript and
     /// translation nodes.
     fn lane(
         &self,
         b: &mut GraphBuilder,
-        voice: NodeId,
+        from: Port,
         origin: Origin,
         sinks: &[Arc<dyn EventSink>],
         session: SessionId,
     ) -> Result<(NodeId, NodeId)> {
-        let transcript = b.add(
+        let transcript = b.add_from(
             Box::new(SttNode::new(
                 self.stt.clone(),
                 self.detection.clone(),
                 origin,
             )),
-            &[voice],
+            &[from],
         )?;
         let translation = b.add(
             Box::new(TranslateNode::new(
@@ -101,6 +101,37 @@ impl Speech {
         }
         Ok((transcript, translation))
     }
+}
+
+/// Where each speech lane starts after `voice`, from how much work goes into telling voices
+/// apart. The only place that reads `Plan::speakers`.
+fn speech_lanes(
+    b: &mut GraphBuilder,
+    registry: &Registry,
+    level: Speakers,
+    origin: Origin,
+    voice: NodeId,
+) -> Result<Vec<Port>> {
+    let (Some(overlap), Some(embedder)) = (&registry.overlap, &registry.embedder) else {
+        return Ok(vec![voice.into()]);
+    };
+    // The microphone's user is known without listening.
+    if level == Speakers::Off || Speaker::of(origin).is_some() {
+        return Ok(vec![voice.into()]);
+    }
+    let speakers = b.add(
+        Box::new(SpeakerNode::new(overlap.clone(), embedder.clone())),
+        &[voice],
+    )?;
+    let Some(separator) = registry
+        .separator
+        .as_ref()
+        .filter(|_| level == Speakers::Separate)
+    else {
+        return Ok(vec![speakers.into()]);
+    };
+    let separate = b.add(Box::new(SeparateNode::new(separator.clone())), &[speakers])?;
+    Ok(vec![separate.output(LANE_A), separate.output(LANE_B)])
 }
 
 pub struct Session {
@@ -214,8 +245,11 @@ impl Session {
                 )))?,
             };
             let voice = b.add(Box::new(VoiceNode::new(registry.voice.clone())), &[audio])?;
-            let (transcript, translation) =
-                speech.lane(&mut b, voice, origin, &session.sinks, session.id)?;
+            let mut lanes = Vec::new();
+            for from in speech_lanes(&mut b, registry, plan.speakers, origin, voice)? {
+                lanes.push(speech.lane(&mut b, from, origin, &session.sinks, session.id)?);
+            }
+            let (transcript, translation) = lanes[0];
             let taps = Taps {
                 session: session.id,
                 origin,
