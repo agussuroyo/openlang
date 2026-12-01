@@ -51,6 +51,8 @@ pub struct SpeakerNode {
     looks: Option<SyncSender<Look>>,
     /// Windows the listener is done with, to fill again.
     spare: Option<Receiver<Vec<f32>>>,
+    /// A window the busy listener did not take, to fill again.
+    unsent: Vec<f32>,
     listener: Option<JoinHandle<()>>,
     out: Option<Emitter>,
 }
@@ -72,6 +74,7 @@ impl SpeakerNode {
             told: Duration::ZERO,
             looks: None,
             spare: None,
+            unsent: Vec::new(),
             listener: None,
             out: None,
         }
@@ -112,7 +115,7 @@ impl SpeakerNode {
             .spare
             .as_ref()
             .and_then(|s| s.try_recv().ok())
-            .unwrap_or_default();
+            .unwrap_or_else(|| std::mem::take(&mut self.unsent));
         samples.clear();
         samples.extend(&self.window);
         let from = end.saturating_sub(seconds(samples.len()));
@@ -123,7 +126,10 @@ impl SpeakerNode {
                 Ok(())
             }
             // Still busy: the next look hears this audio too.
-            Err(TrySendError::Full(_)) => Ok(()),
+            Err(TrySendError::Full(look)) => {
+                self.unsent = look.samples;
+                Ok(())
+            }
             Err(TrySendError::Disconnected(_)) => {
                 self.looks = None;
                 self.tell_nobody(end)
