@@ -5,7 +5,7 @@ use std::{
 };
 
 use openlang_core::{
-    Result,
+    Error, Result,
     auto_language::{AutoLanguage, Detection, needs_detector},
     domain::*,
     ports::*,
@@ -138,7 +138,9 @@ struct Script(std::vec::IntoIter<(&'static str, f32)>, Arc<Mutex<usize>>);
 impl DetectorSession for Script {
     fn detect(&mut self, _: &[f32]) -> Result<Option<Detected>> {
         *self.1.lock().unwrap() += 1;
-        Ok(self.0.next().map(|(language, confidence)| Detected {
+        let answer = self.0.next();
+        assert!(answer.is_none_or(|(language, _)| language != "panic"));
+        Ok(answer.map(|(language, confidence)| Detected {
             language: language.into(),
             confidence,
         }))
@@ -149,6 +151,7 @@ struct Run {
     auto: AutoLanguage,
     opened: Arc<Mutex<Vec<(String, usize)>>>,
     heard: Arc<Mutex<Vec<SttUpdate>>>,
+    errors: Arc<Mutex<Vec<Error>>>,
     detections: Arc<Mutex<usize>>,
     second: u64,
     /// The longest single `push`.
@@ -173,9 +176,12 @@ fn run_with(
     let opened = Arc::new(Mutex::default());
     let heard = Arc::new(Mutex::new(Vec::new()));
     let detections = Arc::new(Mutex::new(0));
-    let sink = heard.clone();
-    let out: SttOutput =
-        Arc::new(move |u: Result<SttUpdate>| sink.lock().unwrap().push(u.unwrap()));
+    let errors = Arc::new(Mutex::new(Vec::new()));
+    let (sink, failures) = (heard.clone(), errors.clone());
+    let out: SttOutput = Arc::new(move |update| match update {
+        Ok(u) => sink.lock().unwrap().push(u),
+        Err(e) => failures.lock().unwrap().push(e),
+    });
     let stt = Arc::new(Stt {
         descriptor: descriptor(),
         opened: opened.clone(),
@@ -195,6 +201,7 @@ fn run_with(
         auto,
         opened,
         heard,
+        errors,
         detections,
         second: 0,
         slowest: Duration::ZERO,
@@ -350,6 +357,14 @@ fn detects_less_often_once_the_language_is_known() {
     r.speak(15);
     // Seconds 2, 7 and 12: every 5 s after the first answer instead of every second.
     assert_eq!(*r.detections.lock().unwrap(), 3);
+}
+
+#[test]
+fn a_detector_that_stops_is_reported_once() {
+    let mut r = run(vec![("panic", 0.9)]);
+    r.speak(6);
+    let stopped = Error::Graph("language detection stopped".into());
+    assert_eq!(*r.errors.lock().unwrap(), [stopped]);
 }
 
 #[test]
