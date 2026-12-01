@@ -121,7 +121,7 @@ export interface Platform {
   privacy: PrivacyPane[];
 }
 
-/** `crates/core/src/domain.rs` `SessionEvent`, `EventBody` (EVENT_SCHEMA 4). Only the fields the windows read. */
+/** `crates/core/src/domain.rs` `SessionEvent`, `EventBody` (EVENT_SCHEMA 5). Only the fields the windows read. */
 export type Origin = 'system' | 'microphone';
 export type Speaker = { kind: 'you' } | { kind: 'person'; number: number };
 interface Segment {
