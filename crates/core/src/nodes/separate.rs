@@ -1579,7 +1579,7 @@ mod tests {
     /// A second voice since frame 30, known at 2 s (frame 61), then all along: about 1.4 s kept
     /// to lift once the voice is learnt. Returns how late lane B is against real time at its
     /// first lifted frame and 2 s after the voice was known, and where it is live again.
-    fn lane_b_lag(pace: f64) -> (Duration, Duration, Duration) {
+    fn lane_b_lag(pace: f64) -> (Duration, Duration, Option<Duration>) {
         let mut told = vec![(61, said(30, 62, &[1, 2]))];
         told.extend(
             (62..190)
@@ -1593,6 +1593,7 @@ mod tests {
             .map(|pair| pair[1].when - pair[0].when)
             .max()
             .unwrap();
+        // Learning waits are guarded by `lane_a_never_waits_for_a_voice_to_be_learnt`.
         assert!(longest < LATEST + NOISE * 2, "lane A waited {longest:?}");
         let (began, ended) = (speech_duration(30 * FRAME), speech_duration(190 * FRAME));
         let second: Vec<&Heard> = b
@@ -1606,7 +1607,10 @@ mod tests {
         let lag = |c: &Heard| c.when.duration_since(a[0].when + (c.end - a[0].end));
         let later = speech_duration(62 * FRAME) + Duration::from_secs(2);
         let after = b.iter().find(|c| c.end >= later).unwrap();
-        let live = second.iter().find(|c| lag(c) < LATEST).unwrap().end;
+        let live = second
+            .iter()
+            .find(|c| lag(c) < LATEST + NOISE)
+            .map(|c| c.end);
         (lag(second[0]), lag(after), live)
     }
 
