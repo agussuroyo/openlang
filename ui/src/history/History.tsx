@@ -154,7 +154,12 @@ function Main(props: {
           <Button disabled={!ready} onClick={() => void props.exportText(s, all)}>
             Export .txt
           </Button>
-          <Confirm key={s.id} label="Delete" confirm="Delete this session" onConfirm={() => props.remove(s.id)} />
+          <Confirm
+            key={s.id}
+            label="Delete"
+            confirm="Delete this session"
+            onConfirm={() => props.remove(s.id)}
+          />
         </div>
       </header>
       <p
