@@ -322,15 +322,7 @@ impl SeparateNode {
             .max(oldest)
             .max(newest.saturating_sub(BACKLOG))
             .max(self.b_until.unwrap_or_default());
-        let skipped: Vec<Arc<AudioChunk>> = self
-            .kept
-            .iter()
-            .filter(|c| c.at >= opening.from && end(c) <= from)
-            .cloned()
-            .collect();
-        for frame in skipped {
-            self.quiet_b(&frame)?;
-        }
+        self.quiet_kept(opening.from, from)?;
         self.b_until.get_or_insert(from);
         let live = match opening.until {
             Some(_) => None,
@@ -518,11 +510,15 @@ impl SeparateNode {
         let Some(opening) = self.opening.take() else {
             return Ok(());
         };
-        let until = opening.until.unwrap_or(Duration::MAX);
+        self.quiet_kept(opening.from, opening.until.unwrap_or(Duration::MAX))
+    }
+
+    /// Lane B hears silence for the kept frames from `from` to `until`.
+    fn quiet_kept(&mut self, from: Duration, until: Duration) -> Result<()> {
         let skipped: Vec<Arc<AudioChunk>> = self
             .kept
             .iter()
-            .filter(|c| c.at >= opening.from && end(c) <= until)
+            .filter(|c| c.at >= from && end(c) <= until)
             .cloned()
             .collect();
         for frame in skipped {
