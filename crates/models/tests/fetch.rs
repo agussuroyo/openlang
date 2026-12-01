@@ -100,8 +100,17 @@ fn folder(name: &str) -> PathBuf {
     directory
 }
 
-fn part(path: &std::path::Path) -> PathBuf {
-    PathBuf::from(format!("{}.part", path.display()))
+/// Files left in the folder of `path`.
+fn files_beside(path: &std::path::Path) -> usize {
+    fs::read_dir(path.parent().unwrap()).map_or(0, |entries| entries.count())
+}
+
+/// Where the second request asked to go on from.
+fn resumed_from(server: &Server) -> u64 {
+    let [None, Some(from)] = server.ranges()[..] else {
+        panic!("not resumed: {:?}", server.ranges())
+    };
+    from
 }
 
 /// Fetches, asking `halt` once half the file arrived.
@@ -124,7 +133,7 @@ fn a_paused_download_goes_on_from_where_it_stopped() {
     let path = folder("pause").join("model.bin");
     let sum = sha256(&body);
     let download = Download {
-        url: &server.url,
+        url: server.url.clone(),
         bytes: body.len() as u64,
         sha256: &sum,
         gzip: false,
@@ -133,14 +142,13 @@ fn a_paused_download_goes_on_from_where_it_stopped() {
         fetch_until_half(&download, &path, Halt::Pause),
         Error::Paused(_)
     ));
-    let kept = fs::metadata(part(&path)).unwrap().len();
-    assert!(kept > 0 && kept < body.len() as u64, "kept {kept}");
     assert!(!path.exists());
 
     download.fetch(&path, &Progress::silent()).unwrap();
     assert_eq!(fs::read(&path).unwrap(), body);
-    assert!(!part(&path).exists());
-    assert_eq!(server.ranges(), [None, Some(kept)]);
+    assert_eq!(files_beside(&path), 1, "only the model stays");
+    let kept = resumed_from(&server);
+    assert!(kept > 0 && kept < body.len() as u64, "kept {kept}");
     let _ = fs::remove_dir_all(path.parent().unwrap());
 }
 
@@ -151,7 +159,7 @@ fn a_server_without_ranges_sends_it_all_again() {
     let path = folder("no-range").join("model.bin");
     let sum = sha256(&body);
     let download = Download {
-        url: &server.url,
+        url: server.url.clone(),
         bytes: body.len() as u64,
         sha256: &sum,
         gzip: false,
@@ -169,7 +177,7 @@ fn a_cancelled_download_leaves_nothing() {
     let path = folder("cancel").join("model.bin");
     let sum = sha256(&body);
     let download = Download {
-        url: &server.url,
+        url: server.url.clone(),
         bytes: body.len() as u64,
         sha256: &sum,
         gzip: false,
@@ -178,8 +186,7 @@ fn a_cancelled_download_leaves_nothing() {
         fetch_until_half(&download, &path, Halt::Cancel),
         Error::Cancelled(_)
     ));
-    assert!(!part(&path).exists());
-    assert!(!path.exists());
+    assert_eq!(files_beside(&path), 0);
     let _ = fs::remove_dir_all(path.parent().unwrap());
 }
 
@@ -190,7 +197,7 @@ fn cancel_while_paused_throws_the_part_away_without_asking_the_server() {
     let path = folder("cancel-paused").join("model.bin");
     let sum = sha256(&body);
     let download = Download {
-        url: &server.url,
+        url: server.url.clone(),
         bytes: body.len() as u64,
         sha256: &sum,
         gzip: false,
@@ -202,7 +209,7 @@ fn cancel_while_paused_throws_the_part_away_without_asking_the_server() {
         .fetch(&path, &Progress::new(&|_| {}, &flag))
         .unwrap_err();
     assert!(matches!(error, Error::Cancelled(_)));
-    assert!(!part(&path).exists());
+    assert_eq!(files_beside(&path), 0);
     assert_eq!(server.ranges().len(), 1);
     let _ = fs::remove_dir_all(path.parent().unwrap());
 }
@@ -217,7 +224,7 @@ fn a_packed_file_goes_on_and_is_stored_unpacked() {
     let path = folder("gzip").join("model.bin");
     let sum = sha256(&body);
     let download = Download {
-        url: &server.url,
+        url: server.url.clone(),
         bytes: packed.len() as u64,
         sha256: &sum,
         gzip: true,
@@ -232,29 +239,32 @@ fn a_packed_file_goes_on_and_is_stored_unpacked() {
 
 #[test]
 fn a_lost_connection_keeps_the_part_and_a_wrong_file_keeps_nothing() {
-    let path = folder("failures").join("model.bin");
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(part(&path), b"some bytes").unwrap();
-    let offline = Download {
-        url: "http://127.0.0.1:9/missing",
-        bytes: 100,
-        sha256: "",
-        gzip: false,
-    };
-    assert!(offline.fetch(&path, &Progress::silent()).is_err());
-    assert_eq!(fs::read(part(&path)).unwrap(), b"some bytes");
-
     let body = model();
     let server = Server::start(body.clone(), true);
+    let path = folder("failures").join("model.bin");
     let wrong = Download {
-        url: &server.url,
+        url: server.url.clone(),
         bytes: body.len() as u64,
         sha256: "0000",
         gzip: false,
     };
+    fetch_until_half(&wrong, &path, Halt::Pause);
+    let offline = Download {
+        url: "http://127.0.0.1:9/missing".into(),
+        ..wrong
+    };
+    assert!(offline.fetch(&path, &Progress::silent()).is_err());
+
+    let wrong = Download {
+        url: server.url.clone(),
+        ..offline
+    };
     assert!(wrong.fetch(&path, &Progress::silent()).is_err());
-    assert!(!path.exists());
-    assert!(!part(&path).exists());
+    assert!(
+        resumed_from(&server) > 0,
+        "the part outlived the lost connection"
+    );
+    assert_eq!(files_beside(&path), 0);
     let _ = fs::remove_dir_all(path.parent().unwrap());
 }
 
@@ -269,7 +279,7 @@ fn one_file_wanted_twice_at_once_downloads_once() {
         for _ in 0..2 {
             scope.spawn(|| {
                 let download = Download {
-                    url: &server.url,
+                    url: server.url.clone(),
                     bytes: body.len() as u64,
                     sha256: &sum,
                     gzip: false,

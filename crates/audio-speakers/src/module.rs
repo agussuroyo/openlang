@@ -8,7 +8,7 @@ use std::{
 };
 
 use openlang_core::{Error, Result, ports::*};
-use openlang_models::Download;
+use openlang_models::{Bundle, Download};
 use tract_onnx::prelude::*;
 
 pub type Plan = Arc<TypedRunnableModel>;
@@ -105,7 +105,7 @@ impl<K: Kind> Module<K> {
 
     /// Loads on the caller's thread when no session holds the model; otherwise shares it.
     pub fn loaded(&self) -> Result<Arc<K::Loaded>> {
-        self.readiness(&Job::default()).into_result()?;
+        self.files().readiness().into_result()?;
         let mut loaded = self.loaded.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(model) = loaded.upgrade() {
             return Ok(model);
@@ -115,10 +115,19 @@ impl<K: Kind> Module<K> {
         Ok(model)
     }
 
-    fn missing(&self) -> impl Iterator<Item = &'static File> + '_ {
+    fn files(&self) -> Bundle<'static> {
         K::FILES
             .iter()
-            .filter(|f| !f.path(&self.directory).is_file())
+            .map(|file| {
+                let download = Download {
+                    url: file.url.to_owned(),
+                    bytes: file.bytes,
+                    sha256: file.sha256,
+                    gzip: false,
+                };
+                (download, file.path(&self.directory))
+            })
+            .collect()
     }
 }
 
@@ -129,32 +138,11 @@ impl<K: Kind> Provider for Module<K> {
     fn location(&self, _: &Options) -> Location {
         Location::OnDevice
     }
-    /// A file only gets its name once its checksum matched.
     fn readiness(&self, _: &Job) -> Readiness {
-        let bytes: u64 = self.missing().map(|f| f.bytes).sum();
-        if bytes == 0 {
-            return Readiness::Ready;
-        }
-        Readiness::NeedsDownload { bytes: Some(bytes) }
+        self.files().readiness()
     }
     fn prepare(&self, _: &Job, progress: &Progress) -> Result<()> {
-        let missing: Vec<&File> = self.missing().collect();
-        let total = missing.iter().map(|f| f.bytes).sum::<u64>().max(1) as f32;
-        let mut done = 0;
-        for file in missing {
-            let download = Download {
-                url: file.url,
-                bytes: file.bytes,
-                sha256: file.sha256,
-                gzip: false,
-            };
-            let share = file.bytes as f32 / total;
-            progress.part(done as f32 / total, share, |part| {
-                download.fetch(&file.path(&self.directory), part)
-            })?;
-            done += file.bytes;
-        }
-        Ok(())
+        self.files().fetch(progress)
     }
     fn can_halt(&self) -> bool {
         true

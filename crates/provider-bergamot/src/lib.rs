@@ -17,7 +17,7 @@ use openlang_core::{
     ports::*,
     registry::Registry,
 };
-use openlang_models::Download;
+use openlang_models::{Bundle, Download};
 
 pub fn register(registry: &mut Registry, models: PathBuf) {
     // Parts sit in <pair>/<version>/.
@@ -84,51 +84,38 @@ impl Direction {
             .join(name.strip_suffix(".gz").unwrap_or(name))
     }
 
-    /// A file only gets its final name after its checksum matched.
+    fn downloads(&self, root: &Path) -> impl Iterator<Item = (Download<'static>, PathBuf)> {
+        self.files().map(move |file| {
+            let download = Download {
+                url: format!("{}/{}", catalog::BASE, file.path),
+                bytes: file.bytes,
+                sha256: file.sha256,
+                gzip: true,
+            };
+            (download, self.path(root, file))
+        })
+    }
+
     fn installed(&self, root: &Path) -> bool {
-        self.files().all(|f| self.path(root, f).is_file())
+        bundle(&[self], root).readiness() == Readiness::Ready
     }
 
-    fn bytes(&self) -> u64 {
-        self.files().map(|f| f.bytes).sum()
-    }
-
-    fn download(&self, root: &Path, progress: &Progress) -> Result<()> {
-        let total = self.bytes().max(1) as f32;
-        let mut done = 0;
-        for file in self.files() {
-            let path = self.path(root, file);
-            if !path.is_file() {
-                let url = format!("{}/{}", catalog::BASE, file.path);
-                let download = Download {
-                    url: &url,
-                    bytes: file.bytes,
-                    sha256: file.sha256,
-                    gzip: true,
+    /// Older versions are no longer used. One still open fails to go on Windows; it goes with
+    /// the next download.
+    fn remove_old_versions(&self, root: &Path) {
+        let Ok(entries) = std::fs::read_dir(self.home(root)) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if entry.file_name() != self.version() {
+                let _ = if path.is_dir() {
+                    std::fs::remove_dir_all(path)
+                } else {
+                    std::fs::remove_file(path)
                 };
-                let share = file.bytes as f32 / total;
-                progress.part(done as f32 / total, share, |part| {
-                    download.fetch(&path, part)
-                })?;
-            }
-            done += file.bytes;
-        }
-        // Older versions are no longer used. One still open fails to go on Windows; it goes
-        // with the next download.
-        if let Ok(entries) = std::fs::read_dir(self.home(root)) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if entry.file_name() != self.version() {
-                    let _ = if path.is_dir() {
-                        std::fs::remove_dir_all(path)
-                    } else {
-                        std::fs::remove_file(path)
-                    };
-                }
             }
         }
-        progress.report(1.0);
-        Ok(())
     }
 
     fn load(&self, root: &Path) -> Result<Engine> {
@@ -193,6 +180,18 @@ fn needed(job: &Job) -> Result<Vec<&'static Direction>> {
     }
 }
 
+fn bundle(route: &[&Direction], root: &Path) -> Bundle<'static> {
+    route.iter().flat_map(|d| d.downloads(root)).collect()
+}
+
+fn download(route: &[&Direction], root: &Path, progress: &Progress) -> Result<()> {
+    bundle(route, root).fetch(progress)?;
+    for d in route {
+        d.remove_old_versions(root);
+    }
+    Ok(())
+}
+
 struct Shared {
     root: PathBuf,
     /// Loaded once and used by every session, which keeps memory low.
@@ -241,7 +240,7 @@ impl Shared {
                     downloads.insert(key, None);
                     let shared = self.clone();
                     std::thread::spawn(move || {
-                        let result = d.download(&shared.root, &Progress::silent());
+                        let result = download(&[d], &shared.root, &Progress::silent());
                         let mut downloads =
                             shared.downloads.lock().unwrap_or_else(|e| e.into_inner());
                         match result {
@@ -290,33 +289,12 @@ impl Provider for Bergamot {
         }
         match needed(job) {
             Err(e) => unsupported(e.to_string()),
-            Ok(route) => {
-                let missing: u64 = route
-                    .iter()
-                    .filter(|d| !d.installed(&self.shared.root))
-                    .map(|d| d.bytes())
-                    .sum();
-                if missing == 0 {
-                    Readiness::Ready
-                } else {
-                    Readiness::NeedsDownload {
-                        bytes: Some(missing),
-                    }
-                }
-            }
+            Ok(route) => bundle(&route, &self.shared.root).readiness(),
         }
     }
     fn prepare(&self, job: &Job, progress: &Progress) -> Result<()> {
         cpu::check(cpu::Baseline::Gemmology)?;
-        let route = needed(job)?;
-        let total = route.iter().map(|d| d.bytes()).sum::<u64>().max(1) as f32;
-        let mut done = 0.0;
-        for d in route {
-            let share = d.bytes() as f32 / total;
-            progress.part(done, share, |part| d.download(&self.shared.root, part))?;
-            done += share;
-        }
-        Ok(())
+        download(&needed(job)?, &self.shared.root, progress)
     }
     fn can_halt(&self) -> bool {
         true

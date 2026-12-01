@@ -13,13 +13,12 @@ use std::{
 use flate2::read::GzDecoder;
 use openlang_core::{
     Error, Result,
-    ports::{Halt, Progress},
+    ports::{Halt, Progress, Readiness},
 };
 use sha2::{Digest, Sha256};
 
-/// One file to fetch.
 pub struct Download<'a> {
-    pub url: &'a str,
+    pub url: String,
     /// Size on the wire; a larger reply is refused.
     pub bytes: u64,
     /// Of the stored file, after unpacking.
@@ -94,7 +93,7 @@ impl Download<'_> {
         if have > self.bytes {
             have = 0;
         }
-        let mut request = ureq::get(self.url);
+        let mut request = ureq::get(&self.url);
         if have > 0 {
             request = request.header("Range", format!("bytes={have}-"));
         }
@@ -151,6 +150,57 @@ impl Download<'_> {
             let _ = fs::remove_file(unpacked);
         }
         placed
+    }
+}
+
+/// Files used together, each with the path it is stored at: ready once every one is there.
+pub struct Bundle<'a> {
+    files: Vec<(Download<'a>, PathBuf)>,
+}
+
+impl<'a> FromIterator<(Download<'a>, PathBuf)> for Bundle<'a> {
+    fn from_iter<I: IntoIterator<Item = (Download<'a>, PathBuf)>>(files: I) -> Self {
+        Self {
+            files: files.into_iter().collect(),
+        }
+    }
+}
+
+impl Bundle<'_> {
+    /// A file only gets its name once its checksum matched, so one that is there is complete.
+    fn missing(&self) -> Vec<&(Download<'_>, PathBuf)> {
+        self.files
+            .iter()
+            .filter(|(_, path)| !path.is_file())
+            .collect()
+    }
+
+    pub fn missing_bytes(&self) -> u64 {
+        self.missing()
+            .iter()
+            .map(|(download, _)| download.bytes)
+            .sum()
+    }
+
+    pub fn readiness(&self) -> Readiness {
+        match self.missing_bytes() {
+            0 => Readiness::Ready,
+            bytes => Readiness::NeedsDownload { bytes: Some(bytes) },
+        }
+    }
+
+    /// Fetches the missing files. Each fills its share of the progress, by bytes.
+    pub fn fetch(&self, progress: &Progress) -> Result<()> {
+        let missing = self.missing();
+        let total = missing.iter().map(|(d, _)| d.bytes).sum::<u64>().max(1) as f32;
+        let mut done = 0;
+        for (download, path) in missing {
+            let (start, share) = (done as f32 / total, download.bytes as f32 / total);
+            progress.part(start, share, |part| download.fetch(path, part))?;
+            done += download.bytes;
+        }
+        progress.report(1.0);
+        Ok(())
     }
 }
 
@@ -333,6 +383,39 @@ mod tests {
         let _ = fs::remove_dir_all(&directory);
         fs::create_dir_all(&directory).unwrap();
         directory
+    }
+
+    #[test]
+    fn a_bundle_needs_only_the_files_not_there() {
+        let directory = folder("bundle");
+        let file = |name: &str, bytes| {
+            let download = Download {
+                url: "http://127.0.0.1:9/missing".into(),
+                bytes,
+                sha256: "",
+                gzip: false,
+            };
+            (download, directory.join(name))
+        };
+        fs::write(directory.join("there.bin"), b"").unwrap();
+        let bundle: Bundle = [file("there.bin", 10), file("missing.bin", 20)]
+            .into_iter()
+            .collect();
+        assert_eq!(bundle.missing_bytes(), 20);
+        assert_eq!(
+            bundle.readiness(),
+            Readiness::NeedsDownload { bytes: Some(20) }
+        );
+        assert!(bundle.fetch(&Progress::silent()).is_err());
+
+        let complete: Bundle = [file("there.bin", 10)].into_iter().collect();
+        assert_eq!(complete.readiness(), Readiness::Ready);
+        let finished = std::cell::Cell::new(0.0);
+        let report = |done| finished.set(done);
+        let flag = openlang_core::ports::HaltFlag::default();
+        complete.fetch(&Progress::new(&report, &flag)).unwrap();
+        assert_eq!(finished.get(), 1.0);
+        let _ = fs::remove_dir_all(directory);
     }
 
     #[test]
