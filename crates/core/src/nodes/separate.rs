@@ -27,6 +27,8 @@ const MOST_GAIN: f32 = 1.5;
 const KEEP: Duration = Duration::from_secs(3);
 /// Separation this far behind real time stops for the rest of the session.
 const BEHIND: Duration = Duration::from_secs(1);
+/// A lifted piece later than this passes as it came: the mix to lane A, nothing to lane B.
+const LATEST: Duration = Duration::from_millis(150);
 
 fn seconds(samples: usize) -> Duration {
     Duration::from_secs_f64(samples as f64 / RATE as f64)
@@ -64,6 +66,8 @@ pub struct SeparateNode {
     lifting: Option<Lifting>,
     /// Separation failed or fell behind; voices pass as they came for the rest of the session.
     gave_up: bool,
+    began: Instant,
+    clock: Clock,
     out: Option<Emitter>,
 }
 
@@ -78,11 +82,14 @@ impl SeparateNode {
             decided: Duration::ZERO,
             lifting: None,
             gave_up: false,
+            began: Instant::now(),
+            clock: Clock::default(),
             out: None,
         }
     }
 
     fn hear(&mut self, chunk: Arc<AudioChunk>) -> Result<()> {
+        self.clock.heard(self.began.elapsed(), end(&chunk));
         self.kept.push_back(chunk.clone());
         self.forget_old()?;
         if let Some(lifting) = &mut self.lifting {
@@ -159,7 +166,7 @@ impl SeparateNode {
         };
         let from = frame.at.max(self.b_until.unwrap_or_default());
         self.b_until.get_or_insert(from);
-        let mut lifting = Lifting::new(session, talker.speaker);
+        let mut lifting = Lifting::new(session, talker.speaker, self.began.elapsed());
         for chunk in self.kept.iter().filter(|c| c.at >= from) {
             lifting.feed(chunk);
         }
@@ -180,7 +187,15 @@ impl SeparateNode {
                 "voices talking at once are no longer separated: this computer is too slow".into(),
             ));
         }
+        let (since, delay) = (lifting.since, lifting.delay);
         for lifted in lifting.ready() {
+            let late = self
+                .clock
+                .late(self.began.elapsed(), end(&lifted.chunk) + delay, since);
+            if late > LATEST {
+                self.send_a(&lifted.chunk, Packet::Audio(lifted.chunk.clone()))?;
+                continue;
+            }
             let speech = lifted.chunk.speech;
             let a = like(&lifted.chunk, lifted.a, speech);
             let b = like(&lifted.chunk, lifted.b, speech);
@@ -272,6 +287,10 @@ struct Lifting {
     /// Lifted samples still to drop: the separator's silence before the voice.
     late: usize,
     gain: Gain,
+    /// How late the separator gives its voice.
+    delay: Duration,
+    /// When lifting began, since the node began: audio kept from before is due from then.
+    since: Duration,
     /// Time spent separating beyond the length of the audio separated.
     behind: Duration,
 }
@@ -284,9 +303,11 @@ struct Lifted {
 }
 
 impl Lifting {
-    fn new(session: Box<dyn SeparatorSession>, speaker: Speaker) -> Self {
+    fn new(session: Box<dyn SeparatorSession>, speaker: Speaker, since: Duration) -> Self {
         Self {
             late: session.delay(),
+            delay: seconds(session.delay()),
+            since,
             session,
             speaker,
             frames: VecDeque::new(),
@@ -347,6 +368,38 @@ impl Lifting {
             self.fed -= length;
         }
         lifted
+    }
+}
+
+/// Tells how late audio is handled, against real time. Audio may come faster than real time, as
+/// from a recording, so each frame is due by the earliest arrival seen up to it.
+#[derive(Default)]
+struct Clock {
+    /// Where each recent frame ends and when it was due, in seconds since the node began.
+    due: VecDeque<(Duration, f64)>,
+    /// The least of real time minus where the audio heard ends.
+    least: Option<f64>,
+}
+
+impl Clock {
+    /// Audio ending at `end` arrived `now`, both since the node began.
+    fn heard(&mut self, now: Duration, end: Duration) {
+        let lead = now.as_secs_f64() - end.as_secs_f64();
+        let least = self.least.map_or(lead, |least| least.min(lead));
+        self.least = Some(least);
+        self.due.push_back((end, least + end.as_secs_f64()));
+        while self.due.front().is_some_and(|(e, _)| *e + KEEP < end) {
+            self.due.pop_front();
+        }
+    }
+
+    /// How late audio needing what ends at `end` is `now`, though never due before `since`.
+    fn late(&self, now: Duration, end: Duration, since: Duration) -> Duration {
+        let Some(&(_, due)) = self.due.iter().find(|(e, _)| *e >= end).or(self.due.back()) else {
+            return Duration::ZERO;
+        };
+        let due = due.max(since.as_secs_f64());
+        Duration::from_secs_f64((now.as_secs_f64() - due).max(0.0))
     }
 }
 
@@ -430,6 +483,34 @@ mod tests {
         assert!(left / (RATE as f32) < 0.01, "{left}");
     }
 
+    fn ms(ms: u64) -> Duration {
+        Duration::from_millis(ms)
+    }
+
+    #[test]
+    fn audio_is_late_by_how_far_it_fell_behind_its_steadiest_arrival() {
+        let mut clock = Clock::default();
+        assert_eq!(clock.late(ms(500), ms(0), ms(0)), ms(0));
+        clock.heard(ms(1100), ms(1000));
+        clock.heard(ms(1132), ms(1032));
+        assert_eq!(clock.late(ms(1150), ms(1032), ms(0)), ms(18));
+        // Held up 300 ms: what it needed came at 1.164 s.
+        clock.heard(ms(1464), ms(1064));
+        assert_eq!(clock.late(ms(1464), ms(1064), ms(0)), ms(300));
+        // Kept audio lifted late, but only due since lifting began.
+        assert_eq!(clock.late(ms(1480), ms(1000), ms(1460)), ms(20));
+    }
+
+    #[test]
+    fn a_recording_faster_than_real_time_is_never_late() {
+        let mut clock = Clock::default();
+        clock.heard(ms(1), ms(32));
+        clock.heard(ms(2), ms(64));
+        clock.heard(ms(3), ms(4000));
+        // What it needed came at 2 ms.
+        assert!(clock.late(ms(10), ms(64), ms(0)) <= ms(8));
+    }
+
     #[test]
     fn the_gain_only_knows_samples_before() {
         let mut gain = Gain::default();
@@ -477,7 +558,7 @@ mod tests {
     #[test]
     fn lanes_wait_only_for_the_separator_and_line_up_with_the_mix() {
         let echo = Echo(VecDeque::from(vec![0.0; LATE]));
-        let mut lifting = Lifting::new(Box::new(echo), Speaker::Person { number: 1 });
+        let mut lifting = Lifting::new(Box::new(echo), Speaker::Person { number: 1 }, ms(0));
         let mix = tone(330.0, 512 * 6);
         let mut sent = Vec::new();
         for (i, samples) in mix.chunks(512).enumerate() {
