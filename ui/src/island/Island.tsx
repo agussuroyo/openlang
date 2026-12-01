@@ -9,7 +9,7 @@ import { useDrag } from '../shared/useDrag';
 import { useTauriEvents } from '../shared/useTauriEvents';
 import { soundBars, type SoundBars } from './bars';
 import { Clock } from './Clock';
-import { shape, type Shape, type View } from './shape';
+import { innerWidth, shape, type Shape, type View } from './shape';
 
 const SETTLE = 700; // ms the window keeps its larger size while the island shrinks
 const COLLAPSE = 5000; // ms the panel stays open
@@ -43,7 +43,6 @@ export function Island() {
   const [problem, setProblem] = useState<Explained | null>(null);
   const [note, setNote] = useState<Note>('listening');
   const [download, setDownload] = useState<Download | null>(null);
-  // Still starting after a while, when the macOS dialog is the likely wait.
   const [slowStart, setSlowStart] = useState(false);
   const [startedAt, setStartedAt] = useState(0);
   const timers = useRef({ collapse: 0, fetching: 0 });
@@ -99,10 +98,10 @@ export function Island() {
   const canHalt = status.state === 'preparing' && status.can_halt;
   const pair = settings ? `${short(settings.source_language)} to ${short(settings.target_language)}` : '';
 
-  // Measured after React wrote the text, so a longer pair or message widens the island.
+  // Measured after every render, so any longer text widens the island. Unchanged, it does nothing.
   useLayoutEffect(() => {
     shapeRef.current?.go(view);
-  }, [view, pair, problem, startText, downloading, canHalt]);
+  });
 
   const state = status.state;
   const mode = settings?.island_mode;
@@ -133,7 +132,6 @@ export function Island() {
     setPanel(false);
   }
 
-  // A command that fails shows its error on the island.
   const run: Run = (command) => () => {
     command().catch(fail);
   };
@@ -159,9 +157,10 @@ export function Island() {
       if (settings?.sound_bars) bars.current?.set(body.data.origin, body.data.level);
     } else if (body.type === 'silent') {
       setNote(body.data.silent ? 'silent' : 'listening');
-    } else if (body.type === 'failed' && body.data.error.code === 'model_missing' && live) {
+    } else if (body.type === 'failed' && body.data.error.code === 'model_missing') {
       // A newly heard language fetches its model while captions go on. Each sentence reports it
-      // again until the model is there, so a quiet while means it arrived.
+      // again until the model is there, so a quiet while means it arrived. It is never an error.
+      if (!live) return;
       setNote('fetching');
       clearTimeout(timers.current.fetching);
       timers.current.fetching = setTimeout(() => {
@@ -184,10 +183,10 @@ export function Island() {
       },
     },
     () => {
-      void commands.current().then(([s, st]) => {
+      commands.current().then(([s, st]) => {
         setSettings(s);
         applyStatus(st);
-      });
+      }, fail);
     },
   );
 
@@ -209,9 +208,9 @@ export function Island() {
   const allow = origin !== undefined && privacy.includes(origin);
   const act = run(() => (allow ? commands.openPrivacy(origin) : commands.showSettings()));
 
-  const fetching = status.state === 'preparing' || status.state === 'paused';
-  const progress = fetching ? clamp(status.progress, 0, 1) : 0;
-  const model = fetching ? status.name : '';
+  const preparing = status.state === 'preparing' || status.state === 'paused';
+  const progress = preparing ? clamp(status.progress, 0, 1) : 0;
+  const model = preparing ? status.name : '';
   const downloaded = download ? clamp(download.progress, 0, 1) : 0;
   // Silence on macOS is usually a missing permission; elsewhere nothing asks, so it is the device.
   const notes: Record<Note, string> = {
@@ -225,7 +224,7 @@ export function Island() {
   const panelNote = showsDownload ? downloadNote(download) : notes[note];
 
   // Every view has its content here, so a new status does not compile until it gets one.
-  const contents: Record<View, { className?: string; body: ReactNode }> = {
+  const contents: Record<View, { className?: string; width?: 'min' | 'exact'; body: ReactNode }> = {
     idle: {
       className: 'gap-1.5 pl-2',
       body: (
@@ -258,7 +257,7 @@ export function Island() {
       ),
     },
     panel: {
-      className: 'min-w-[286px]',
+      width: 'min',
       body: (
         <>
           <Text title={pair} detail={panelNote} amount={controlsDownload ? percent(downloaded) : undefined} />
@@ -270,7 +269,7 @@ export function Island() {
       ),
     },
     preparing: {
-      className: 'min-w-[224px]',
+      width: 'min',
       body: (
         <>
           <Ring progress={progress} />
@@ -284,7 +283,7 @@ export function Island() {
       ),
     },
     paused: {
-      className: 'min-w-[224px]',
+      width: 'min',
       body: (
         <>
           <Ring progress={progress} />
@@ -297,7 +296,7 @@ export function Island() {
       ),
     },
     error: {
-      className: 'w-[320px]',
+      width: 'exact',
       body: (
         <>
           <Text title={problem?.title ?? ''} detail={problem?.detail ?? ''} warn />
@@ -318,6 +317,7 @@ export function Island() {
           key={name}
           data-s={name}
           className={`ic ${view === name ? 'on' : ''} ${contents[name].className ?? ''}`}
+          style={widthStyle(name, contents[name].width)}
         >
           {contents[name].body}
         </div>
@@ -364,6 +364,12 @@ function downloadNote(download: Download): string {
   return `Getting ${download.name}`;
 }
 
+/** A wide view lays its content across the island; an exact width truncates long text instead of growing. */
+function widthStyle(view: View, width?: 'min' | 'exact') {
+  if (!width) return undefined;
+  return width === 'min' ? { minWidth: innerWidth(view) } : { width: innerWidth(view) };
+}
+
 const percent = (progress: number) => `${Math.round(progress * 100)}%`;
 
 function Text(props: { title: string; detail: string; amount?: string; warn?: boolean }) {
@@ -382,7 +388,8 @@ function Text(props: { title: string; detail: string; amount?: string; warn?: bo
   );
 }
 
-const RING = 81.7; // circumference of r=13
+const RADIUS = 13;
+const RING = 2 * Math.PI * RADIUS;
 function Ring({ progress, small = false }: { progress: number; small?: boolean }) {
   return (
     <svg
@@ -390,7 +397,7 @@ function Ring({ progress, small = false }: { progress: number; small?: boolean }
       viewBox="0 0 32 32"
       aria-hidden="true"
     >
-      <circle className="fill-none stroke-fill-3" strokeWidth={3.5} cx="16" cy="16" r="13" />
+      <circle className="fill-none stroke-fill-3" strokeWidth={3.5} cx="16" cy="16" r={RADIUS} />
       <circle
         className="fill-none stroke-live [stroke-linecap:round]"
         strokeWidth={3.5}
@@ -398,7 +405,7 @@ function Ring({ progress, small = false }: { progress: number; small?: boolean }
         strokeDashoffset={RING * (1 - progress)}
         cx="16"
         cy="16"
-        r="13"
+        r={RADIUS}
       />
     </svg>
   );

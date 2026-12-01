@@ -16,6 +16,10 @@ const SIZE: Record<View, [number, number]> = {
   error: [344, 44],
 };
 const INSET = 8; // room between the content and the island edge, 4 on each side
+const EDGE = 24; // room around a wide view's content, 12 on each side
+
+/** The width a wide view lays its content across, so its smallest shape stays the one source. */
+export const innerWidth = (view: View) => SIZE[view][0] - EDGE;
 
 export function shape(island: HTMLElement, onSize: (size: [number, number]) => void) {
   const w = tuning('--island-w');
