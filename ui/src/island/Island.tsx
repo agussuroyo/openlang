@@ -198,7 +198,8 @@ export function Island() {
   const model = status.state === 'preparing' ? status.name : '';
   const downloaded = download ? Math.max(0, Math.min(1, download.progress)) : 0;
   // A note about the session itself, such as no sound yet, matters more than the speaker model.
-  const panelNote = download && note === LISTENING ? downloadNote(download) : note;
+  const showsDownload = download !== null && note === LISTENING;
+  const panelNote = showsDownload ? downloadNote(download) : note;
 
   return (
     <div ref={island} className="island" role="status" aria-live="polite">
@@ -237,7 +238,11 @@ export function Island() {
         {status.state === 'listening' && <Clock key={startedAt} since={startedAt} />}
       </Content>
       <Content name="panel" view={view} className="w-[286px]">
-        <Text title={pair} detail={panelNote} amount={downloading ? percent(downloaded) : undefined} />
+        <Text
+          title={pair}
+          detail={panelNote}
+          amount={showsDownload && downloading ? percent(downloaded) : undefined}
+        />
         <IconButton label="History" icon="history" onClick={openHistory} />
         <IconButton label="Settings" icon="settings" onClick={openSettings} />
         <IconButton label="Stop" icon="stop" main onClick={() => void commands.stop()} />
