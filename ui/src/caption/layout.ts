@@ -17,6 +17,7 @@ export interface Segment {
   id: string;
   rank: number;
   speaker: string | null;
+  overlaps: string[]; // ids of segments still talking when this one was first seen
   original?: Line;
   translation?: Line;
   at: number; // last time its words changed
@@ -32,7 +33,7 @@ export interface Screen {
 const shownLine = (segment: Segment, mode: SubtitleShow) =>
   mode === 'translation' ? segment.translation : segment.original;
 // Talking while its words are not final, whatever is shown: a translation that never ends is not a lane.
-const live = (segment: Segment) => segment.original?.final === false;
+export const live = (segment: Segment) => segment.original?.final === false;
 
 // Known to be two people: both known and different, or one is You and the other unknown, since the
 // microphone is always You and system audio never is.
@@ -43,11 +44,16 @@ export function differ(a: string | null, b: string | null): boolean {
 
 // A sentence whose speaker is not told yet counts as said by whoever finished the sentence before it, so one
 // speaker's turn above never blinks. Only for choosing that turn: its label waits for the real speaker.
+// A lane that talked over it is someone else, so it never lends its speaker.
 function speakerOf(current: Segment, fresh: Segment[]): string | null {
   if (current.speaker !== null) return current.speaker;
   const before = fresh.find(
     (segment) =>
-      segment.rank < current.rank && !live(segment) && segment.speaker !== null && segment.speaker !== YOU,
+      segment.rank < current.rank &&
+      !live(segment) &&
+      !current.overlaps.includes(segment.id) &&
+      segment.speaker !== null &&
+      segment.speaker !== YOU,
   );
   return before?.speaker ?? null;
 }
@@ -62,8 +68,11 @@ export function layout(segments: Iterable<Segment>, voices: number, now: number,
   const next = fresh.length ? Math.min(...fresh.map((segment) => segment.at + QUIET_AFTER)) : null;
   if (!current) return { current, previous: null, labels: { current: null, previous: null }, next };
 
-  // Another lane still talking stays above; otherwise the newest recent turn of someone else.
-  const lane = talking.find((segment) => segment !== current);
+  // Another lane still talking stays above, and so does one that overlapped it while its speaker is
+  // unknown; otherwise the newest recent turn of someone else.
+  const lane =
+    talking.find((segment) => segment !== current) ??
+    (current.speaker === null ? fresh.find((segment) => current.overlaps.includes(segment.id)) : undefined);
   const speaker = lane ? current.speaker : speakerOf(current, fresh);
   const previous =
     lane ?? fresh.find((segment) => segment !== current && differ(speaker, segment.speaker)) ?? null;

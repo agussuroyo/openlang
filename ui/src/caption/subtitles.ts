@@ -1,6 +1,6 @@
 import { speakerLabel } from '../shared/speakers';
 import type { Speaker, SubtitleShow } from '../shared/types';
-import { layout, QUIET_AFTER, type Line, type Screen, type Segment } from './layout';
+import { layout, live, QUIET_AFTER, type Line, type Screen, type Segment } from './layout';
 import type { Steady } from './steady';
 
 // Movie style subtitles in turns: the newest at the bottom, and above it, dimmed, the turn before. layout.ts
@@ -33,7 +33,8 @@ export function subtitles(turns: readonly [Turn, Turn], onQuiet: (quiet: boolean
   function remember(id: string, speaker: Speaker | null, now: number): Segment {
     let segment = segments.get(id);
     if (!segment) {
-      segment = { id, rank: ++seq, speaker: null, at: now };
+      const talking = [...segments.values()].filter((other) => live(other) && now - other.at < QUIET_AFTER);
+      segment = { id, rank: ++seq, speaker: null, overlaps: talking.map((other) => other.id), at: now };
       segments.set(id, segment);
       if (segments.size > KEEP) segments.delete(segments.keys().next().value as string);
     }
