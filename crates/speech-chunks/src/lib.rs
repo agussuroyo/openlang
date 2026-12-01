@@ -82,6 +82,8 @@ struct Cutter {
     position: usize,
     /// Who talks now, when known.
     speaker: Option<Speaker>,
+    /// Speaker changes told before their audio came, applied once it has.
+    coming: VecDeque<(usize, Speaker)>,
 }
 
 impl Cutter {
@@ -98,12 +100,21 @@ impl Cutter {
             since_partial: None,
             position: 0,
             speaker: None,
+            coming: VecDeque::new(),
         }
     }
 
     /// Someone else talks from `at` samples into the stream: the utterance ends there, so one
-    /// cut never holds two speakers' words.
+    /// cut never holds two speakers' words. A change ahead of the audio waits for it.
     fn talker(&mut self, at: usize, speaker: Speaker) -> Option<Cut> {
+        if at > self.position || !self.coming.is_empty() {
+            self.coming.push_back((at, speaker));
+            return None;
+        }
+        self.change(at, speaker)
+    }
+
+    fn change(&mut self, at: usize, speaker: Speaker) -> Option<Cut> {
         let before = self.speaker.replace(speaker);
         if before.is_none_or(|s| s == speaker) {
             return None;
@@ -144,13 +155,27 @@ impl Cutter {
     }
 
     fn frames(&mut self, heard: Vec<Voiced>) -> Vec<Cut> {
-        heard
-            .into_iter()
-            .filter_map(|(samples, chance)| self.frame(&samples, chance))
-            .collect()
+        let mut cuts = Vec::new();
+        for (samples, chance) in heard {
+            cuts.extend(self.frame(&samples, chance));
+        }
+        cuts
     }
 
-    fn frame(&mut self, samples: &[f32], chance: f32) -> Option<Cut> {
+    /// Hears one frame, then the speaker changes its audio reached.
+    fn frame(&mut self, samples: &[f32], chance: f32) -> Vec<Cut> {
+        let mut cuts = Vec::from_iter(self.hear(samples, chance));
+        while let Some((at, speaker)) = self.coming.pop_front() {
+            if at > self.position {
+                self.coming.push_front((at, speaker));
+                break;
+            }
+            cuts.extend(self.change(at, speaker));
+        }
+        cuts
+    }
+
+    fn hear(&mut self, samples: &[f32], chance: f32) -> Option<Cut> {
         self.position += samples.len();
         let speaking = self.speaking.hear(chance);
         if self.speech.is_empty() {
@@ -390,7 +415,7 @@ impl SttSession for ChunkedSession {
     }
 
     fn talker(&mut self, at: Duration, speaker: Speaker) {
-        let at = ((at.as_secs_f64() * SPEECH_RATE as f64) as usize).min(self.cutter.position);
+        let at = (at.as_secs_f64() * SPEECH_RATE as f64) as usize;
         if let Some(cut) = self.cutter.talker(at, speaker) {
             // A stopped recognizer is reported by the next push.
             let _ = self.send(cut);
@@ -688,6 +713,28 @@ mod tests {
             (SPEECH_RATE.next_multiple_of(FRAME), Some(one))
         );
         assert_eq!(second.end - second.samples.len(), first.end);
+        assert_eq!((second.end, second.speaker), (SPEECH_RATE * 3, Some(two)));
+    }
+
+    #[test]
+    fn a_speaker_change_told_before_its_audio_cuts_where_it_starts() {
+        let (one, two) = (Speaker::Person { number: 1 }, Speaker::Person { number: 2 });
+        let mut c = Cutter::new(None);
+        let audio = voice(3_000);
+        let mut cuts = marked(&mut c, &audio[..SPEECH_RATE], |_| 0.9);
+        cuts.extend(c.talker(0, one));
+        // The old voice's last words are still on their way.
+        cuts.extend(c.talker(SPEECH_RATE * 2, two));
+        cuts.extend(marked(&mut c, &audio[SPEECH_RATE..], |_| 0.9));
+        cuts.extend(c.end().unwrap());
+        let finals: Vec<_> = cuts.iter().filter(|c| c.is_final).collect();
+        let [first, second] = &finals[..] else {
+            panic!("{} finals", finals.len())
+        };
+        assert_eq!(
+            (first.end, first.speaker),
+            (SPEECH_RATE + SPEECH_RATE.next_multiple_of(FRAME), Some(one))
+        );
         assert_eq!((second.end, second.speaker), (SPEECH_RATE * 3, Some(two)));
     }
 
