@@ -43,6 +43,7 @@ export function subtitles(turns: readonly [Turn, Turn], onQuiet: (quiet: boolean
   let timer: ReturnType<typeof setTimeout> | undefined;
   let fading: ReturnType<typeof setTimeout> | undefined;
   let seq = 0;
+  let currentAt = 0; // when the bottom turn last changed
 
   function remember(id: string, speaker: Speaker | null): Segment {
     let segment = segments.get(id);
@@ -91,11 +92,14 @@ export function subtitles(turns: readonly [Turn, Turn], onQuiet: (quiet: boolean
     fading = setTimeout(retire, QUIET_AFTER);
   }
 
-  // A newer segment takes the bottom turn. Another speaker's turn there moves up first.
+  // A newer segment takes the bottom turn. Another speaker's turn there moves up first, unless it went
+  // quiet QUIET_AFTER ago: then both go and the caption starts empty.
   function take(id: string, segment: Segment): Turn | undefined {
     const newest = held(current);
     if (newest && segment.rank < newest.rank) return undefined;
-    if (newest && differ(newest.speaker, segment.speaker)) {
+    if (Date.now() - currentAt > QUIET_AFTER) {
+      retire();
+    } else if (newest && differ(newest.speaker, segment.speaker)) {
       [current, previous] = [previous, current];
       previous.place('previous');
       freshen();
@@ -128,6 +132,7 @@ export function subtitles(turns: readonly [Turn, Turn], onQuiet: (quiet: boolean
     const turn = turnOf(id) ?? take(id, segment);
     if (!turn) return;
     if (turn === previous) freshen();
+    else currentAt = Date.now();
     render(turn, segment);
     wake();
   }
