@@ -1,4 +1,5 @@
 use std::{
+    collections::VecDeque,
     sync::{Arc, Mutex, mpsc},
     time::{Duration, Instant},
 };
@@ -1386,11 +1387,13 @@ impl SpeakerSession for ToneEmbedderSession {
     }
 }
 
-/// Lifts its target's tone out of each block, taking `slow` per call.
+/// Lifts its target's tone out of each call, taking `slow` per call, `SEPARATOR_DELAY` late.
 struct ToneSeparator {
     base: Base,
     slow: Duration,
 }
+/// Not a whole number of either tone's cycles, so a lane put out of line by it would show.
+const SEPARATOR_DELAY: usize = 1000;
 provider!(ToneSeparator);
 impl VoiceSeparator for ToneSeparator {
     fn open(&self, enrollment: &[f32]) -> Result<Box<dyn SeparatorSession>> {
@@ -1399,14 +1402,22 @@ impl VoiceSeparator for ToneSeparator {
         } else {
             TWO_HZ
         };
-        Ok(Box::new(ToneSeparatorSession(hz, self.slow)))
+        Ok(Box::new(ToneSeparatorSession {
+            hz,
+            slow: self.slow,
+            late: VecDeque::from(vec![0.0; SEPARATOR_DELAY]),
+        }))
     }
 }
-struct ToneSeparatorSession(f32, Duration);
+struct ToneSeparatorSession {
+    hz: f32,
+    slow: Duration,
+    late: VecDeque<f32>,
+}
 impl SeparatorSession for ToneSeparatorSession {
     fn extract(&mut self, samples: &[f32]) -> Result<Vec<f32>> {
-        std::thread::sleep(self.1);
-        let hz = self.0;
+        std::thread::sleep(self.slow);
+        let hz = self.hz;
         let fit = |f: fn(f32) -> f32| {
             let shared: f32 = samples
                 .iter()
@@ -1417,13 +1428,15 @@ impl SeparatorSession for ToneSeparatorSession {
             shared / power.max(f32::EPSILON)
         };
         let (sine, cosine) = (fit(f32::sin), fit(f32::cos));
-        Ok((0..samples.len())
-            .map(|i| sine * wave(i, hz, f32::sin) + cosine * wave(i, hz, f32::cos))
-            .collect())
+        self.late.extend(
+            (0..samples.len())
+                .map(|i| sine * wave(i, hz, f32::sin) + cosine * wave(i, hz, f32::cos)),
+        );
+        Ok(self.late.drain(..samples.len()).collect())
     }
 
     fn delay(&self) -> usize {
-        0
+        SEPARATOR_DELAY
     }
 }
 

@@ -11,7 +11,6 @@ use crate::{
     graph::{Emitter, Node},
     ports::*,
     timeline::Timeline,
-    voice::FRAME,
 };
 
 /// Output for the voice that was talking, or the only one.
@@ -20,10 +19,8 @@ pub const LANE_A: usize = 0;
 pub const LANE_B: usize = 1;
 
 const RATE: usize = AudioFormat::SPEECH.sample_rate as usize;
-/// The separator hears this much at once: 50 frames of its model.
-const BLOCK: usize = RATE * 2 / 5;
-/// Lane A takes the lifted voice out of the mix with one gain per this many frames, about 0.5 s.
-const GAIN_FRAMES: usize = 16;
+/// Each sample's weight in the gain fit, for a time constant of 0.25 s.
+const GAIN_MEMORY: f32 = 1.0 - 4.0 / RATE as f32;
 /// The most of the lifted voice taken out of the mix.
 const MOST_GAIN: f32 = 1.5;
 /// Audio kept, so lane B starts where two voices began, though that is known later.
@@ -53,6 +50,7 @@ fn like(frame: &AudioChunk, samples: Vec<f32>, speech: Option<f32>) -> Packet {
 /// Splits two voices talking at once into two lanes. One voice, or none, passes to lane A
 /// untouched and at once. With two, the second voice is lifted out to lane B, from where it
 /// began, and lane A gets the mix without it. Lane B hears nothing until two voices talk at once.
+/// While lifting, both lanes are only as late as the separator.
 pub struct SeparateNode {
     separator: Arc<dyn VoiceSeparator>,
     kept: VecDeque<Arc<AudioChunk>>,
@@ -182,7 +180,7 @@ impl SeparateNode {
                 "voices talking at once are no longer separated: this computer is too slow".into(),
             ));
         }
-        for lifted in lifting.ready(all) {
+        for lifted in lifting.ready() {
             let speech = lifted.chunk.speech;
             let a = like(&lifted.chunk, lifted.a, speech);
             let b = like(&lifted.chunk, lifted.b, speech);
@@ -267,8 +265,13 @@ struct Lifting {
     /// Frames fed and not sent on yet; `mix` holds their samples.
     frames: VecDeque<Arc<AudioChunk>>,
     mix: Vec<f32>,
+    /// Samples of `mix` the separator has heard.
+    fed: usize,
     /// The lifted voice of the start of `mix`.
     voice: Vec<f32>,
+    /// Lifted samples still to drop: the separator's silence before the voice.
+    late: usize,
+    gain: Gain,
     /// Time spent separating beyond the length of the audio separated.
     behind: Duration,
 }
@@ -283,11 +286,14 @@ struct Lifted {
 impl Lifting {
     fn new(session: Box<dyn SeparatorSession>, speaker: Speaker) -> Self {
         Self {
+            late: session.delay(),
             session,
             speaker,
             frames: VecDeque::new(),
-            mix: Vec::with_capacity(BLOCK + GAIN_FRAMES * FRAME),
-            voice: Vec::with_capacity(BLOCK + GAIN_FRAMES * FRAME),
+            mix: Vec::new(),
+            fed: 0,
+            voice: Vec::new(),
+            gain: Gain::default(),
             behind: Duration::ZERO,
         }
     }
@@ -297,68 +303,82 @@ impl Lifting {
         self.mix.extend(&chunk.samples);
     }
 
-    /// Separates whole blocks, or with `all` the rest too.
+    /// Separates what was fed; with `all` also pushes the separator's last samples out.
     fn separate(&mut self, all: bool) -> Result<()> {
-        while self.voice.len() < self.mix.len() {
-            let start = self.voice.len();
-            let length = (self.mix.len() - start).min(BLOCK);
-            if length < BLOCK && !all {
-                return Ok(());
-            }
-            let began = Instant::now();
-            let voice = self.session.extract(&self.mix[start..start + length])?;
-            self.behind = (self.behind + began.elapsed()).saturating_sub(seconds(length));
-            self.voice.extend(voice.into_iter().take(length));
-            self.voice.resize(start + length, 0.0);
+        let began = Instant::now();
+        let length = self.mix.len() - self.fed;
+        if length > 0 {
+            let voice = self.session.extract(&self.mix[self.fed..])?;
+            self.fed = self.mix.len();
+            self.keep(voice);
         }
+        if all {
+            let silence = vec![0.0; self.session.delay()];
+            let voice = self.session.extract(&silence)?;
+            self.keep(voice);
+            self.voice.resize(self.mix.len(), 0.0);
+        }
+        self.behind = (self.behind + began.elapsed()).saturating_sub(seconds(length));
         Ok(())
     }
 
-    /// The frames whose voice is known, in gain blocks; with `all` the last short block too.
-    fn ready(&mut self, all: bool) -> Vec<Lifted> {
+    fn keep(&mut self, voice: Vec<f32>) {
+        let skip = self.late.min(voice.len());
+        self.late -= skip;
+        self.voice.extend(&voice[skip..]);
+    }
+
+    /// The frames whose voice is known.
+    fn ready(&mut self) -> Vec<Lifted> {
         let mut lifted = Vec::new();
-        loop {
-            let count = self.frames.len().min(GAIN_FRAMES);
-            let length: usize = self
-                .frames
-                .iter()
-                .take(count)
-                .map(|c| c.samples.len())
-                .sum();
-            let whole = count == GAIN_FRAMES || all;
-            if count == 0 || !whole || self.voice.len() < length {
+        while let Some(length) = self.frames.front().map(|c| c.samples.len()) {
+            if self.voice.len() < length {
                 return lifted;
             }
-            let gain = gain(&self.mix[..length], &self.voice[..length]);
-            let mut at = 0;
-            for chunk in self.frames.drain(..count) {
-                let range = at..at + chunk.samples.len();
-                at = range.end;
-                let (mix, voice) = (&self.mix[range.clone()], &self.voice[range]);
-                lifted.push(Lifted {
-                    a: without(mix, voice, gain),
-                    b: voice.to_vec(),
-                    chunk,
-                });
-            }
+            let chunk = self.frames.pop_front().expect("a frame waits");
+            let (mix, voice) = (&self.mix[..length], &self.voice[..length]);
+            lifted.push(Lifted {
+                a: self.gain.remove(mix, voice),
+                b: voice.to_vec(),
+                chunk,
+            });
             self.mix.drain(..length);
             self.voice.drain(..length);
+            self.fed -= length;
         }
+        lifted
     }
 }
 
-/// How much of `voice` is in `mix`: the least-squares fit, from 0 to `MOST_GAIN`.
-fn gain(mix: &[f32], voice: &[f32]) -> f32 {
-    let power: f32 = voice.iter().map(|v| v * v).sum();
-    if power <= f32::EPSILON {
-        return 0.0;
-    }
-    let shared: f32 = mix.iter().zip(voice).map(|(m, v)| m * v).sum();
-    (shared / power).clamp(0.0, MOST_GAIN)
+/// How much of the lifted voice is in the mix: a least-squares fit that forgets with
+/// `GAIN_MEMORY`, from past samples only, so no sample waits for later ones.
+#[derive(Default)]
+struct Gain {
+    shared: f32,
+    power: f32,
 }
 
-fn without(mix: &[f32], voice: &[f32], gain: f32) -> Vec<f32> {
-    mix.iter().zip(voice).map(|(m, v)| m - gain * v).collect()
+impl Gain {
+    /// `mix` without `voice`, each sample by the fit of the samples before it.
+    fn remove(&mut self, mix: &[f32], voice: &[f32]) -> Vec<f32> {
+        mix.iter()
+            .zip(voice)
+            .map(|(m, v)| {
+                let rest = m - self.now() * v;
+                self.shared = self.shared * GAIN_MEMORY + m * v;
+                self.power = self.power * GAIN_MEMORY + v * v;
+                rest
+            })
+            .collect()
+    }
+
+    /// From 0 to `MOST_GAIN`.
+    fn now(&self) -> f32 {
+        if self.power <= f32::EPSILON {
+            return 0.0;
+        }
+        (self.shared / self.power).clamp(0.0, MOST_GAIN)
+    }
 }
 
 /// The second voice talking, which lane B gets.
@@ -395,13 +415,25 @@ mod tests {
     }
 
     #[test]
-    fn the_gain_fits_how_much_of_the_voice_is_in_the_mix() {
-        let (one, two) = (tone(220.0, 8000), tone(330.0, 8000));
+    fn the_gain_learns_how_much_of_the_voice_is_in_the_mix() {
+        let (one, two) = (tone(220.0, RATE * 2), tone(330.0, RATE * 2));
         let mix: Vec<f32> = one.iter().zip(&two).map(|(a, b)| a + 0.8 * b).collect();
-        assert!((gain(&mix, &two) - 0.8).abs() < 0.01);
-        let rest = without(&mix, &two, gain(&mix, &two));
-        let left: f32 = rest.iter().zip(&one).map(|(r, o)| (r - o).abs()).sum();
-        assert!(left / 8000.0 < 0.01);
+        let mut gain = Gain::default();
+        let rest = gain.remove(&mix, &two);
+        assert!((gain.now() - 0.8).abs() < 0.01, "{}", gain.now());
+        let last = RATE..RATE * 2;
+        let left: f32 = rest[last.clone()]
+            .iter()
+            .zip(&one[last])
+            .map(|(r, o)| (r - o).abs())
+            .sum();
+        assert!(left / (RATE as f32) < 0.01, "{left}");
+    }
+
+    #[test]
+    fn the_gain_only_knows_samples_before() {
+        let mut gain = Gain::default();
+        assert_eq!(gain.remove(&[0.5, 0.5], &[0.5, 0.5]), [0.5, 0.0]);
     }
 
     #[test]
@@ -409,9 +441,59 @@ mod tests {
         let voice = tone(220.0, 800);
         let loud: Vec<f32> = voice.iter().map(|v| v * 3.0).collect();
         let opposite: Vec<f32> = voice.iter().map(|v| -v).collect();
-        assert_eq!(gain(&loud, &voice), MOST_GAIN);
-        assert_eq!(gain(&opposite, &voice), 0.0);
-        assert_eq!(gain(&loud, &[0.0; 800]), 0.0);
+        let after = |mix: &[f32], voice: &[f32]| {
+            let mut gain = Gain::default();
+            gain.remove(mix, voice);
+            gain.now()
+        };
+        assert_eq!(after(&loud, &voice), MOST_GAIN);
+        assert_eq!(after(&opposite, &voice), 0.0);
+        assert_eq!(after(&loud, &[0.0; 800]), 0.0);
+    }
+
+    /// Gives back what it heard as the voice, `LATE` samples late.
+    struct Echo(VecDeque<f32>);
+    const LATE: usize = 1000;
+    impl SeparatorSession for Echo {
+        fn extract(&mut self, samples: &[f32]) -> Result<Vec<f32>> {
+            self.0.extend(samples);
+            Ok(self.0.drain(..samples.len()).collect())
+        }
+        fn delay(&self) -> usize {
+            LATE
+        }
+    }
+
+    fn frame(at: usize, samples: Vec<f32>) -> Arc<AudioChunk> {
+        Arc::new(AudioChunk {
+            format: AudioFormat::SPEECH,
+            samples,
+            at: seconds(at),
+            segment: None,
+            speech: Some(1.0),
+        })
+    }
+
+    #[test]
+    fn lanes_wait_only_for_the_separator_and_line_up_with_the_mix() {
+        let echo = Echo(VecDeque::from(vec![0.0; LATE]));
+        let mut lifting = Lifting::new(Box::new(echo), Speaker::Person { number: 1 });
+        let mix = tone(330.0, 512 * 6);
+        let mut sent = Vec::new();
+        for (i, samples) in mix.chunks(512).enumerate() {
+            lifting.feed(&frame(i * 512, samples.to_vec()));
+            lifting.separate(false).unwrap();
+            sent.extend(lifting.ready());
+            // A frame goes once `LATE` more samples were heard.
+            assert_eq!(sent.len(), (512 * (i + 1)).saturating_sub(LATE) / 512);
+        }
+        lifting.separate(true).unwrap();
+        sent.extend(lifting.ready());
+        assert_eq!(sent.len(), 6);
+        let lane_b: Vec<f32> = sent.iter().flat_map(|l| l.b.clone()).collect();
+        assert_eq!(lane_b, mix);
+        let rest: f32 = sent[5].a.iter().map(|a| a.abs()).sum();
+        assert!(rest / 512.0 < 0.01, "{rest}");
     }
 
     #[test]
