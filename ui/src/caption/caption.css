@@ -5,7 +5,7 @@
     background: transparent;
   }
   body {
-    padding: 6px;
+    padding: var(--sub-pad);
     font-family: var(--sub-font, var(--font));
   }
   #root {
@@ -33,11 +33,11 @@ body[data-backdrop='true']::before {
   display: flex;
   flex-direction: column;
   justify-content: flex-end;
-  gap: 0.5em;
+  gap: var(--sub-gap);
   color: var(--sub-color);
   font-size: var(--sub-size);
   font-weight: 600;
-  line-height: 1.3;
+  line-height: var(--sub-line);
   cursor: grab;
   transition: opacity var(--quiet-fade) ease;
 }
@@ -54,11 +54,11 @@ body.dragging .subtitle {
   min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: 0.35em;
+  gap: var(--sub-turn-gap);
 }
 .turn[data-role='previous'] {
   flex-shrink: 100;
-  opacity: 0.55;
+  opacity: var(--sub-previous);
 }
 
 /* Each line is a fixed slot of two text lines, so nothing moves when the other one wraps or empties.
@@ -74,7 +74,7 @@ body.dragging .subtitle {
 }
 .original {
   flex-shrink: 100;
-  opacity: 0.85;
+  opacity: var(--sub-original);
 }
 .original > span,
 .translation > span {
@@ -92,9 +92,9 @@ body.dragging .subtitle {
 .original > span[data-label]::before,
 body[data-show='translation'] .translation > span[data-label]::before {
   content: attr(data-label);
-  margin-inline-end: 0.5em;
-  font-size: 0.72em;
-  opacity: 0.75;
+  margin-inline-end: var(--sub-label-gap);
+  font-size: var(--sub-label-size);
+  opacity: var(--sub-label-dim);
 }
 /* Words a partial may still rewrite (steady.ts). */
 .unsettled {

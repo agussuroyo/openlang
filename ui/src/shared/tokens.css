@@ -47,6 +47,16 @@
   --screen: #202326;
   --sub-stroke: 0.12em rgb(0 0 0 / 0.85);
   --sub-shadow: 0 0.03em 0.08em rgb(0 0 0 / 0.45);
+  /* Subtitle layout, the same in the caption and the Settings preview: turns, their lines, the speaker label. */
+  --sub-pad: 6px;
+  --sub-line: 1.3;
+  --sub-gap: 0.5em;
+  --sub-turn-gap: 0.35em;
+  --sub-previous: 0.55;
+  --sub-original: 0.85;
+  --sub-label-gap: 0.5em;
+  --sub-label-size: 0.72em;
+  --sub-label-dim: 0.75;
   /* Tint over the system blur behind subtitles (windows::backdrop), so white text holds on white video.
      Linux has no system blur; the tint alone is the panel there. Radius matches windows::BACKDROP_RADIUS. */
   --backdrop: rgb(0 0 0 / 0.25);

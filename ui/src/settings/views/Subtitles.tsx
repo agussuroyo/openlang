@@ -40,11 +40,15 @@ const SAMPLE = [
 
 function PreviewTurn(props: { turn: (typeof SAMPLE)[number]; show: SubtitleShow; labelled: boolean }) {
   const { turn, show, labelled } = props;
-  const label = labelled && <span className="me-[.5em] text-[.72em] opacity-75">{turn.speaker}</span>;
+  const label = labelled && (
+    <span className="me-(--sub-label-gap) text-(length:--sub-label-size) opacity-(--sub-label-dim)">
+      {turn.speaker}
+    </span>
+  );
   return (
     <>
       {show !== 'translation' && (
-        <span className="opacity-85">
+        <span className="opacity-(--sub-original)">
           {label}
           {turn.original}
         </span>
@@ -68,13 +72,13 @@ function Preview(props: { size: number; show: SubtitleShow; backdrop: boolean; s
       className="sticky top-0 z-10 flex aspect-16/6 items-end justify-center rounded-row bg-screen p-4"
     >
       <div
-        className={`flex flex-col items-start gap-[.5em] rounded-(--backdrop-radius) p-1.5 text-start leading-[1.3] font-semibold text-white subtitle-ink ${props.backdrop ? 'bg-(--backdrop)' : ''}`}
+        className={`flex flex-col items-start gap-(--sub-gap) rounded-(--backdrop-radius) p-(--sub-pad) text-start leading-(--sub-line) font-semibold text-white subtitle-ink ${props.backdrop ? 'bg-(--backdrop)' : ''}`}
         style={{ fontSize: `${props.size}px` }}
       >
         {turns.map((turn, i) => (
           <p
             key={turn.speaker}
-            className={`flex flex-col items-start gap-[.35em] ${i < turns.length - 1 ? 'opacity-55' : ''}`}
+            className={`flex flex-col items-start gap-(--sub-turn-gap) ${i < turns.length - 1 ? 'opacity-(--sub-previous)' : ''}`}
           >
             <PreviewTurn turn={turn} show={props.show} labelled={labelled} />
           </p>
