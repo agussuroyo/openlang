@@ -279,9 +279,41 @@ fn plan(stt: &[&str], translators: &[&str]) -> Plan {
     }
 }
 
+/// Counts the opens of the source it wraps.
+struct Watched {
+    source: Arc<dyn AudioSource>,
+    opened: Arc<AtomicUsize>,
+}
+impl AudioSource for Watched {
+    fn descriptor(&self) -> &Descriptor {
+        self.source.descriptor()
+    }
+    fn origin(&self) -> Origin {
+        self.source.origin()
+    }
+    fn open(&self) -> Result<(AudioReader, Box<dyn Capture>)> {
+        let opened = self.source.open();
+        self.opened.fetch_add(1, SeqCst);
+        opened
+    }
+}
+
+/// Runs a session and stops it once each of its sources opened: a stop then hears all the
+/// audio they gave.
 fn run(p: Plan, sinks: Vec<Arc<dyn EventSink>>, ext: &[Arc<dyn Extension>]) {
-    let s = Session::start(&registry(), &p, sinks, ext).unwrap();
-    std::thread::sleep(Duration::from_millis(150));
+    let mut registry = registry();
+    let opened = Arc::new(AtomicUsize::new(0));
+    for source in &mut registry.sources {
+        *source = Arc::new(Watched {
+            source: source.clone(),
+            opened: opened.clone(),
+        });
+    }
+    let s = Session::start(&registry, &p, sinks, ext).unwrap();
+    let waited = Instant::now();
+    while opened.load(SeqCst) < p.sources.len() && waited.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(1));
+    }
     s.stop();
 }
 
@@ -714,35 +746,71 @@ fn a_final_does_not_hold_back_the_next_partial() {
     graph.finish();
 }
 
-/// Takes 400 ms for unfinished speech, which here is any text ending in "...".
-struct SlowOnPartials {
+/// Holds unfinished speech, any text ending in "...", until the test lets it go.
+struct HeldOnPartials {
     base: Base,
+    gate: Arc<Gate>,
 }
-provider!(SlowOnPartials);
-impl Translator for SlowOnPartials {
+struct Gate {
+    /// Told each time unfinished speech is held.
+    held: Mutex<mpsc::Sender<()>>,
+    /// Lets go of all held speech once its sender is dropped.
+    released: Mutex<mpsc::Receiver<()>>,
+}
+provider!(HeldOnPartials);
+impl Translator for HeldOnPartials {
     fn open(&self, _: &Job) -> Result<Box<dyn TranslatorSession>> {
-        Ok(Box::new(SlowSession))
+        Ok(Box::new(HeldSession(self.gate.clone())))
     }
 }
-struct SlowSession;
-impl TranslatorSession for SlowSession {
+struct HeldSession(Arc<Gate>);
+impl TranslatorSession for HeldSession {
     fn translate(&mut self, text: &str, _: &str) -> Result<String> {
         if text.ends_with("...") {
-            std::thread::sleep(Duration::from_millis(400));
+            let _ = self.0.held.lock().unwrap().send(());
+            let _ = self.0.released.lock().unwrap().recv();
         }
         Ok(format!("slow:{text}"))
     }
 }
 
-/// A `TranslateNode` with a translator that is slow on partials, and what it emits.
-fn translate_slowly() -> (Graph, mpsc::Receiver<(Packet, Instant)>) {
-    let slow: Arc<dyn Translator> = Arc::new(SlowOnPartials {
+/// A `TranslateNode` whose translator holds partials, what it emits, when a partial is held,
+/// and the sender whose drop lets them go.
+struct Holding {
+    graph: Graph,
+    out: mpsc::Receiver<(Packet, Instant)>,
+    held: mpsc::Receiver<()>,
+    release: mpsc::Sender<()>,
+}
+
+fn translate_holding_partials() -> Holding {
+    let (held_tx, held) = mpsc::channel();
+    let (release, released) = mpsc::channel();
+    let translator: Arc<dyn Translator> = Arc::new(HeldOnPartials {
         base: Base {
             d: descriptor("slow"),
             location: Location::OnDevice,
         },
+        gate: Arc::new(Gate {
+            held: Mutex::new(held_tx),
+            released: Mutex::new(released),
+        }),
     });
-    translating(vec![(slow, job())], Duration::ZERO)
+    let (graph, out) = translating(vec![(translator, job())], Duration::ZERO);
+    Holding {
+        graph,
+        out,
+        held,
+        release,
+    }
+}
+
+/// The text of the next translation `rx` gets.
+fn next_translation(rx: &mpsc::Receiver<(Packet, Instant)>) -> String {
+    match rx.recv_timeout(Duration::from_secs(5)) {
+        Ok((Packet::Translation(t), _)) => t.text.clone(),
+        other => panic!("{other:?}"),
+    }
 }
 
 /// A `TranslateNode` over `chain`, and the translations it emits.
@@ -761,41 +829,29 @@ fn translating(
 
 #[test]
 fn a_final_is_not_held_back_by_a_slow_partial() {
-    let (graph, rx) = translate_slowly();
-    graph.input().emit(transcript("one...", false));
-    std::thread::sleep(Duration::from_millis(50));
-    let t = Instant::now();
-    graph.input().emit(transcript("two", true));
-    let (got, at) = rx.recv_timeout(Duration::from_secs(1)).unwrap();
-    let Packet::Translation(got) = got else {
-        panic!("not a translation")
-    };
-    assert_eq!(got.text, "slow:two");
-    assert!(at.duration_since(t) < Duration::from_millis(200));
-    graph.finish();
+    let h = translate_holding_partials();
+    h.graph.input().emit(transcript("one...", false));
+    h.held.recv_timeout(Duration::from_secs(5)).unwrap();
+    h.graph.input().emit(transcript("two", true));
+    // Comes while the partial is still held.
+    assert_eq!(next_translation(&h.out), "slow:two");
+    drop(h.release);
+    h.graph.finish();
 }
 
 #[test]
 fn a_late_partial_never_replaces_its_final() {
-    let (graph, rx) = translate_slowly();
+    let h = translate_holding_partials();
     let id = SegmentId::new();
-    graph.input().emit(transcript_of(id, "one...", false));
-    std::thread::sleep(Duration::from_millis(50));
-    graph.input().emit(transcript_of(id, "one two", true));
-    std::thread::sleep(Duration::from_millis(600));
-    let texts: Vec<String> = rx
-        .try_iter()
-        .filter_map(|(p, _)| match p {
-            Packet::Translation(t) => Some(t.text.clone()),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(
-        texts.last().map(String::as_str),
-        Some("slow:one two"),
-        "{texts:?}"
-    );
-    graph.finish();
+    h.graph.input().emit(transcript_of(id, "one...", false));
+    h.held.recv_timeout(Duration::from_secs(5)).unwrap();
+    h.graph.input().emit(transcript_of(id, "one two", true));
+    assert_eq!(next_translation(&h.out), "slow:one two");
+    drop(h.release);
+    // Partials are translated in order, so this one comes after the late one was dropped.
+    h.graph.input().emit(transcript("three", false));
+    assert_eq!(next_translation(&h.out), "slow:three");
+    h.graph.finish();
 }
 
 /// Answers at once, and remembers every text it was asked.
