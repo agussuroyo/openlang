@@ -48,17 +48,13 @@ body.dragging .subtitle {
   cursor: grabbing;
 }
 
-/* One speaker's turn (turn.ts). The turn before sits above the newest, dimmed, and gives up its lines first. */
+/* One speaker's turn (turn.ts), dimmed and labelled by shared/subtitle.css. The turn before gives up its lines first. */
 .turn {
   flex: 0 1 auto;
   min-height: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--sub-turn-gap);
 }
 .turn[data-role='previous'] {
   flex-shrink: 100;
-  opacity: var(--sub-previous);
 }
 
 /* Each line is a fixed slot of two text lines, so nothing moves when the other one wraps or empties.
@@ -74,7 +70,6 @@ body.dragging .subtitle {
 }
 .original {
   flex-shrink: 100;
-  opacity: var(--sub-original);
 }
 .original > span,
 .translation > span {
@@ -88,21 +83,9 @@ body.dragging .subtitle {
 .cramped {
   visibility: hidden;
 }
-/* Who speaks (shared/speakers.ts), before the first line on screen. Colour, font and outline come from the line. */
-.original > span[data-label]::before,
-body[data-show='translation'] .translation > span[data-label]::before {
-  content: attr(data-label);
-  margin-inline-end: var(--sub-label-gap);
-  font-size: var(--sub-label-size);
-  opacity: var(--sub-label-dim);
-}
 /* Words a partial may still rewrite (steady.ts). */
 .unsettled {
   opacity: 0.55;
-}
-body[data-show='translation'] .original,
-body[data-show='original'] .translation {
-  display: none;
 }
 
 @media (prefers-reduced-motion: reduce) {

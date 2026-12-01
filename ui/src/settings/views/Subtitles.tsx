@@ -1,6 +1,7 @@
 // A still frame shows the real look of subtitles while their controls change.
 import { useState } from 'react';
 import { speakerLabel } from '../../shared/speakers';
+import '../../shared/subtitle.css';
 import type { Speakers, SubtitleShow, SubtitleStyle } from '../../shared/types';
 import { Segmented, Switch } from '../components/Controls';
 import { Group, Row, Stack } from '../components/Layout';
@@ -38,31 +39,6 @@ const SAMPLE = [
   },
 ];
 
-function PreviewTurn(props: { turn: (typeof SAMPLE)[number]; show: SubtitleShow; labelled: boolean }) {
-  const { turn, show, labelled } = props;
-  const label = labelled && (
-    <span className="me-(--sub-label-gap) text-(length:--sub-label-size) opacity-(--sub-label-dim)">
-      {turn.speaker}
-    </span>
-  );
-  return (
-    <>
-      {show !== 'translation' && (
-        <span className="opacity-(--sub-original)">
-          {label}
-          {turn.original}
-        </span>
-      )}
-      {show !== 'original' && (
-        <span>
-          {show === 'translation' && label}
-          {turn.translation}
-        </span>
-      )}
-    </>
-  );
-}
-
 function Preview(props: { size: number; show: SubtitleShow; backdrop: boolean; speakers: Speakers }) {
   const labelled = props.speakers !== 'off';
   const turns = labelled ? SAMPLE : SAMPLE.slice(-1);
@@ -72,17 +48,27 @@ function Preview(props: { size: number; show: SubtitleShow; backdrop: boolean; s
       className="sticky top-0 z-10 flex aspect-16/6 items-end justify-center rounded-row bg-screen p-4"
     >
       <div
+        data-show={props.show}
         className={`flex flex-col items-start gap-(--sub-gap) rounded-(--backdrop-radius) p-(--sub-pad) text-start leading-(--sub-line) font-semibold text-white subtitle-ink ${props.backdrop ? 'bg-(--backdrop)' : ''}`}
         style={{ fontSize: `${props.size}px` }}
       >
-        {turns.map((turn, i) => (
-          <p
-            key={turn.speaker}
-            className={`flex flex-col items-start gap-(--sub-turn-gap) ${i < turns.length - 1 ? 'opacity-(--sub-previous)' : ''}`}
-          >
-            <PreviewTurn turn={turn} show={props.show} labelled={labelled} />
-          </p>
-        ))}
+        {turns.map((turn, i) => {
+          const label = labelled ? turn.speaker : undefined;
+          return (
+            <div
+              key={turn.speaker}
+              className="turn"
+              data-role={i < turns.length - 1 ? 'previous' : 'current'}
+            >
+              <p className="original">
+                <span data-label={label}>{turn.original}</span>
+              </p>
+              <p className="translation">
+                <span data-label={label}>{turn.translation}</span>
+              </p>
+            </div>
+          );
+        })}
       </div>
     </div>
   );
