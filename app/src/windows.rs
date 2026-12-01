@@ -275,34 +275,63 @@ pub fn preset(app: &AppHandle, which: Floating, s: &Settings, h: Edge, v: Edge) 
     }
 }
 
-/// Built when needed and destroyed on close, so it costs no memory meanwhile.
-pub fn show_settings(app: &AppHandle) -> Result<()> {
+/// A window built when needed and destroyed on close, so it costs no memory meanwhile.
+pub struct Page {
+    pub label: &'static str,
+    title: &'static str,
+    size: (f64, f64),
+    min: (f64, f64),
+}
+
+pub const SETTINGS: Page = Page {
+    label: "settings",
+    title: "OpenLang Settings",
+    size: (760.0, 600.0),
+    min: (640.0, 480.0),
+};
+
+pub const HISTORY: Page = Page {
+    label: "history",
+    title: "OpenLang History",
+    size: (820.0, 620.0),
+    min: (560.0, 420.0),
+};
+
+/// Shows the page, building it first when needed; `built` runs once on a new window.
+fn show_page(app: &AppHandle, page: &Page, built: impl FnOnce(&WebviewWindow)) -> Result<()> {
     let fail = |e: tauri::Error| Error::Config(e.to_string());
-    let window = match app.get_webview_window("settings") {
+    let window = match app.get_webview_window(page.label) {
         Some(w) => w,
         None => {
-            let window = blend_title_bar(WebviewWindowBuilder::new(
-                app,
-                "settings",
-                WebviewUrl::App("settings/index.html".into()),
-            ))
-            .title("OpenLang Settings")
-            .inner_size(760.0, 600.0)
-            .min_inner_size(640.0, 480.0)
-            .build()
-            .map_err(fail)?;
-            // The page cannot be trusted to say goodbye, so the sample caption it asked for ends here.
-            let app = app.clone();
-            window.on_window_event(move |e| {
-                if matches!(e, tauri::WindowEvent::Destroyed) {
-                    preview(&app, false);
-                }
-            });
+            let url = WebviewUrl::App(format!("{}/index.html", page.label).into());
+            let window = blend_title_bar(WebviewWindowBuilder::new(app, page.label, url))
+                .title(page.title)
+                .inner_size(page.size.0, page.size.1)
+                .min_inner_size(page.min.0, page.min.1)
+                .build()
+                .map_err(fail)?;
+            built(&window);
             window
         }
     };
     window.show().map_err(fail)?;
     window.set_focus().map_err(fail)
+}
+
+pub fn show_settings(app: &AppHandle) -> Result<()> {
+    show_page(app, &SETTINGS, |window| {
+        // The page cannot be trusted to say goodbye, so the sample caption it asked for ends here.
+        let app = app.clone();
+        window.on_window_event(move |e| {
+            if matches!(e, tauri::WindowEvent::Destroyed) {
+                preview(&app, false);
+            }
+        });
+    })
+}
+
+pub fn show_history(app: &AppHandle) -> Result<()> {
+    show_page(app, &HISTORY, |_| {})
 }
 
 type Builder<'a> = WebviewWindowBuilder<'a, tauri::Wry, AppHandle>;

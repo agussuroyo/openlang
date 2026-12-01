@@ -2,6 +2,7 @@
 
 mod commands;
 mod engine;
+mod history;
 mod hotkey;
 mod modules;
 mod placement;
@@ -32,12 +33,13 @@ fn open_settings(app: &tauri::AppHandle) {
     }
 }
 
-/// Settings file and models folder. Models are large, so on Windows they stay out of the
-/// roaming profile.
-fn folders(app: &tauri::App) -> tauri::Result<(PathBuf, PathBuf)> {
+/// Settings file, models folder and history folder. Models are large, so on Windows they stay
+/// out of the roaming profile.
+fn folders(app: &tauri::App) -> tauri::Result<(PathBuf, PathBuf, PathBuf)> {
     let path = app.path();
     let settings = path.app_config_dir()?.join("settings.json");
     let models = path.app_local_data_dir()?.join("models");
+    let history = path.app_data_dir()?.join("history");
     let old = |dir: PathBuf| dir.with_file_name(OLD_IDENTIFIER);
     move_once(&old(path.app_data_dir()?).join("models"), &models);
     move_once(
@@ -47,7 +49,7 @@ fn folders(app: &tauri::App) -> tauri::Result<(PathBuf, PathBuf)> {
     for dir in [path.app_data_dir()?, path.app_config_dir()?] {
         let _ = fs::remove_dir(old(dir)); // Only when nothing else is left in it.
     }
-    Ok((settings, models))
+    Ok((settings, models, history))
 }
 
 fn move_once(from: &Path, to: &Path) {
@@ -63,17 +65,30 @@ fn move_once(from: &Path, to: &Path) {
     }
 }
 
+/// Off the main thread, so a large history never delays the first window.
+fn forget_old(history: history::Store, keep_days: u32) {
+    std::thread::spawn(move || {
+        if let Err(e) = history.keep_days(keep_days, history::now_ms()) {
+            eprintln!("{e}");
+        }
+    });
+}
+
 fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
-    let (file, models) = folders(app)?;
+    let (file, models, history_folder) = folders(app)?;
     let file = settings::SettingsFile(file);
     let secrets = Box::new(settings::Keychain(KEYCHAIN));
+    let history = history::Store::new(history_folder);
     let engine = Arc::new(engine::Engine::new(
         app.handle().clone(),
         modules::registry(&models),
         file,
         secrets,
+        history.clone(),
     ));
     let settings = engine.settings();
+    forget_old(history.clone(), settings.history.keep_days);
+    app.manage(history);
     app.manage(windows::Desk::default());
     app.manage::<commands::Shared>(engine);
     windows::float(app.handle());
@@ -142,6 +157,12 @@ fn main() {
             commands::start,
             commands::stop,
             commands::show_settings,
+            commands::show_history,
+            history::history_sessions,
+            history::history_read,
+            history::history_delete,
+            history::history_delete_all,
+            history::history_export,
             commands::set_visible,
             commands::resize_island,
             commands::fit_caption,
