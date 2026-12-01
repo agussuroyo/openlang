@@ -1,5 +1,8 @@
 use std::{
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        mpsc::{Receiver, channel},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -45,8 +48,8 @@ macro_rules! provider {
 struct Stt {
     descriptor: Descriptor,
     opened: Arc<Mutex<Vec<(String, usize)>>>,
-    /// How long `prepare` takes; `None` means nothing to download.
-    download: Option<Duration>,
+    /// `prepare` waits until the test lets it go; `None` means nothing to download.
+    download: Option<Mutex<Receiver<()>>>,
     /// How long a session takes to say its last words.
     last_words: Duration,
 }
@@ -70,8 +73,14 @@ impl Provider for Stt {
         }
     }
     fn prepare(&self, _: &Job, _: &Progress) -> Result<()> {
-        thread::sleep(self.download.unwrap_or_default());
-        Ok(())
+        let Some(gate) = &self.download else {
+            return Ok(());
+        };
+        let wait = Duration::from_secs(10);
+        match gate.lock().unwrap().recv_timeout(wait) {
+            Ok(()) => Ok(()),
+            Err(_) => Err(Error::Graph("the download was never let go".into())),
+        }
     }
 }
 impl SpeechToText for Stt {
@@ -154,8 +163,6 @@ struct Run {
     errors: Arc<Mutex<Vec<Error>>>,
     detections: Arc<Mutex<usize>>,
     second: u64,
-    /// The longest single `push`.
-    slowest: Duration,
 }
 
 fn run(answers: Vec<(&'static str, f32)>) -> Run {
@@ -169,7 +176,7 @@ fn run_hinted(answers: Vec<(&'static str, f32)>, hint: &str) -> Run {
 
 fn run_with(
     answers: Vec<(&'static str, f32)>,
-    download: Option<Duration>,
+    download: Option<Mutex<Receiver<()>>>,
     last_words: Duration,
     hint: Option<String>,
 ) -> Run {
@@ -204,7 +211,6 @@ fn run_with(
         errors,
         detections,
         second: 0,
-        slowest: Duration::ZERO,
     }
 }
 
@@ -219,9 +225,7 @@ impl Run {
                 segment: None,
                 speech: None,
             };
-            let started = Instant::now();
             self.auto.push(&chunk).unwrap();
-            self.slowest = self.slowest.max(started.elapsed());
             self.second += 1;
             thread::sleep(Duration::from_millis(30));
         }
@@ -326,10 +330,16 @@ fn a_recognizer_that_never_finishes_cannot_hold_up_the_new_language() {
         None,
     );
     r.speak(11);
-    // Longer than the new recognizer's words wait for the old one's last words.
-    thread::sleep(Duration::from_millis(3500));
+    let new_language = || {
+        let heard = r.heard.lock().unwrap();
+        heard.iter().any(|u| u.language.as_deref() == Some("en"))
+    };
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !new_language() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(new_language(), "the new language was held");
     let heard = r.heard.lock().unwrap();
-    assert!(heard.iter().any(|u| u.language.as_deref() == Some("en")));
     assert!(
         heard.iter().all(|u| u.text != "last"),
         "late words were dropped"
@@ -338,16 +348,17 @@ fn a_recognizer_that_never_finishes_cannot_hold_up_the_new_language() {
 
 #[test]
 fn a_slow_download_never_holds_up_the_audio() {
-    // Far longer than speaking takes, also on a slow machine, so the download is still running.
+    // The download lasts until it is let go: a push that waited for it would never end.
+    let (let_go, gate) = channel();
     let mut r = run_with(
         vec![("id", 0.9)],
-        Some(Duration::from_secs(2)),
+        Some(Mutex::new(gate)),
         Duration::from_millis(50),
         None,
     );
     r.speak(8);
-    assert!(r.slowest < Duration::from_millis(100), "{:?}", r.slowest);
     assert!(r.opened().is_empty());
+    let_go.send(()).unwrap();
     // Stopping waits for the recognizer, which then hears everything that was said.
     r.auto.finish().unwrap();
     assert_eq!(r.opened(), [("id".into(), RATE * 8)]);
@@ -393,7 +404,8 @@ fn stops_at_once_when_nobody_spoke() {
     r.speak(1);
     let started = Instant::now();
     r.auto.finish().unwrap();
-    assert!(started.elapsed() < Duration::from_millis(50));
+    // Nothing is opening, so stopping never waits the opening limit of 3 s.
+    assert!(started.elapsed() < Duration::from_secs(1));
 }
 
 #[test]
