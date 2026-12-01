@@ -1,19 +1,27 @@
 //! Owns the running session and tells the windows what it is doing.
 
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
+use std::{
+    cell::Cell,
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError, TryLockError,
+        atomic::{AtomicBool, Ordering::SeqCst},
+    },
+    time::{Duration, Instant},
+};
 
 use openlang_core::{
     Error, Result,
     auto_language::to_prepare,
-    domain::{EventBody, SessionEvent},
+    domain::{EVENT_SCHEMA, EventBody, SessionEvent, Speakers},
     ports::{EventSink, Job, Provider, Readiness, SecretStore},
     registry::{Registry, check_consent},
     session::Session,
 };
 use serde::Serialize;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 use crate::{
+    commands::Shared,
     history, hotkey,
     settings::{Settings, SettingsFile},
     windows::{self, Floating},
@@ -45,7 +53,14 @@ pub struct Engine {
     heard: Arc<Mutex<Option<String>>>,
     history: history::Store,
     app: AppHandle,
+    /// Set while the speaker models download, so only one download runs.
+    fetching_speakers: AtomicBool,
+    /// Set once a failed speaker download was shown, so it is shown only once.
+    speaker_failure_shown: AtomicBool,
 }
+
+/// How often the island hears that the speaker models are still on their way.
+const FETCH_NOTE_EVERY: Duration = Duration::from_secs(2);
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -100,6 +115,8 @@ impl Engine {
             heard: Arc::default(),
             history,
             app,
+            fetching_speakers: AtomicBool::new(false),
+            speaker_failure_shown: AtomicBool::new(false),
         }
     }
 
@@ -139,7 +156,7 @@ impl Engine {
 
     fn open(&self) -> Result<Session> {
         let settings = self.settings();
-        let plan = settings.plan(&self.registry, self.secrets.as_ref())?;
+        let mut plan = settings.plan(&self.registry, self.secrets.as_ref())?;
         let job = |options: &openlang_core::ports::Options| Job {
             source: plan.source_language.clone(),
             target: plan.target_language.clone(),
@@ -162,9 +179,9 @@ impl Engine {
         if let Some(voice) = &self.registry.voice {
             let _ = self.prepare(voice.as_ref(), &Job::default());
         }
-        // Without them captions still run, unlabelled; the speaker stage reports why.
-        for model in self.registry.speaker_models(plan.speakers) {
-            let _ = self.prepare(model, &Job::default());
+        // Never waited for: captions start unlabelled, and the session reopens once they are here.
+        if self.speakers_missing(plan.speakers) {
+            plan.speakers = Speakers::Off;
         }
         let mut sinks: Vec<Arc<dyn EventSink>> = vec![
             Arc::new(Windows(self.app.clone())),
@@ -196,6 +213,83 @@ impl Engine {
         })?;
         self.set_status(Status::Starting);
         provider.readiness(job).into_result()
+    }
+
+    /// Starts the speaker model download when one is missing. True until they are all here.
+    fn speakers_missing(&self, level: Speakers) -> bool {
+        let missing = self
+            .registry
+            .speaker_models(level)
+            .into_iter()
+            .any(needs_download);
+        if missing && !self.fetching_speakers.swap(true, SeqCst) {
+            let app = self.app.clone();
+            std::thread::spawn(move || fetch_speakers(&app, level));
+        }
+        missing
+    }
+
+    /// Downloads one model while captions go on; the island says one is on its way.
+    fn fetch(&self, model: &dyn Provider) -> Result<()> {
+        let job = Job::default();
+        if !needs_download(model) {
+            return model.readiness(&job).into_result();
+        }
+        let noted = Cell::new(None::<Instant>);
+        model.prepare(&job, &|_| {
+            if noted
+                .get()
+                .is_some_and(|at| at.elapsed() < FETCH_NOTE_EVERY)
+            {
+                return;
+            }
+            noted.set(Some(Instant::now()));
+            let name = model.descriptor().name;
+            self.tell_island(Error::ModelMissing(format!("{name} is downloading")));
+        })?;
+        model.readiness(&job).into_result()
+    }
+
+    /// Shows a speaker download failure once, and only while a session runs.
+    fn report_speaker_failure(&self, error: Error) {
+        if self.speaker_failure_shown.load(SeqCst) {
+            return;
+        }
+        if self.tell_island(error) {
+            self.speaker_failure_shown.store(true, SeqCst);
+        }
+    }
+
+    /// Sends the running session's island a problem without stopping it. False when none runs.
+    fn tell_island(&self, error: Error) -> bool {
+        let Ok(session) = self.session.try_lock() else {
+            return false;
+        };
+        let Some(id) = session.as_ref().map(|s| s.id) else {
+            return false;
+        };
+        drop(session);
+        let event = SessionEvent {
+            schema: EVENT_SCHEMA,
+            session: id,
+            body: EventBody::Failed {
+                node: "speakers".into(),
+                error,
+            },
+        };
+        self.app
+            .emit_to(Floating::Island.label(), "session", event)
+            .is_ok()
+    }
+
+    /// Stops and starts a running session, so it is built again from the settings and models.
+    fn reopen(&self) -> Result<()> {
+        let running = lock(&self.session).is_some();
+        if !running {
+            return Ok(());
+        }
+        self.stop();
+        self.start()
     }
 
     pub fn stop(&self) {
@@ -266,11 +360,34 @@ impl Engine {
         if old.subtitle.backdrop != new.subtitle.backdrop {
             windows::backdrop(&self.app, new.subtitle.backdrop);
         }
-        let running = lock(&self.session).is_some();
-        if running && old.pipeline_differs(&new) {
-            self.stop();
-            self.start()?;
+        if old.pipeline_differs(&new) {
+            self.reopen()?;
         }
         Ok(())
+    }
+}
+
+fn needs_download(model: &dyn Provider) -> bool {
+    matches!(
+        model.readiness(&Job::default()),
+        Readiness::NeedsDownload { .. }
+    )
+}
+
+/// Downloads the speaker models, then reopens a running session so its speaker stage joins.
+fn fetch_speakers(app: &AppHandle, level: Speakers) {
+    let Some(engine) = app.try_state::<Shared>().map(|s| s.inner().clone()) else {
+        return;
+    };
+    let fetched = engine
+        .registry
+        .speaker_models(level)
+        .into_iter()
+        .try_for_each(|model| engine.fetch(model));
+    engine.fetching_speakers.store(false, SeqCst);
+    match fetched {
+        // A failed start is already visible as a status.
+        Ok(()) => drop(engine.reopen()),
+        Err(error) => engine.report_speaker_failure(error),
     }
 }
