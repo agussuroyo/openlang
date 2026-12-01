@@ -176,8 +176,11 @@ pub trait VoiceSession: Send {
     /// 16 kHz mono in whole `voice::FRAME`s, in order. Returns the chance of speech, from 0 to
     /// 1, of the oldest frames not answered yet; the rest are answered by later calls.
     fn hear(&mut self, samples: &[f32]) -> Result<Vec<f32>>;
-    /// Answers every frame still waiting.
+    /// Answers every frame still waiting; hearing may go on after.
     fn flush(&mut self) -> Result<Vec<f32>>;
+    /// `frames` whole frames of exact silence, after every frame before was answered, which the
+    /// caller answers 0 without hearing them. A session that keeps what it heard takes them in.
+    fn silence(&mut self, _frames: usize) {}
 }
 
 /// Tells how many people speak at once, for up to `OVERLAP_SPEAKERS` voices.

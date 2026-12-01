@@ -103,6 +103,13 @@ impl Marker {
         self.mark(heard)
     }
 
+    /// As `push`, for exact silence: no speech, and the detector is not run on it.
+    pub(super) fn silence(&mut self, chunk: &AudioChunk) -> Vec<Arc<AudioChunk>> {
+        self.at.get_or_insert(chunk.at);
+        let heard = self.framer.silence(&chunk.samples);
+        self.mark(heard)
+    }
+
     /// Every frame still waiting.
     pub(super) fn flush(&mut self) -> Vec<Arc<AudioChunk>> {
         let heard = self.framer.flush();

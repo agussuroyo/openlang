@@ -115,4 +115,10 @@ impl VoiceSession for Listen {
     fn flush(&mut self) -> Result<Vec<f32>> {
         self.answer()
     }
+    /// Silence not heard is still the context of the frames after it.
+    fn silence(&mut self, frames: usize) {
+        self.heard.extend(std::iter::repeat_n(0.0, frames * FRAME));
+        let excess = self.heard.len().saturating_sub(CONTEXT * FRAME);
+        self.heard.drain(..excess);
+    }
 }

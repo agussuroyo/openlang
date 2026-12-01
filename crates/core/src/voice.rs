@@ -93,6 +93,11 @@ impl VoiceSession for Energy {
     fn flush(&mut self) -> Result<Vec<f32>> {
         Ok(Vec::new())
     }
+    fn silence(&mut self, frames: usize) {
+        for _ in 0..frames {
+            self.chance(&[0.0; FRAME]);
+        }
+    }
 }
 
 /// A frame of audio and its chance of speech.
@@ -148,6 +153,21 @@ impl Framer {
             return Ok(self.answer(chances));
         }
         let chances = self.session.flush()?;
+        Ok(self.answer(chances))
+    }
+
+    /// As `push`, for exact silence, which is never speech: its whole frames are answered 0
+    /// without the session hearing them, once the frames before are answered.
+    pub fn silence(&mut self, samples: &[f32]) -> Result<Vec<Heard>> {
+        if !self.partial.is_empty() || !samples.len().is_multiple_of(FRAME) {
+            return self.push(samples);
+        }
+        let frames = samples.len() / FRAME;
+        self.asked
+            .extend(samples.chunks(FRAME).map(<[f32]>::to_vec));
+        let mut chances = self.session.flush()?;
+        self.session.silence(frames);
+        chances.extend(std::iter::repeat_n(0.0, frames));
         Ok(self.answer(chances))
     }
 
@@ -237,6 +257,27 @@ mod tests {
         let rest = f.fall_back();
         assert_eq!(rest.len(), 5, "the two waiting and the three just pushed");
         assert_eq!(f.push(&loud).unwrap().len(), 3, "energy answers at once");
+    }
+
+    #[test]
+    fn exact_silence_is_answered_without_the_session_hearing_it() {
+        // Hearing a fourth frame fails.
+        let mut f = Framer::new(Box::new(Late {
+            heard: 0,
+            answered: 0,
+            fail_at: 4,
+        }));
+        let loud = vec![0.3; FRAME * 3];
+        let mut heard = f.push(&loud).unwrap();
+        heard.extend(f.silence(&[0.0; FRAME * 10]).unwrap());
+        let chances: Vec<f32> = heard.iter().map(|(_, c)| *c).collect();
+        assert_eq!(chances, [[0.9; 3].as_slice(), &[0.0; 10]].concat());
+        let samples: Vec<f32> = heard.iter().flat_map(|(s, _)| s.clone()).collect();
+        assert_eq!(samples, [loud, vec![0.0; FRAME * 10]].concat());
+        assert!(
+            f.silence(&[0.0; FRAME + 100]).is_err(),
+            "part of a frame is heard"
+        );
     }
 
     #[test]

@@ -588,7 +588,8 @@ impl SeparateNode {
         Ok(())
     }
 
-    /// Lane B gets each frame once its chance of speech is heard, a few frames later.
+    /// Lane B gets each frame once its chance of speech is heard, a few frames later. Exact
+    /// silence, most of lane B, is never speech: the detector does not run on it.
     fn send_b(&mut self, frame: &AudioChunk, packet: Packet) -> Result<()> {
         if self.b_until.is_some_and(|until| end(frame) <= until) {
             return Ok(());
@@ -597,7 +598,11 @@ impl SeparateNode {
         let Packet::Audio(chunk) = packet else {
             return Ok(());
         };
-        let marked = self.lane_b()?.push(&chunk);
+        let lane_b = self.lane_b()?;
+        let marked = match chunk.samples.iter().all(|s| *s == 0.0) {
+            true => lane_b.silence(&chunk),
+            false => lane_b.push(&chunk),
+        };
         self.emit_b(marked)
     }
 
