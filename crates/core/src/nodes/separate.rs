@@ -2,7 +2,7 @@ use std::{
     collections::VecDeque,
     sync::{
         Arc,
-        mpsc::{Receiver, Sender, channel},
+        mpsc::{Receiver, Sender, TryRecvError, channel},
     },
     time::{Duration, Instant},
 };
@@ -35,8 +35,9 @@ const BEHIND: Duration = Duration::from_secs(1);
 const LATEST: Duration = Duration::from_millis(150);
 /// Fed to the separator to push its last samples out.
 const QUIET: [f32; 1024] = [0.0; 1024];
-/// How long the end waits for a session still opening.
-const LAST_OPEN: Duration = Duration::from_secs(2);
+/// How long the end waits for a session still opening and the voice it lifts; the rest passes
+/// as it came.
+const LAST: Duration = Duration::from_secs(2);
 
 fn end(chunk: &AudioChunk) -> Duration {
     chunk.at + speech_duration(chunk.samples.len())
@@ -56,8 +57,9 @@ fn like(frame: &AudioChunk, samples: Vec<f32>, speech: Option<f32>) -> Packet {
 /// Splits two voices talking at once into two lanes. One voice, or none, passes to lane A
 /// untouched and at once. With two, the second voice is lifted out to lane B, from where it
 /// began, and lane A gets the mix without it. Lane B hears nothing until two voices talk at once.
-/// While lifting, both lanes are only as late as the separator. The model loads and each voice
-/// is learnt on a thread of their own, so lane A never waits for them.
+/// While lifting, both lanes are only as late as the separator. The model loads, each voice is
+/// learnt and lifted on threads of their own, so lane A never waits for them: while the
+/// separator catches up on the audio kept, lane A gets the mix and only lane B waits.
 pub struct SeparateNode {
     separator: Arc<dyn VoiceSeparator>,
     opener: Option<Opener>,
@@ -72,9 +74,7 @@ pub struct SeparateNode {
     b_until: Option<Duration>,
     /// Frames that end at or before this were routed by who talks.
     decided: Duration,
-    lifting: Option<Lifting>,
-    /// Lifted frames on their way to the lanes, kept to fill again.
-    ready: Vec<Lifted>,
+    lifting: Option<Lifter>,
     /// Separation failed or fell behind; voices pass as they came for the rest of the session.
     gave_up: bool,
     began: Instant,
@@ -95,7 +95,6 @@ impl SeparateNode {
             b_until: None,
             decided: Duration::ZERO,
             lifting: None,
-            ready: Vec::new(),
             gave_up: false,
             began: Instant::now(),
             clock: Clock::default(),
@@ -107,21 +106,31 @@ impl SeparateNode {
         self.clock.heard(self.began.elapsed(), end(&chunk));
         self.kept.push_back(chunk.clone());
         self.forget_old()?;
-        if let Some(lifting) = &mut self.lifting {
-            lifting.feed(&chunk);
-            return self.lift(false);
+        self.take_lifted()?;
+        if let Some(lifter) = self.lifting.as_mut().filter(|l| !l.ending) {
+            let busy = lifter.unanswered > 0;
+            lifter.feed(&chunk);
+            if busy {
+                return self.serve_waiting();
+            }
+            return self.wait_lifted();
         }
         self.send_a(&chunk, Packet::Audio(chunk.clone()))?;
         self.opened()
     }
 
-    /// Audio older than `KEEP` is let go; lane B, once begun, hears it as silence.
+    /// Audio older than `KEEP` is let go; lane B, once begun, hears it as silence. While a
+    /// voice is lifted, audio lane B still waits for is kept.
     fn forget_old(&mut self) -> Result<()> {
         let newest = self.kept.back().map_or(Duration::ZERO, |c| end(c));
+        let lane_b = match self.lifting {
+            Some(_) => self.b_until.unwrap_or_default(),
+            None => Duration::MAX,
+        };
         while let Some(old) = self
             .kept
             .front()
-            .filter(|c| end(c) + KEEP < newest)
+            .filter(|c| end(c) + KEEP < newest && end(c) <= lane_b)
             .cloned()
         {
             self.kept.pop_front();
@@ -155,7 +164,7 @@ impl SeparateNode {
     }
 
     /// Routes every kept frame that who talks is now known for, though none after a second
-    /// voice that ended while its session still opens.
+    /// voice that ended while its session still opens or its last audio is lifted.
     fn decide(&mut self) -> Result<()> {
         let until = self.talk.until().unwrap_or_default();
         let known: Vec<Arc<AudioChunk>> = self
@@ -165,13 +174,22 @@ impl SeparateNode {
             .cloned()
             .collect();
         for frame in known {
+            if self.held() {
+                return Ok(());
+            }
             self.route(&frame)?;
-            if self.opening.as_ref().is_some_and(|o| o.until.is_some()) {
+            if self.held() {
                 return Ok(());
             }
             self.decided = end(&frame);
         }
         Ok(())
+    }
+
+    /// A second voice ended, and lane B still waits for its session or its last audio.
+    fn held(&self) -> bool {
+        self.opening.as_ref().is_some_and(|o| o.until.is_some())
+            || self.lifting.as_ref().is_some_and(|l| l.ending)
     }
 
     fn route(&mut self, frame: &Arc<AudioChunk>) -> Result<()> {
@@ -183,12 +201,11 @@ impl SeparateNode {
             }
             return Ok(());
         }
-        if let Some(lifting) = &self.lifting {
-            if second.as_ref().map(|t| t.speaker) == Some(lifting.speaker) {
+        if let Some(lifter) = &self.lifting {
+            if second.as_ref().map(|t| t.speaker) == Some(lifter.speaker) {
                 return Ok(());
             }
-            self.lift(true)?;
-            self.lifting = None;
+            return self.end_lifting();
         }
         match second {
             Some(talker) if !self.gave_up => self.begin(frame, &talker),
@@ -228,8 +245,7 @@ impl SeparateNode {
     }
 
     /// At the end, the session asked for is waited for, as audio may come faster than real time.
-    fn last_opened(&mut self) -> Result<()> {
-        let deadline = Instant::now() + LAST_OPEN;
+    fn last_opened(&mut self, deadline: Instant) -> Result<()> {
         while self.opening.is_some() {
             let left = deadline.saturating_duration_since(Instant::now());
             let Ok(answer) = self.opener()?.opened.recv_timeout(left) else {
@@ -241,28 +257,22 @@ impl SeparateNode {
     }
 
     /// An answer for a session no longer wanted is let go. A second voice that already ended
-    /// is lifted whole, then the frames after it are routed.
+    /// is lifted whole; the frames after it are routed once it is.
     fn answered(&mut self, (ask, session): Opened) -> Result<()> {
         let Some(opening) = self.opening.take_if(|o| o.ask == ask) else {
             return Ok(());
         };
-        let ended = opening.until.is_some();
         match session {
-            Ok(session) => self.lift_from(session, &opening)?,
+            Ok(session) => self.lift_from(session, &opening),
             Err(e) => {
                 self.opening = Some(opening);
                 self.give_up(e)?;
+                self.decide()
             }
         }
-        if !ended {
-            return Ok(());
-        }
-        self.lift(true)?;
-        self.lifting = None;
-        self.decide()
     }
 
-    /// Lifts from where the second voice began, using the audio kept.
+    /// Lifts from where the second voice began, using the audio kept, which lane A already has.
     fn lift_from(&mut self, session: Box<dyn SeparatorSession>, opening: &Opening) -> Result<()> {
         let oldest = self.kept.front().map_or(opening.from, |c| c.at);
         let from = opening
@@ -270,13 +280,121 @@ impl SeparateNode {
             .max(oldest)
             .max(self.b_until.unwrap_or_default());
         self.b_until.get_or_insert(from);
-        let mut lifting = Lifting::new(session, opening.speaker, self.began.elapsed());
+        let mut lifter = Lifter::start(session, opening.speaker, self.began.elapsed());
         let until = opening.until.unwrap_or(Duration::MAX);
         for chunk in self.kept.iter().filter(|c| c.at >= from && end(c) <= until) {
-            lifting.feed(chunk);
+            lifter.feed(chunk);
         }
-        self.lifting = Some(lifting);
-        self.lift(false)
+        if opening.until.is_some() {
+            lifter.end();
+        }
+        self.lifting = Some(lifter);
+        Ok(())
+    }
+
+    /// Lifts what was fed to its end; lane A goes on with the mix meanwhile.
+    fn end_lifting(&mut self) -> Result<()> {
+        self.serve_waiting()?;
+        if let Some(lifter) = &mut self.lifting {
+            lifter.end();
+        }
+        Ok(())
+    }
+
+    /// Lane A gets the mix of every frame still waiting for the separator.
+    fn serve_waiting(&mut self) -> Result<()> {
+        let Some(lifter) = &self.lifting else {
+            return Ok(());
+        };
+        let unserved: Vec<Arc<AudioChunk>> = lifter
+            .waiting
+            .iter()
+            .filter(|c| end(c) > self.a_until)
+            .cloned()
+            .collect();
+        for frame in unserved {
+            self.send_a(&frame, Packet::Audio(frame.clone()))?;
+        }
+        Ok(())
+    }
+
+    /// Sends on what the separator answered so far.
+    fn take_lifted(&mut self) -> Result<()> {
+        while let Some(lifter) = &self.lifting {
+            match lifter.answers.try_recv() {
+                Ok(answer) => self.lifted(answer)?,
+                Err(TryRecvError::Empty) => return Ok(()),
+                Err(TryRecvError::Disconnected) => {
+                    return self.give_up(Error::Graph("voice separation stopped".into()));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Waits for the separator to answer what was fed, though never longer than `LATEST`.
+    fn wait_lifted(&mut self) -> Result<()> {
+        let deadline = Instant::now() + LATEST;
+        while let Some(lifter) = self.lifting.as_ref().filter(|l| l.unanswered > 0) {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let Ok(answer) = lifter.answers.recv_timeout(left) else {
+                return Ok(());
+            };
+            self.lifted(answer)?;
+        }
+        Ok(())
+    }
+
+    /// At the end, what was fed is lifted to its end, waited for until `deadline`.
+    fn last_lifted(&mut self, deadline: Instant) -> Result<()> {
+        if let Some(lifter) = self.lifting.as_mut().filter(|l| !l.ending) {
+            lifter.end();
+        }
+        while let Some(lifter) = &self.lifting {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match lifter.answers.recv_timeout(left) {
+                Ok(answer) => self.lifted(answer)?,
+                Err(_) => return self.pass_waiting(),
+            }
+        }
+        Ok(())
+    }
+
+    /// Sends lifted frames on; once the last one is, the frames after it are routed.
+    fn lifted(&mut self, answer: Answer) -> Result<()> {
+        let Some(lifter) = &mut self.lifting else {
+            return Ok(());
+        };
+        lifter.unanswered -= 1;
+        let lifted = match answer {
+            Ok(lifted) => lifted,
+            Err(e) => return self.give_up(e),
+        };
+        lifter.waiting.drain(..lifted.len());
+        let (since, delay) = (lifter.since, lifter.delay);
+        let done = lifter.ending && lifter.unanswered == 0;
+        for lifted in lifted {
+            // Lane A already has it: only lane B waits, so it is never too late.
+            let served = end(&lifted.chunk) <= self.a_until;
+            let late = self
+                .clock
+                .late(self.began.elapsed(), end(&lifted.chunk) + delay, since);
+            if late > LATEST && !served {
+                self.send_a(&lifted.chunk, Packet::Audio(lifted.chunk.clone()))?;
+                self.quiet_b(&lifted.chunk)?;
+                continue;
+            }
+            let speech = lifted.chunk.speech;
+            let a = like(&lifted.chunk, lifted.a, speech);
+            let b = like(&lifted.chunk, lifted.b, speech);
+            self.send_a(&lifted.chunk, a)?;
+            self.send_b(&lifted.chunk, b)?;
+        }
+        if !done {
+            return Ok(());
+        }
+        self.lifting = None;
+        self.decide()
     }
 
     /// The session still opening is not wanted: lane B hears silence where it would have lifted,
@@ -298,52 +416,21 @@ impl SeparateNode {
         Ok(())
     }
 
-    /// Separates what it can, or with `all` everything fed, and sends it on.
-    fn lift(&mut self, all: bool) -> Result<()> {
-        let Some(lifting) = &mut self.lifting else {
-            return Ok(());
-        };
-        if let Err(e) = lifting.separate(all) {
-            return self.give_up(e);
-        }
-        if lifting.behind > BEHIND {
-            return self.give_up(Error::Provider(
-                "voices talking at once are no longer separated: this computer is too slow".into(),
-            ));
-        }
-        let (since, delay) = (lifting.since, lifting.delay);
-        let mut ready = std::mem::take(&mut self.ready);
-        lifting.ready(&mut ready);
-        for lifted in ready.drain(..) {
-            // Lane A already has it: only lane B waits, so it is never too late.
-            let served = end(&lifted.chunk) <= self.a_until;
-            let late = self
-                .clock
-                .late(self.began.elapsed(), end(&lifted.chunk) + delay, since);
-            if late > LATEST && !served {
-                self.send_a(&lifted.chunk, Packet::Audio(lifted.chunk.clone()))?;
-                self.quiet_b(&lifted.chunk)?;
-                continue;
-            }
-            let speech = lifted.chunk.speech;
-            let a = like(&lifted.chunk, lifted.a, speech);
-            let b = like(&lifted.chunk, lifted.b, speech);
-            self.send_a(&lifted.chunk, a)?;
-            self.send_b(&lifted.chunk, b)?;
-        }
-        self.ready = ready;
-        Ok(())
-    }
-
     /// Reported once; what was being separated passes as it came.
     fn give_up(&mut self, error: Error) -> Result<()> {
         self.gave_up = true;
         started(&self.out)?.report(error);
         self.drop_opening()?;
-        let Some(lifting) = self.lifting.take() else {
+        self.pass_waiting()
+    }
+
+    /// Frames still waiting for the separator pass as they came: the mix to lane A, silence to
+    /// lane B.
+    fn pass_waiting(&mut self) -> Result<()> {
+        let Some(lifter) = self.lifting.take() else {
             return Ok(());
         };
-        for chunk in lifting.frames {
+        for chunk in lifter.waiting {
             self.send_a(&chunk, Packet::Audio(chunk.clone()))?;
             self.quiet_b(&chunk)?;
         }
@@ -401,9 +488,12 @@ impl Node for SeparateNode {
         }
     }
     fn finish(&mut self) -> Result<()> {
-        self.last_opened()?;
+        let deadline = Instant::now() + LAST;
+        self.last_opened(deadline)?;
         self.drop_opening()?;
-        self.lift(true)
+        self.last_lifted(deadline)?;
+        // Frames routed once the last voice was lifted may have asked for another.
+        self.drop_opening()
     }
 }
 
@@ -443,10 +533,74 @@ impl Opener {
     }
 }
 
+/// Fed to the lifting thread.
+enum Fed {
+    Frame(Arc<AudioChunk>),
+    /// Lift everything fed, then stop.
+    End,
+}
+
+/// The frames whose voice became known with one message.
+type Answer = Result<Vec<Lifted>>;
+
+/// Lifts one voice on a thread of its own, which ends after `Fed::End`, a failure, or once
+/// this is dropped.
+struct Lifter {
+    speaker: Speaker,
+    fed: Sender<Fed>,
+    answers: Receiver<Answer>,
+    /// Frames fed and not lifted yet, oldest first.
+    waiting: VecDeque<Arc<AudioChunk>>,
+    /// Messages sent and not answered yet.
+    unanswered: usize,
+    /// Told to lift everything fed; nothing more is fed.
+    ending: bool,
+    /// How late the separator gives its voice.
+    delay: Duration,
+    /// When lifting began, since the node began: audio kept from before is due from then.
+    since: Duration,
+}
+
+impl Lifter {
+    fn start(session: Box<dyn SeparatorSession>, speaker: Speaker, since: Duration) -> Self {
+        let lifting = Lifting::new(session);
+        let delay = lifting.delay;
+        let (fed, wanted) = channel();
+        let (answer, answers) = channel();
+        std::thread::spawn(move || lifting.run(&wanted, &answer));
+        Self {
+            speaker,
+            fed,
+            answers,
+            waiting: VecDeque::new(),
+            unanswered: 0,
+            ending: false,
+            delay,
+            since,
+        }
+    }
+
+    fn feed(&mut self, chunk: &Arc<AudioChunk>) {
+        self.waiting.push_back(chunk.clone());
+        self.send(Fed::Frame(chunk.clone()));
+    }
+
+    fn end(&mut self) {
+        self.ending = true;
+        self.send(Fed::End);
+    }
+
+    /// A thread that stopped is noticed by its answers.
+    fn send(&mut self, fed: Fed) {
+        if self.fed.send(fed).is_ok() {
+            self.unanswered += 1;
+        }
+    }
+}
+
 /// One voice lifted out of the mix, and the mix waiting for it.
 struct Lifting {
     session: Box<dyn SeparatorSession>,
-    speaker: Speaker,
     /// Frames fed and not sent on yet; `mix` holds their samples.
     frames: VecDeque<Arc<AudioChunk>>,
     mix: Vec<f32>,
@@ -459,8 +613,6 @@ struct Lifting {
     gain: Gain,
     /// How late the separator gives its voice.
     delay: Duration,
-    /// When lifting began, since the node began: audio kept from before is due from then.
-    since: Duration,
     /// Time spent separating beyond the length of the audio separated.
     behind: Duration,
 }
@@ -473,13 +625,11 @@ struct Lifted {
 }
 
 impl Lifting {
-    fn new(session: Box<dyn SeparatorSession>, speaker: Speaker, since: Duration) -> Self {
+    fn new(session: Box<dyn SeparatorSession>) -> Self {
         Self {
             late: session.delay(),
             delay: speech_duration(session.delay()),
-            since,
             session,
-            speaker,
             frames: VecDeque::new(),
             mix: Vec::new(),
             fed: 0,
@@ -489,9 +639,41 @@ impl Lifting {
         }
     }
 
+    /// Answers each message, frame by frame so a separator too slow for real time is soon
+    /// known, until `Fed::End`, a failure, or the node is gone.
+    fn run(mut self, wanted: &Receiver<Fed>, answers: &Sender<Answer>) {
+        for fed in wanted {
+            let all = match fed {
+                Fed::Frame(chunk) => {
+                    self.feed(&chunk);
+                    false
+                }
+                Fed::End => true,
+            };
+            let lifted = self.lift(all);
+            let stop = all || lifted.is_err();
+            if answers.send(lifted).is_err() || stop {
+                return;
+            }
+        }
+    }
+
     fn feed(&mut self, chunk: &Arc<AudioChunk>) {
         self.frames.push_back(chunk.clone());
         self.mix.extend(&chunk.samples);
+    }
+
+    /// Separates what was fed, with `all` to its end, and gives the frames whose voice is known.
+    fn lift(&mut self, all: bool) -> Result<Vec<Lifted>> {
+        self.separate(all)?;
+        if self.behind > BEHIND {
+            return Err(Error::Provider(
+                "voices talking at once are no longer separated: this computer is too slow".into(),
+            ));
+        }
+        let mut lifted = Vec::new();
+        self.ready(&mut lifted);
+        Ok(lifted)
     }
 
     /// Separates what was fed; with `all` also pushes the separator's last samples out.
@@ -736,7 +918,7 @@ mod tests {
     #[test]
     fn lanes_wait_only_for_the_separator_and_line_up_with_the_mix() {
         let echo = Echo(VecDeque::from(vec![0.0; LATE]));
-        let mut lifting = Lifting::new(Box::new(echo), Speaker::Person { number: 1 }, ms(0));
+        let mut lifting = Lifting::new(Box::new(echo));
         let mix = tone(330.0, 512 * 6);
         let mut sent = Vec::new();
         for (i, samples) in mix.chunks(512).enumerate() {
@@ -865,7 +1047,8 @@ mod tests {
         }
     }
 
-    /// Plays `frames` in real time; each `Talkers` comes after the frame given with it.
+    /// Plays `frames` in real time, as a capture does; each `Talkers` comes after the frame
+    /// given with it.
     fn play_told(
         separator: impl VoiceSeparator + 'static,
         frames: usize,
@@ -885,12 +1068,14 @@ mod tests {
             .unwrap();
         let graph = graph.start(Arc::new(|_, _| {})).unwrap();
         let input = graph.input();
+        let began = Instant::now();
         for i in 0..frames {
             input.emit(Packet::Audio(frame(i * FRAME, tone(330.0, FRAME))));
             for (_, said) in told.iter().filter(|(after, _)| *after == i) {
                 input.emit(Packet::Talkers(Arc::new(said.clone())));
             }
-            std::thread::sleep(speech_duration(FRAME));
+            let next = began + speech_duration((i + 1) * FRAME);
+            std::thread::sleep(next.saturating_duration_since(Instant::now()));
         }
         graph.finish();
         let take =
@@ -973,6 +1158,40 @@ mod tests {
             .collect();
         assert!(!backlog.is_empty(), "{b:?}");
         assert!(backlog.iter().all(|c| c.sound), "silent: {backlog:?}");
+        assert_no_time_lost(&b);
+    }
+
+    /// As measured: VoxLock learns a voice in about 375 ms and lifts at 0.73 of real time.
+    const VOXLOCK: Paced = Paced {
+        open: Duration::from_millis(375),
+        pace: 0.73,
+    };
+
+    #[test]
+    fn lane_a_never_waits_while_the_separator_catches_up_on_kept_audio() {
+        // A second voice since frame 30, known at 2 s, then all along: about 1.4 s kept to
+        // lift once the voice is learnt, at 0.73 of real time.
+        let mut told = vec![(61, said(30, 62, &[1, 2]))];
+        told.extend(
+            (62..206)
+                .step_by(16)
+                .map(|f| (f + 15, said(f, f + 16, &[1, 2]))),
+        );
+        let (a, b) = play_told(VOXLOCK, 220, &told);
+        assert_no_time_lost(&a);
+        let longest = a
+            .windows(2)
+            .map(|pair| pair[1].when - pair[0].when)
+            .max()
+            .unwrap();
+        assert!(longest < LATEST, "lane A waited {longest:?}");
+        let (began, ended) = (speech_duration(30 * FRAME), speech_duration(206 * FRAME));
+        let second: Vec<&Heard> = b
+            .iter()
+            .filter(|c| c.at >= began && c.end <= ended)
+            .collect();
+        assert!(second.len() > 150, "{b:?}");
+        assert!(second.iter().all(|c| c.sound), "silent: {second:?}");
         assert_no_time_lost(&b);
     }
 
