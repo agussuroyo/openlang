@@ -121,6 +121,8 @@ export function Island() {
     if (live && !listening.current) {
       setStartedAt(Date.now());
       setNote(LISTENING);
+      // A failure of an earlier session is old news; a new one arrives as its own event.
+      setDownload((last) => (last?.error ? null : last));
     }
     listening.current = live;
     setStatus(next);
