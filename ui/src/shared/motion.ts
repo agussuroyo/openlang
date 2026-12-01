@@ -1,5 +1,5 @@
 // Springs and one frame loop that sleeps when nothing moves.
-const reduce = matchMedia('(prefers-reduced-motion: reduce)');
+export const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 const style = getComputedStyle(document.documentElement);
 
 type Tuning = [stiffness: number, damping: number];
@@ -25,7 +25,7 @@ export function spring(x: number, t: Tuning): Spring {
 }
 export function tune(s: Spring, [k, c]: Tuning) {
   s.k = k;
-  s.c = reduce.matches ? 2 * Math.sqrt(k) : c;
+  s.c = reducedMotion.matches ? 2 * Math.sqrt(k) : c;
 }
 
 function step(s: Spring, dt: number) {

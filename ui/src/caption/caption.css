@@ -100,3 +100,10 @@ body[data-show='translation'] .original,
 body[data-show='original'] .translation {
   display: none;
 }
+
+@media (prefers-reduced-motion: reduce) {
+  .original > span,
+  .translation > span {
+    transition: none;
+  }
+}
