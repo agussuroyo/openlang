@@ -11,10 +11,10 @@ use std::{
 use openlang_core::{
     Error, Result,
     auto_language::to_prepare,
-    domain::{EventBody, SessionEvent, Speakers},
+    domain::{EventBody, SessionEvent, Speaker, Speakers},
     ports::{EventSink, Job, Provider, Readiness, SecretStore},
     registry::{Registry, check_consent},
-    session::Session,
+    session::{Plan, Session},
 };
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
@@ -205,7 +205,8 @@ impl Engine {
             let _ = self.prepare(voice.as_ref(), &Job::default());
         }
         // Never waited for: captions start unlabelled, and the session reopens once they are here.
-        let speakers_waiting = self.speakers_missing(plan.speakers);
+        let speakers_waiting =
+            self.tells_voices_apart(&plan) && self.speakers_missing(plan.speakers);
         self.speakers_waiting.store(speakers_waiting, SeqCst);
         if speakers_waiting {
             plan.speakers = Speakers::Off;
@@ -254,6 +255,14 @@ impl Engine {
         })?;
         self.set_status(Status::Starting);
         provider.readiness(job).into_result()
+    }
+
+    /// True when a source of `plan` gets a speaker stage; the microphone's user is known without one.
+    fn tells_voices_apart(&self, plan: &Plan) -> bool {
+        plan.sources
+            .iter()
+            .filter_map(|id| self.registry.source(id).ok())
+            .any(|source| Speaker::of(source.origin()).is_none())
     }
 
     /// Starts the speaker model download when one is missing. True until they are all here.
