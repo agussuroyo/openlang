@@ -38,9 +38,9 @@ const BEHIND: Duration = Duration::from_secs(1);
 const LATEST: Duration = Duration::from_millis(150);
 /// Fed to the separator to push its last samples out.
 const QUIET: [f32; 1024] = [0.0; 1024];
-/// How long the end waits for a session still opening and the voice it lifts; the rest passes
-/// as it came.
-const LAST: Duration = Duration::from_secs(2);
+/// How long the end waits, in all, for a session still opening and the voice it lifts; the rest
+/// passes as it came. Short, as the recognizers and translators after it wait too.
+const LAST: Duration = Duration::from_secs(1);
 /// Audio is due by its steadiest arrival over this long, so a source reopened or a clock that
 /// drifts settles again.
 const LEAD_WINDOW: Duration = Duration::from_secs(5);
@@ -1552,6 +1552,18 @@ mod tests {
         assert!(b.iter().any(|c| c.sound), "nothing lifted: {b:?}");
         let speech = b.iter().filter(|c| c.speech.is_some_and(|s| s >= SPEAKING));
         assert_eq!(speech.count(), 0, "{b:?}");
+    }
+
+    #[test]
+    fn the_end_waits_at_most_a_second_for_a_voice_still_learnt() {
+        let slow = Slow {
+            open: Duration::from_secs(4),
+            first: Duration::ZERO,
+        };
+        let began = Instant::now();
+        play_told(slow, 20, &[(9, said(0, 10, &[1, 2]))]);
+        let ended = began.elapsed().saturating_sub(speech_duration(20 * FRAME));
+        assert!(ended < Duration::from_millis(1300), "{ended:?}");
     }
 
     #[test]

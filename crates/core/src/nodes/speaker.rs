@@ -7,7 +7,7 @@ use std::{
             sync_channel,
         },
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use super::started;
@@ -31,8 +31,8 @@ const RETOLD: Duration = Duration::from_secs(3);
 const ACTIVE: f32 = 0.5;
 /// A voice's vector is taken from at most this much of one stretch.
 const LONGEST_PRINT: usize = SPEECH_RATE * 3;
-/// How long the end waits for each look still unanswered: one look's model calls, a first one
-/// slower.
+/// How long the end waits, in all, for the looks still unanswered: one look's model calls, a
+/// first one slower.
 const LAST_LOOK: Duration = Duration::from_secs(1);
 
 /// Tells who talks: every `STEP` with speech, the overlap detector hears the last `WINDOW`, and
@@ -152,14 +152,14 @@ impl SpeakerNode {
         Ok(())
     }
 
-    /// Waits for the listener to end while it answers each look within `LAST_LOOK`; true when
-    /// it did.
+    /// Waits for the listener to end, though never longer than `LAST_LOOK`; true when it did.
     fn listener_ended(&mut self) -> bool {
         let Some(spare) = self.spare.take() else {
             return true;
         };
+        let deadline = Instant::now() + LAST_LOOK;
         loop {
-            match spare.recv_timeout(LAST_LOOK) {
+            match spare.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
                 Ok(_) => continue,
                 Err(RecvTimeoutError::Disconnected) => return true,
                 Err(RecvTimeoutError::Timeout) => return false,
@@ -741,6 +741,35 @@ mod tests {
         let graph = graph.start(Arc::new(|_, _| {})).unwrap();
         let input = graph.input();
         for i in 0..16 {
+            input.emit(Packet::Audio(Arc::new(AudioChunk {
+                format: AudioFormat::SPEECH,
+                samples: vec![0.1; 512],
+                at: speech_duration(i * 512),
+                segment: None,
+                speech: Some(1.0),
+            })));
+        }
+        let stopping = std::time::Instant::now();
+        graph.finish();
+        let took = stopping.elapsed();
+        assert!(took < LAST_LOOK + Duration::from_millis(200), "{took:?}");
+    }
+
+    #[test]
+    fn stop_waits_for_looks_at_most_once() {
+        let models = Arc::new(Models {
+            open: Duration::ZERO,
+            first: Duration::from_millis(900),
+            later: Duration::from_millis(900),
+        });
+        let mut graph = crate::graph::GraphBuilder::default();
+        graph
+            .root(Box::new(SpeakerNode::new(models.clone(), models)))
+            .unwrap();
+        let graph = graph.start(Arc::new(|_, _| {})).unwrap();
+        let input = graph.input();
+        // Three seconds of speech at once: one look runs, another waits.
+        for i in 0..96 {
             input.emit(Packet::Audio(Arc::new(AudioChunk {
                 format: AudioFormat::SPEECH,
                 samples: vec![0.1; 512],
