@@ -55,6 +55,8 @@ pub struct SpeakerNode {
     spare: Option<Receiver<Vec<f32>>>,
     /// A window the busy listener did not take, to fill again.
     unsent: Vec<f32>,
+    /// Told once the listener opened its models.
+    opened: Option<Receiver<()>>,
     out: Option<Emitter>,
 }
 
@@ -77,6 +79,7 @@ impl SpeakerNode {
             asking: 0,
             spare: None,
             unsent: Vec::new(),
+            opened: None,
             out: None,
         }
     }
@@ -152,11 +155,15 @@ impl SpeakerNode {
         Ok(())
     }
 
-    /// Waits for the listener to end, though never longer than `LAST_LOOK`; true when it did.
+    /// Waits for the listener to end, though never longer than `LAST_LOOK` and not while it
+    /// still opens its models; true when it did.
     fn listener_ended(&mut self) -> bool {
         let Some(spare) = self.spare.take() else {
             return true;
         };
+        if self.listener_opening() {
+            return false;
+        }
         let deadline = Instant::now() + LAST_LOOK;
         loop {
             match spare.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
@@ -165,6 +172,12 @@ impl SpeakerNode {
                 Err(RecvTimeoutError::Timeout) => return false,
             }
         }
+    }
+
+    /// The listener has neither opened its models nor ended.
+    fn listener_opening(&self) -> bool {
+        let opened = self.opened.as_ref().map(Receiver::try_recv);
+        opened == Some(Err(TryRecvError::Empty))
     }
 }
 
@@ -183,16 +196,21 @@ impl Node for SpeakerNode {
     fn start(&mut self, out: Emitter) -> Result<()> {
         let (looks, wanted) = sync_channel(1);
         let (spare, done) = channel();
+        let (opened, open) = channel();
         let (overlap, embedder) = (self.overlap.clone(), self.embedder.clone());
         let emitter = out.clone();
         std::thread::spawn(move || {
             match Listener::open(overlap.as_ref(), embedder.as_ref(), emitter.clone(), spare) {
-                Ok(listener) => listener.run(&wanted),
+                Ok(listener) => {
+                    let _ = opened.send(());
+                    listener.run(&wanted)
+                }
                 Err(e) => emitter.report(e),
             }
         });
         self.looks = Some(looks);
         self.spare = Some(done);
+        self.opened = Some(open);
         self.out = Some(out);
         Ok(())
     }
@@ -752,7 +770,7 @@ mod tests {
         let stopping = std::time::Instant::now();
         graph.finish();
         let took = stopping.elapsed();
-        assert!(took < LAST_LOOK + Duration::from_millis(200), "{took:?}");
+        assert!(took < Duration::from_millis(300), "{took:?}");
     }
 
     #[test]
