@@ -1,6 +1,6 @@
 This crate downloads and runs three models. They are not part of this repository.
 
-VoxLock v2, voice separation (onnx/v2/enroll.onnx, onnx/v2/chunk_fp16.onnx)
+VoxLock v2, voice separation (onnx/v2/enroll.onnx, onnx/v2/chunk_int8.onnx)
 https://huggingface.co/arbazsiddiqui/voxlock, Apache License 2.0.
 Its NOTICE, as published:
 
