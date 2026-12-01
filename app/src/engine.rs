@@ -20,11 +20,12 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::{
-    commands::Shared,
     history, hotkey,
     settings::{Settings, SettingsFile},
-    windows::{self, Floating},
+    windows::{self, Floating, SessionWindows},
 };
+
+pub type Shared = Arc<Engine>;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
@@ -103,20 +104,6 @@ pub struct Engine {
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-struct Windows(AppHandle);
-
-impl EventSink for Windows {
-    fn accept(&self, event: &SessionEvent) -> Result<()> {
-        let target = match event.body {
-            EventBody::Transcript(_) | EventBody::Translation(_) => Floating::Caption,
-            _ => Floating::Island,
-        };
-        self.0
-            .emit_to(target.label(), "session", event)
-            .map_err(|e| Error::Provider(format!("window: {e}")))
-    }
 }
 
 /// Keeps the language of each final transcript.
@@ -236,7 +223,7 @@ impl Engine {
             plan.speakers = Speakers::Off;
         }
         let mut sinks: Vec<Arc<dyn EventSink>> = vec![
-            Arc::new(Windows(self.app.clone())),
+            Arc::new(SessionWindows(self.app.clone())),
             Arc::new(HeardLanguage(self.heard.clone())),
         ];
         let file = self.history_file();

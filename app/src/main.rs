@@ -21,6 +21,7 @@ use tauri::{
     tray::TrayIconBuilder,
 };
 use tauri_plugin_global_shortcut::{Builder as Shortcuts, ShortcutState};
+use windows::Floating;
 
 /// The identifier before `dev.openlang.desktop`; its folders are moved over once.
 const OLD_IDENTIFIER: &str = "dev.openlang.app";
@@ -90,11 +91,11 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     forget_old(history.clone(), settings.history.keep_days);
     app.manage(history);
     app.manage(windows::Desk::default());
-    app.manage::<commands::Shared>(engine);
+    app.manage::<engine::Shared>(engine.clone());
     windows::float(app.handle());
     windows::arrange(app.handle(), &settings);
     windows::backdrop(app.handle(), settings.subtitle.backdrop);
-    windows::watch_displays(app.handle());
+    windows::watch_displays(app.handle(), move || engine.settings());
 
     let toggle = MenuItem::with_id(app, "toggle", "Start / Stop", true, None::<&str>)?;
     let open = MenuItem::with_id(app, "settings", "Settings", true, None::<&str>)?;
@@ -124,6 +125,20 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         })
         .build(app)?;
     Ok(())
+}
+
+/// The floating windows live as long as the app; the caption remembers the size people give it.
+fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
+    let Some(floating) = Floating::from_label(window.label()) else {
+        return;
+    };
+    match event {
+        WindowEvent::Resized(_) if floating == Floating::Caption => {
+            commands::caption_resized(window.app_handle());
+        }
+        WindowEvent::CloseRequested { api, .. } => api.prevent_close(),
+        _ => {}
+    }
 }
 
 fn main() {
@@ -177,14 +192,7 @@ fn main() {
             commands::open_privacy,
             commands::platform,
         ])
-        .on_window_event(|window, event| match (window.label(), event) {
-            ("settings", WindowEvent::CloseRequested { .. }) => {
-                windows::preview(window.app_handle(), false);
-            }
-            ("caption", WindowEvent::Resized(_)) => windows::remember_size(window.app_handle()),
-            ("caption" | "island", WindowEvent::CloseRequested { api, .. }) => api.prevent_close(),
-            _ => {}
-        })
+        .on_window_event(on_window_event)
         .setup(setup)
         .build(tauri::generate_context!());
     match result {

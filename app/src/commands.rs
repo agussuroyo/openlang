@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use openlang_core::{
     Error, Result,
     auto_language::to_prepare,
@@ -10,14 +8,12 @@ use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
 
 use crate::{
-    engine::{DownloadTarget, Engine, Status},
+    engine::{DownloadTarget, Engine, Shared, Status},
     hotkey,
     placement::{Edge, Place},
     settings::{Settings, secret_key},
     windows::{self, Floating},
 };
-
-pub type Shared = Arc<Engine>;
 
 #[derive(Serialize)]
 pub struct SourceInfo {
@@ -219,11 +215,37 @@ pub fn resize_island(app: AppHandle, engine: State<'_, Shared>, width: f64, heig
 #[tauri::command]
 pub async fn fit_caption(app: AppHandle, engine: State<'_, Shared>, height: f64) -> Result<()> {
     windows::fit_caption(&app, height);
-    if (engine.settings().caption_size.1 - height).abs() < 1.0 {
+    let size = (engine.settings().caption_size.0, height);
+    let e = engine.inner().clone();
+    background(move || keep_caption_size(&e, size, None)).await
+}
+
+/// Remembers the size people gave the caption once they stopped resizing it.
+pub fn caption_resized(app: &AppHandle) {
+    let e = app.state::<Shared>().inner().clone();
+    windows::remember_size(app, move |size, place| {
+        if let Err(error) = keep_caption_size(&e, size, place) {
+            eprintln!("caption size: {error}");
+        }
+    });
+}
+
+/// The one place the caption size is saved; a change under a point is no change.
+fn keep_caption_size(engine: &Engine, size: (f64, f64), place: Option<Place>) -> Result<()> {
+    let moved =
+        |saved: (f64, f64)| (size.0 - saved.0).abs() > 1.0 || (size.1 - saved.1).abs() > 1.0;
+    if !moved(engine.settings().caption_size) {
         return Ok(());
     }
-    let e = engine.inner().clone();
-    background(move || e.update(|s| s.caption_size.1 = height)).await
+    engine.update(|s| {
+        if !moved(s.caption_size) {
+            return;
+        }
+        s.caption_size = size;
+        if let Some(place) = place {
+            s.caption_place = place;
+        }
+    })
 }
 
 #[tauri::command]
