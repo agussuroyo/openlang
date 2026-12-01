@@ -10,7 +10,7 @@ use std::{
 
 use openlang_core::{
     Error, Result,
-    domain::{AudioChunk, AudioFormat, Speaker},
+    domain::{AudioChunk, SPEECH_RATE, Speaker, speech_duration},
     ports::{SttOutput, SttSession, SttUpdate},
     voice::{FRAME, Framer, Heard as Voiced, Speaking, level},
 };
@@ -26,22 +26,20 @@ pub trait Recognizer: Send + 'static {
     fn recognize(&mut self, samples: &[f32], is_final: bool) -> Result<Heard>;
 }
 
-const RATE: usize = AudioFormat::SPEECH.sample_rate as usize;
-
 /// Frames covering `ms` milliseconds, rounded up.
 const fn frames(ms: usize) -> usize {
-    (ms * RATE / 1000).div_ceil(FRAME)
+    (ms * SPEECH_RATE / 1000).div_ceil(FRAME)
 }
 
-const PRE_ROLL: usize = RATE * 3 / 10;
+const PRE_ROLL: usize = SPEECH_RATE * 3 / 10;
 /// A pause this long ends an utterance.
 const PAUSE: usize = frames(600);
 /// Once someone has talked this long, a shorter pause ends the utterance too: turns in a
 /// conversation are farther apart than the pauses inside one speaker's sentences.
-const TALKING: usize = RATE * 3 / 2;
+const TALKING: usize = SPEECH_RATE * 3 / 2;
 const TURN_PAUSE: usize = frames(300);
 const MIN_SPEECH: usize = frames(160);
-const LONGEST: usize = RATE * 12;
+const LONGEST: usize = SPEECH_RATE * 12;
 /// A long utterance is cut at the least speech-like frame of its last stretch, so words stay
 /// whole.
 const LOOK_BACK: usize = frames(1500);
@@ -96,7 +94,7 @@ impl Cutter {
             frames: Vec::new(),
             quiet: 0,
             voiced: 0,
-            partial_every: partial_every.map(|d| (d.as_secs_f64() * RATE as f64) as usize),
+            partial_every: partial_every.map(|d| (d.as_secs_f64() * SPEECH_RATE as f64) as usize),
             since_partial: None,
             position: 0,
             speaker: None,
@@ -372,14 +370,13 @@ fn work(
 }
 
 fn recognize(recognizer: &mut impl Recognizer, job: &Job) -> Result<SttUpdate> {
-    let seconds = |n: usize| Duration::from_secs_f64(n as f64 / RATE as f64);
     recognizer
         .recognize(&job.samples, job.is_final)
         .map(|h| SttUpdate {
             text: h.text.trim().to_owned(),
             language: h.language,
-            start: seconds(job.start),
-            end: seconds(job.end),
+            start: speech_duration(job.start),
+            end: speech_duration(job.end),
             is_final: job.is_final,
         })
 }
@@ -393,7 +390,7 @@ impl SttSession for ChunkedSession {
     }
 
     fn talker(&mut self, at: Duration, speaker: Speaker) {
-        let at = ((at.as_secs_f64() * RATE as f64) as usize).min(self.cutter.position);
+        let at = ((at.as_secs_f64() * SPEECH_RATE as f64) as usize).min(self.cutter.position);
         if let Some(cut) = self.cutter.talker(at, speaker) {
             // A stopped recognizer is reported by the next push.
             let _ = self.send(cut);
@@ -417,19 +414,20 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use super::*;
+    use openlang_core::domain::AudioFormat;
 
     fn voice(ms: usize) -> Vec<f32> {
-        (0..RATE * ms / 1000)
+        (0..SPEECH_RATE * ms / 1000)
             .map(|i| (i as f32 * 0.2).sin() * 0.3)
             .collect()
     }
     fn silence(ms: usize) -> Vec<f32> {
-        vec![0.0005; RATE * ms / 1000]
+        vec![0.0005; SPEECH_RATE * ms / 1000]
     }
     /// Voice with a short dip between words, every 350 ms.
     fn words(ms: usize) -> Vec<f32> {
-        let word = RATE * 35 / 100;
-        (0..RATE * ms / 1000)
+        let word = SPEECH_RATE * 35 / 100;
+        (0..SPEECH_RATE * ms / 1000)
             .map(|i| {
                 if i % word < word * 4 / 5 {
                     (i as f32 * 0.2).sin() * 0.3
@@ -498,7 +496,7 @@ mod tests {
         else {
             panic!("no utterance")
         };
-        assert!(s.len() > RATE * 13 / 10);
+        assert!(s.len() > SPEECH_RATE * 13 / 10);
     }
 
     #[test]
@@ -533,12 +531,12 @@ mod tests {
     #[test]
     fn pauses_are_found_over_steady_background() {
         let hum = |i: usize| (i as f32 * 0.05).sin() * 0.028;
-        let mut audio: Vec<f32> = (0..RATE * 3).map(hum).collect();
+        let mut audio: Vec<f32> = (0..SPEECH_RATE * 3).map(hum).collect();
         let mut burst_ends = Vec::new();
         for _ in 0..3 {
             for (gap, ms) in [(false, 1000), (true, 900)] {
                 let from = audio.len();
-                audio.extend((from..from + RATE * ms / 1000).map(|i| {
+                audio.extend((from..from + SPEECH_RATE * ms / 1000).map(|i| {
                     hum(i)
                         + if gap {
                             0.0
@@ -556,7 +554,7 @@ mod tests {
         for b in burst_ends {
             assert!(
                 cuts.iter()
-                    .any(|c| c.is_final && c.end > b && c.end <= b + RATE * 9 / 10),
+                    .any(|c| c.is_final && c.end > b && c.end <= b + SPEECH_RATE * 9 / 10),
                 "no final in the pause after {b}: {:?}",
                 cuts.iter().map(|c| c.end).collect::<Vec<_>>()
             );
@@ -567,10 +565,10 @@ mod tests {
     fn the_voice_stage_decides_not_loudness() {
         // Loud music with a quiet voice over it, then the same music alone: the voice stage
         // hears the voice from 1 s to 3 s.
-        let music: Vec<f32> = (0..RATE * 5)
+        let music: Vec<f32> = (0..SPEECH_RATE * 5)
             .map(|i| (i as f32 * 0.05).sin() * 0.5)
             .collect();
-        let voiced = |at: usize| (RATE..RATE * 3).contains(&at);
+        let voiced = |at: usize| (SPEECH_RATE..SPEECH_RATE * 3).contains(&at);
         let mut c = Cutter::new(Some(Duration::from_millis(300)));
         let cuts = marked(&mut c, &music, |at| if voiced(at) { 0.9 } else { 0.05 });
         assert_eq!(
@@ -579,7 +577,7 @@ mod tests {
             "one utterance, ended by the pause under the music"
         );
         let last = cuts.last().unwrap();
-        assert!(last.end >= RATE * 3 && last.end <= RATE * 3 + RATE * 7 / 10);
+        assert!(last.end >= SPEECH_RATE * 3 && last.end <= SPEECH_RATE * 3 + SPEECH_RATE * 7 / 10);
         assert!(
             cuts.iter().filter(|c| !c.is_final).count() >= 4,
             "partials while speaking"
@@ -604,13 +602,17 @@ mod tests {
         let audio = voice(9_000);
         // Talk from 0 s, a 350 ms gap at 1 s and another at 5 s.
         let gap = |at: usize| {
-            (RATE..RATE * 135 / 100).contains(&at) || (RATE * 5..RATE * 535 / 100).contains(&at)
+            (SPEECH_RATE..SPEECH_RATE * 135 / 100).contains(&at)
+                || (SPEECH_RATE * 5..SPEECH_RATE * 535 / 100).contains(&at)
         };
         let mut c = Cutter::new(None);
         let cuts = marked(&mut c, &audio, |at| if gap(at) { 0.1 } else { 0.9 });
         let ends: Vec<usize> = cuts.iter().filter(|c| c.is_final).map(|c| c.end).collect();
         assert_eq!(ends.len(), 1, "{ends:?}");
-        assert!(ends[0] > RATE * 5 && ends[0] < RATE * 535 / 100, "{ends:?}");
+        assert!(
+            ends[0] > SPEECH_RATE * 5 && ends[0] < SPEECH_RATE * 535 / 100,
+            "{ends:?}"
+        );
     }
 
     struct Slow;
@@ -672,9 +674,9 @@ mod tests {
         let mut c = Cutter::new(None);
         assert_eq!(c.talker(0, one), None);
         let audio = voice(3_000);
-        let mut cuts = marked(&mut c, &audio[..RATE * 2], |_| 0.9);
-        cuts.extend(c.talker(RATE, two));
-        cuts.extend(marked(&mut c, &audio[RATE * 2..], |_| 0.9));
+        let mut cuts = marked(&mut c, &audio[..SPEECH_RATE * 2], |_| 0.9);
+        cuts.extend(c.talker(SPEECH_RATE, two));
+        cuts.extend(marked(&mut c, &audio[SPEECH_RATE * 2..], |_| 0.9));
         cuts.extend(c.end().unwrap());
         let finals: Vec<_> = cuts.iter().filter(|c| c.is_final).collect();
         let [first, second] = &finals[..] else {
@@ -683,10 +685,10 @@ mod tests {
         // At the end of the frame where the other voice starts.
         assert_eq!(
             (first.end, first.speaker),
-            (RATE.next_multiple_of(FRAME), Some(one))
+            (SPEECH_RATE.next_multiple_of(FRAME), Some(one))
         );
         assert_eq!(second.end - second.samples.len(), first.end);
-        assert_eq!((second.end, second.speaker), (RATE * 3, Some(two)));
+        assert_eq!((second.end, second.speaker), (SPEECH_RATE * 3, Some(two)));
     }
 
     #[test]

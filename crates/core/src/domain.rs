@@ -71,6 +71,14 @@ impl AudioFormat {
     };
 }
 
+/// Samples in one second of `AudioFormat::SPEECH`.
+pub const SPEECH_RATE: usize = AudioFormat::SPEECH.sample_rate as usize;
+
+/// How long `samples` of `AudioFormat::SPEECH` last.
+pub fn speech_duration(samples: usize) -> Duration {
+    Duration::from_secs_f64(samples as f64 / SPEECH_RATE as f64)
+}
+
 /// Interleaved PCM. Used for captured audio and, with `segment` set, for synthesized speech.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AudioChunk {

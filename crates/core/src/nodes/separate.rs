@@ -18,9 +18,8 @@ pub const LANE_A: usize = 0;
 /// Output for a second voice talking at the same time.
 pub const LANE_B: usize = 1;
 
-const RATE: usize = AudioFormat::SPEECH.sample_rate as usize;
 /// Each sample's weight in the gain fit, for a time constant of 0.25 s.
-const GAIN_MEMORY: f32 = 1.0 - 4.0 / RATE as f32;
+const GAIN_MEMORY: f32 = 1.0 - 4.0 / SPEECH_RATE as f32;
 /// The most of the lifted voice taken out of the mix.
 const MOST_GAIN: f32 = 1.5;
 /// Audio kept, so lane B starts where two voices began, though that is known later.
@@ -30,12 +29,8 @@ const BEHIND: Duration = Duration::from_secs(1);
 /// A lifted piece later than this passes as it came: the mix to lane A, silence to lane B.
 const LATEST: Duration = Duration::from_millis(150);
 
-fn seconds(samples: usize) -> Duration {
-    Duration::from_secs_f64(samples as f64 / RATE as f64)
-}
-
 fn end(chunk: &AudioChunk) -> Duration {
-    chunk.at + seconds(chunk.samples.len())
+    chunk.at + speech_duration(chunk.samples.len())
 }
 
 /// Audio in the place of `frame`.
@@ -143,7 +138,7 @@ impl SeparateNode {
     }
 
     fn route(&mut self, frame: &Arc<AudioChunk>) -> Result<()> {
-        let middle = frame.at + seconds(frame.samples.len() / 2);
+        let middle = frame.at + speech_duration(frame.samples.len() / 2);
         let second = second(self.talk.at(middle)).cloned();
         if let Some(lifting) = &self.lifting {
             if second.as_ref().map(|t| t.speaker) == Some(lifting.speaker) {
@@ -307,7 +302,7 @@ impl Lifting {
     fn new(session: Box<dyn SeparatorSession>, speaker: Speaker, since: Duration) -> Self {
         Self {
             late: session.delay(),
-            delay: seconds(session.delay()),
+            delay: speech_duration(session.delay()),
             since,
             session,
             speaker,
@@ -340,7 +335,7 @@ impl Lifting {
             self.keep(voice);
             self.voice.resize(self.mix.len(), 0.0);
         }
-        self.behind = (self.behind + began.elapsed()).saturating_sub(seconds(length));
+        self.behind = (self.behind + began.elapsed()).saturating_sub(speech_duration(length));
         Ok(())
     }
 
@@ -457,7 +452,7 @@ mod tests {
 
     fn tone(hz: f32, length: usize) -> Vec<f32> {
         (0..length)
-            .map(|i| (i as f32 * hz * std::f32::consts::TAU / RATE as f32).sin())
+            .map(|i| (i as f32 * hz * std::f32::consts::TAU / SPEECH_RATE as f32).sin())
             .collect()
     }
 
@@ -470,18 +465,18 @@ mod tests {
 
     #[test]
     fn the_gain_learns_how_much_of_the_voice_is_in_the_mix() {
-        let (one, two) = (tone(220.0, RATE * 2), tone(330.0, RATE * 2));
+        let (one, two) = (tone(220.0, SPEECH_RATE * 2), tone(330.0, SPEECH_RATE * 2));
         let mix: Vec<f32> = one.iter().zip(&two).map(|(a, b)| a + 0.8 * b).collect();
         let mut gain = Gain::default();
         let rest = gain.remove(&mix, &two);
         assert!((gain.now() - 0.8).abs() < 0.01, "{}", gain.now());
-        let last = RATE..RATE * 2;
+        let last = SPEECH_RATE..SPEECH_RATE * 2;
         let left: f32 = rest[last.clone()]
             .iter()
             .zip(&one[last])
             .map(|(r, o)| (r - o).abs())
             .sum();
-        assert!(left / (RATE as f32) < 0.01, "{left}");
+        assert!(left / (SPEECH_RATE as f32) < 0.01, "{left}");
     }
 
     fn ms(ms: u64) -> Duration {
@@ -550,7 +545,7 @@ mod tests {
         Arc::new(AudioChunk {
             format: AudioFormat::SPEECH,
             samples,
-            at: seconds(at),
+            at: speech_duration(at),
             segment: None,
             speech: Some(1.0),
         })
@@ -676,11 +671,11 @@ mod tests {
             if i == 9 {
                 input.emit(Packet::Talkers(Arc::new(Talkers {
                     from: Duration::ZERO,
-                    to: seconds(FRAME * 10),
+                    to: speech_duration(FRAME * 10),
                     talkers: vec![talker(1), talker(2)],
                 })));
             }
-            std::thread::sleep(seconds(FRAME));
+            std::thread::sleep(speech_duration(FRAME));
         }
         graph.finish();
         let (a, b) = (a_lane.lock().unwrap(), b_lane.lock().unwrap());

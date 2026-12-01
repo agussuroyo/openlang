@@ -18,22 +18,17 @@ use crate::{
     voice::SPEAKING,
 };
 
-const RATE: usize = AudioFormat::SPEECH.sample_rate as usize;
 /// Audio the overlap detector hears at once.
-const WINDOW: usize = RATE * 10;
+const WINDOW: usize = SPEECH_RATE * 10;
 /// How often who talks is looked at.
-const STEP: usize = RATE / 2;
+const STEP: usize = SPEECH_RATE / 2;
 /// Each look tells again about this much before its end, so a voice known late labels its
 /// first words too.
 const RETOLD: Duration = Duration::from_secs(3);
 /// A speaker this likely or more talks in a frame.
 const ACTIVE: f32 = 0.5;
 /// A voice's vector is taken from at most this much of one stretch.
-const LONGEST_PRINT: usize = RATE * 3;
-
-fn seconds(samples: usize) -> Duration {
-    Duration::from_secs_f64(samples as f64 / RATE as f64)
-}
+const LONGEST_PRINT: usize = SPEECH_RATE * 3;
 
 /// Tells who talks: every `STEP` with speech, the overlap detector hears the last `WINDOW`, and
 /// each stretch of one voice of `NEW_VOICE` or more gets a speaker. Audio passes on at once;
@@ -67,7 +62,7 @@ impl SpeakerNode {
         Self {
             overlap,
             embedder,
-            window: VecDeque::with_capacity(WINDOW + RATE),
+            window: VecDeque::with_capacity(WINDOW + SPEECH_RATE),
             end: None,
             since_look: 0,
             spoke: false,
@@ -118,7 +113,7 @@ impl SpeakerNode {
             .unwrap_or_else(|| std::mem::take(&mut self.unsent));
         samples.clear();
         samples.extend(&self.window);
-        let from = end.saturating_sub(seconds(samples.len()));
+        let from = end.saturating_sub(speech_duration(samples.len()));
         match looks.try_send(Look { samples, from }) {
             Ok(()) => {
                 self.spoke = false;
@@ -180,7 +175,7 @@ impl Node for SpeakerNode {
         self.window.drain(..excess);
         started(&self.out)?.emit(packet);
         let end = self.end.get_or_insert(at);
-        *end += seconds(length);
+        *end += speech_duration(length);
         self.spoke |= spoke;
         self.since_look += length;
         if self.since_look < STEP {
@@ -249,7 +244,7 @@ impl Listener {
                 .filter(|&s| chances[s] >= ACTIVE)
                 .fold(0, |bits, s| bits | 1 << s)
         }));
-        let end = look.from + seconds(look.samples.len());
+        let end = look.from + speech_duration(look.samples.len());
         self.heard.retain(|s| s.to > look.from);
         let mut known: [Option<Speaker>; OVERLAP_SPEAKERS] = [None; OVERLAP_SPEAKERS];
         for alone in alone_stretches(&self.active) {
@@ -274,7 +269,7 @@ impl Listener {
         let last = self.sample(look, alone.to).min(first + LONGEST_PRINT);
         let alone = &look.samples[first..last];
         let vector = self.embedder.embed(alone)?;
-        let speaker = self.voices.hear(&vector, seconds(last - first));
+        let speaker = self.voices.hear(&vector, speech_duration(last - first));
         if let Some(speaker) = speaker {
             self.heard.push(Stretch { from, to, speaker });
             self.enrollments.offer(speaker, alone);
@@ -288,7 +283,7 @@ impl Listener {
     }
 
     fn sample(&self, look: &Look, frame: usize) -> usize {
-        let at = (self.frame * frame as u32).as_secs_f64() * RATE as f64;
+        let at = (self.frame * frame as u32).as_secs_f64() * SPEECH_RATE as f64;
         (at as usize).min(look.samples.len())
     }
 
