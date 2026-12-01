@@ -1,4 +1,5 @@
 use std::{
+    collections::VecDeque,
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
@@ -15,6 +16,9 @@ use crate::{
 
 /// Who talked is kept this long, for finals that come late.
 const REMEMBER: Duration = Duration::from_secs(60);
+/// A final is told again with its speaker when who talked becomes known within this long after
+/// it ended: a voice is known only after some of its speech.
+const RELABEL: Duration = Duration::from_secs(5);
 
 /// Gives provider updates a stable identity, so no provider has to manage segments itself.
 struct Segmenter {
@@ -26,6 +30,8 @@ struct Segmenter {
     /// Text of the last partial, to close the segment when its final comes back empty.
     last: String,
     talk: Timeline,
+    /// Recent finals whose speaker comes from `talk`, as last emitted.
+    finals: VecDeque<Transcript>,
 }
 
 impl Segmenter {
@@ -55,6 +61,10 @@ impl Segmenter {
             text: u.text,
         };
         self.revision += 1;
+        if u.is_final && Speaker::of(self.origin).is_none() {
+            self.forget_finals(end);
+            self.finals.push_back(t.clone());
+        }
         if u.is_final {
             self.id = SegmentId::new();
             self.revision = 0;
@@ -63,6 +73,26 @@ impl Segmenter {
             self.last.clone_from(&t.text);
         }
         t
+    }
+
+    fn forget_finals(&mut self, now: Duration) {
+        self.finals.retain(|t| t.segment.end + RELABEL > now);
+    }
+
+    /// Recent finals whose speaker `talk` now tells differently, as the next revision of each.
+    fn relabel(&mut self, known_until: Duration) -> Vec<Transcript> {
+        self.forget_finals(known_until);
+        let mut changed = Vec::new();
+        for t in &mut self.finals {
+            let speaker = self.talk.who(t.segment.start, t.segment.end);
+            if speaker.is_none() || speaker == t.segment.speaker {
+                continue;
+            }
+            t.segment.speaker = speaker;
+            t.segment.revision += 1;
+            changed.push(t.clone());
+        }
+        changed
     }
 }
 
@@ -97,6 +127,7 @@ impl SttNode {
             offset: None,
             last: String::new(),
             talk: Timeline::default(),
+            finals: VecDeque::new(),
         };
         Self {
             providers,
@@ -115,27 +146,34 @@ impl SttNode {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Remembers who talks, and tells the recognizer when someone else starts.
-    fn hear_talkers(&mut self, said: Arc<Talkers>) {
-        let (from, first) = (said.from, said.talkers.first().map(|t| t.speaker));
+    /// Remembers who talks, tells again the recent finals it names a speaker for, and tells
+    /// the recognizer when someone else starts.
+    fn hear_talkers(&mut self, said: Arc<Talkers>) -> Result<()> {
+        let (from, to) = (said.from, said.to);
+        let first = said.talkers.first().map(|t| t.speaker);
         let offset = {
             let mut segmenter = self.segmenter();
-            segmenter.talk.forget(said.to.saturating_sub(REMEMBER));
+            segmenter.talk.forget(to.saturating_sub(REMEMBER));
             segmenter.talk.insert(said);
+            let out = started(&self.out)?;
+            for t in segmenter.relabel(to) {
+                out.emit(Packet::Transcript(Arc::new(t)));
+            }
             segmenter.offset
         };
         let (Some(speaker), Some(offset), Some(session)) = (first, offset, &mut self.session)
         else {
-            return;
+            return Ok(());
         };
         if self
             .told
             .is_some_and(|(at, told)| told == speaker || from <= at)
         {
-            return;
+            return Ok(());
         }
         self.told = Some((from, speaker));
         session.talker(from.saturating_sub(offset), speaker);
+        Ok(())
     }
 
     fn open(
@@ -203,10 +241,7 @@ impl Node for SttNode {
     fn handle(&mut self, packet: Packet) -> Result<()> {
         let chunk = match packet {
             Packet::Audio(chunk) => chunk,
-            Packet::Talkers(said) => {
-                self.hear_talkers(said);
-                return Ok(());
-            }
+            Packet::Talkers(said) => return self.hear_talkers(said),
             _ => return Ok(()),
         };
         self.segmenter().offset.get_or_insert(chunk.at);
@@ -226,5 +261,69 @@ impl Node for SttNode {
     }
     fn finish(&mut self) -> Result<()> {
         self.session.take().map_or(Ok(()), |mut s| s.finish())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn segmenter() -> Segmenter {
+        Segmenter {
+            id: SegmentId::new(),
+            revision: 0,
+            origin: Origin::System,
+            language: "en".into(),
+            offset: Some(Duration::ZERO),
+            last: String::new(),
+            talk: Timeline::default(),
+            finals: VecDeque::new(),
+        }
+    }
+
+    fn update(text: &str, from: u64, to: u64) -> SttUpdate {
+        SttUpdate {
+            text: text.into(),
+            language: None,
+            start: Duration::from_secs(from),
+            end: Duration::from_secs(to),
+            is_final: true,
+        }
+    }
+
+    fn talks(from: u64, to: u64, number: u8) -> Arc<Talkers> {
+        Arc::new(Talkers {
+            from: Duration::from_secs(from),
+            to: Duration::from_secs(to),
+            talkers: vec![Talker {
+                speaker: Speaker::Person { number },
+                enrollment: Arc::default(),
+            }],
+        })
+    }
+
+    #[test]
+    fn a_final_is_told_again_once_its_voice_is_known() {
+        let mut s = segmenter();
+        let old = s.transcript(update("long ago", 0, 1));
+        let first = s.transcript(update("hi", 10, 11));
+        assert_eq!(first.segment.speaker, None);
+        s.talk.insert(talks(0, 12, 1));
+        let again = s.relabel(Duration::from_secs(12));
+        let [again] = &again[..] else {
+            panic!("{again:?}")
+        };
+        assert_ne!(old.segment.id, again.segment.id);
+        assert_eq!(again.segment.id, first.segment.id);
+        assert_eq!(again.segment.revision, first.segment.revision + 1);
+        assert_eq!(again.segment.speaker, Some(Speaker::Person { number: 1 }));
+        assert_eq!(again.text, "hi");
+        assert!(s.relabel(Duration::from_secs(12)).is_empty());
+        s.talk.insert(talks(9, 13, 2));
+        let changed = s.relabel(Duration::from_secs(13));
+        assert_eq!(
+            changed[0].segment.speaker,
+            Some(Speaker::Person { number: 2 })
+        );
     }
 }

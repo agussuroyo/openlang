@@ -257,6 +257,9 @@ pub struct TranslateNode {
     last_call: Duration,
     clauses: Arc<Clauses>,
     partials: Option<PartialWorker>,
+    /// Recent finals and their translations, so a final told again with its speaker is not
+    /// translated twice.
+    translated: VecDeque<(Arc<Transcript>, String)>,
     interval: Duration,
     next: Option<Instant>,
     out: Option<Emitter>,
@@ -274,10 +277,22 @@ impl TranslateNode {
             last_call: Duration::MAX,
             clauses: Arc::default(),
             partials: None,
+            translated: VecDeque::new(),
             interval,
             next: None,
             out: None,
         }
+    }
+
+    /// The translation of a final told again with the same words.
+    fn translated_before(&self, t: &Transcript) -> Option<String> {
+        if !t.segment.is_final {
+            return None;
+        }
+        self.translated
+            .iter()
+            .find(|(before, _)| before.segment.id == t.segment.id && before.text == t.text)
+            .map(|(_, text)| text.clone())
     }
 }
 
@@ -328,6 +343,11 @@ impl Node for TranslateNode {
         let (Packet::Transcript(t), Some(partials)) = (packet, &self.partials) else {
             return Ok(());
         };
+        if let Some(text) = self.translated_before(&t) {
+            let out = started(&self.out)?;
+            out.emit(translation(&t, &self.finals.target, text));
+            return Ok(());
+        }
         if !t.segment.is_final {
             self.next =
                 Some(Instant::now() + partial_interval(self.interval, self.finals.online()));
@@ -356,6 +376,12 @@ impl Node for TranslateNode {
         };
         // Already reported. The original text closes the segment, so no stale partial
         // translation stays on screen.
+        if let Ok(text) = &translated {
+            self.translated.push_back((t.clone(), text.clone()));
+            if self.translated.len() > ENDED_KEPT {
+                self.translated.pop_front();
+            }
+        }
         let text = translated.unwrap_or_else(|_| t.text.clone());
         partials.final_ended(t.segment.id);
         out.emit(translation(&t, &target, text));
@@ -396,5 +422,95 @@ mod tests {
         assert!(missing <= Instant::now());
         let down = retry_preferred_at(&Error::Provider("down".into()));
         assert!(down > Instant::now() + RETRY_PREFERRED / 2);
+    }
+
+    /// Counts its calls; answers with the text in capitals.
+    struct Counting(Arc<std::sync::atomic::AtomicUsize>);
+    impl Provider for Counting {
+        fn descriptor(&self) -> &Descriptor {
+            unimplemented!()
+        }
+        fn location(&self, _: &Options) -> Location {
+            Location::OnDevice
+        }
+        fn languages(&self) -> Languages {
+            unimplemented!()
+        }
+        fn readiness(&self, _: &Job) -> Readiness {
+            Readiness::Ready
+        }
+        fn prepare(&self, _: &Job, _: &dyn Fn(f32)) -> Result<()> {
+            Ok(())
+        }
+    }
+    impl Translator for Counting {
+        fn open(&self, _: &Job) -> Result<Box<dyn TranslatorSession>> {
+            Ok(Box::new(Counting(self.0.clone())))
+        }
+    }
+    impl TranslatorSession for Counting {
+        fn translate(&mut self, text: &str, _: &str) -> Result<String> {
+            self.0.fetch_add(1, Relaxed);
+            Ok(text.to_uppercase())
+        }
+    }
+
+    struct Translations(Arc<Mutex<Vec<Translation>>>);
+    impl Node for Translations {
+        fn name(&self) -> String {
+            "translations".into()
+        }
+        fn accepts(&self) -> &'static [PacketKind] {
+            &[PacketKind::Translation]
+        }
+        fn emits(&self) -> &'static [PacketKind] {
+            &[]
+        }
+        fn handle(&mut self, packet: Packet) -> Result<()> {
+            if let Packet::Translation(t) = packet {
+                lock(&self.0).push((*t).clone());
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_final_told_again_with_its_speaker_is_not_translated_twice() {
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let translator: Arc<dyn Translator> = Arc::new(Counting(calls.clone()));
+        let node = TranslateNode::new(vec![(translator, Job::default())], "id".into(), PLANNED);
+        let mut graph = crate::graph::GraphBuilder::default();
+        let translate = graph.root(Box::new(node)).unwrap();
+        let sink = Translations(Arc::default());
+        let got = sink.0.clone();
+        graph
+            .add_from(Box::new(sink), &[translate.output(0)])
+            .unwrap();
+        let graph = graph.start(Arc::new(|_, _| {})).unwrap();
+        let first = Transcript {
+            segment: Segment {
+                id: SegmentId::new(),
+                revision: 0,
+                origin: Origin::System,
+                speaker: None,
+                start: Duration::ZERO,
+                end: Duration::from_secs(1),
+                is_final: true,
+            },
+            language: "en".into(),
+            text: "hello there".into(),
+        };
+        let mut again = first.clone();
+        again.segment.revision = 1;
+        again.segment.speaker = Some(Speaker::Person { number: 2 });
+        for t in [&first, &again] {
+            graph.input().emit(Packet::Transcript(Arc::new(t.clone())));
+        }
+        graph.finish();
+        let got = lock(&got);
+        assert_eq!(calls.load(Relaxed), 1);
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert_eq!(got[1].text, "HELLO THERE");
+        assert_eq!(got[1].segment, again.segment);
     }
 }
