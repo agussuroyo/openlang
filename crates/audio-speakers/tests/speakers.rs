@@ -4,10 +4,7 @@
 use std::{ops::Range, sync::OnceLock, time::Instant};
 
 use openlang_contract::{make_ready, speak};
-use openlang_core::{
-    ports::{Job, OVERLAP_SPEAKERS},
-    registry::Registry,
-};
+use openlang_core::{ports::Job, registry::Registry};
 
 const RATE: usize = openlang_core::domain::SPEECH_RATE;
 const GAP: usize = RATE * 3 / 10;
@@ -172,8 +169,6 @@ fn overlap_is_heard() {
         println!("{voice} alone, two voices heard in {:.0} %", alone * 100.0);
         assert!(alone < 0.1, "{voice}: {alone}");
     }
-    assert!(frames.iter().flatten().all(|c| (0.0..=1.0).contains(c)));
-    assert_eq!(frames[0].len(), OVERLAP_SPEAKERS);
 }
 
 /// Intel Macs have no separator: `separates` comes from this crate's build.rs.

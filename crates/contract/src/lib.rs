@@ -47,6 +47,21 @@ pub fn speak(voice: &str, text: &str) -> Vec<f32> {
         .collect()
 }
 
+/// One sentence for tests that need some speech, made by `speak`.
+#[cfg(target_os = "macos")]
+pub fn sample_speech() -> Option<Vec<f32>> {
+    Some(speak(
+        "Samantha",
+        "Good morning everyone. Today we will review the project budget.",
+    ))
+}
+
+/// Only macOS can make speech.
+#[cfg(not(target_os = "macos"))]
+pub fn sample_speech() -> Option<Vec<f32>> {
+    None
+}
+
 pub fn descriptor(p: &dyn Provider) {
     let d = p.descriptor();
     assert!(!d.id.is_empty() && !d.name.is_empty() && !d.summary.is_empty());
@@ -64,10 +79,7 @@ pub fn descriptor(p: &dyn Provider) {
 pub fn make_ready(p: &dyn Provider, job: &Job) {
     descriptor(p);
     if matches!(p.readiness(job), Readiness::NeedsDownload { .. }) {
-        let seen = Mutex::new(0.0_f32);
-        let report = |x| *seen.lock().unwrap() = x;
-        let halt = HaltFlag::default();
-        p.prepare(job, &Progress::new(&report, &halt)).unwrap();
+        p.prepare(job, &Progress::silent()).unwrap();
     }
     assert_eq!(p.readiness(job), Readiness::Ready);
 }
@@ -308,7 +320,6 @@ pub struct Engines {
     pub enhancer: Option<Arc<dyn Enhancer>>,
 }
 
-/// One person's turn in a `Talk`.
 #[derive(Debug, Clone)]
 pub struct Turn {
     pub start: Duration,
