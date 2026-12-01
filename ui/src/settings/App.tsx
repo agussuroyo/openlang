@@ -109,8 +109,7 @@ export function App() {
     links.current[next]?.click();
   };
 
-  const { snapshot, loading, problem, save, saveIn, load, report } = store;
-  const shown = problem ? explain(problem) : null;
+  const { snapshot, loading, loadProblem, problem, save, saveIn, saveOption, load, report } = store;
 
   const sidebar = (
     <nav aria-label="Settings" className="flex flex-col gap-0.5" onKeyDown={navKey}>
@@ -140,16 +139,15 @@ export function App() {
     >
       <main ref={main} className={`pane min-h-0 flex-1 overflow-y-auto pt-7 pb-10 ${gutter}`}>
         <div className="mx-auto flex max-w-150 flex-col gap-7">
-          {shown && (
-            <p role="alert" className="text-sm leading-normal text-warn">
-              {shown.title}. {shown.detail}
-            </p>
-          )}
+          <Problem error={loadProblem} />
+          <Problem error={problem} />
           {loading && (
             <p className="text-sm leading-normal text-muted">Loading installed languages and engines.</p>
           )}
           {snapshot && view && (
-            <StoreContext value={{ snapshot, settings: snapshot.settings, save, saveIn, load, report }}>
+            <StoreContext
+              value={{ snapshot, settings: snapshot.settings, save, saveIn, saveOption, load, report }}
+            >
               <section key={view.id} aria-label={view.title} className="view flex flex-col gap-7">
                 <Heading title={view.title} text={view.text} />
                 <view.Body />
@@ -159,5 +157,15 @@ export function App() {
         </div>
       </main>
     </SidebarWindow>
+  );
+}
+
+function Problem({ error }: { error: unknown }) {
+  if (!error) return null;
+  const shown = explain(error);
+  return (
+    <p role="alert" className="text-sm leading-normal text-warn">
+      {shown.title}. {shown.detail}
+    </p>
   );
 }

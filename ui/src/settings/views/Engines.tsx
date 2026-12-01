@@ -94,12 +94,12 @@ function EngineOptions({ kind, list, p }: { kind: Kind; list: ProviderInfo[]; p:
 
 /** One field a provider describes, drawn by its kind. */
 function OptionField({ p, field: f }: { p: ProviderInfo; field: FieldInfo }) {
-  const { settings: s, saveIn, load, report } = useStore();
+  const { settings: s, saveOption, load, report } = useStore();
   // Bumped after a secret is stored, so its field empties instead of keeping the typed key.
   const [stored, setStored] = useState(0);
   const d = p.descriptor;
   const value = s.options[d.id]?.[f.key] ?? f.default;
-  const set = (v: string) => void saveIn('options', { [d.id]: { ...s.options[d.id], [f.key]: v } });
+  const set = (v: string) => void saveOption(d.id, f.key, v);
 
   return (
     <Field label={f.label}>
