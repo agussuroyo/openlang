@@ -1393,8 +1393,8 @@ struct ToneSeparator {
 }
 provider!(ToneSeparator);
 impl VoiceSeparator for ToneSeparator {
-    fn open(&self, target: &[f32]) -> Result<Box<dyn SeparatorSession>> {
-        let hz = if target[0] > target[1] {
+    fn open(&self, enrollment: &[f32]) -> Result<Box<dyn SeparatorSession>> {
+        let hz = if tone_in(enrollment, ONE_HZ) > tone_in(enrollment, TWO_HZ) {
             ONE_HZ
         } else {
             TWO_HZ

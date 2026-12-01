@@ -1,6 +1,6 @@
 //! Turns speaker vectors into who is talking: online clustering, one running mean per voice.
 
-use std::{sync::Arc, time::Duration};
+use std::time::Duration;
 
 use crate::domain::Speaker;
 
@@ -14,8 +14,8 @@ pub const NEW_VOICE: Duration = Duration::from_secs(1);
 
 struct Voice {
     speaker: Speaker,
-    /// Mean of the unit vectors heard; shared with whoever needs the voice's print.
-    mean: Arc<Vec<f32>>,
+    /// Mean of the unit vectors heard.
+    mean: Vec<f32>,
     heard: u32,
 }
 
@@ -36,7 +36,7 @@ impl Voices {
             .into_iter()
             .map(|(speaker, print)| Voice {
                 speaker,
-                mean: Arc::new(unit(&print)),
+                mean: unit(&print),
                 heard: 1,
             })
             .collect();
@@ -66,25 +66,17 @@ impl Voices {
         };
         self.voices.push(Voice {
             speaker,
-            mean: Arc::new(vector),
+            mean: vector,
             heard: 1,
         });
         Some(speaker)
-    }
-
-    /// The voice's mean vector.
-    pub fn print(&self, speaker: Speaker) -> Option<Arc<Vec<f32>>> {
-        self.voices
-            .iter()
-            .find(|v| v.speaker == speaker)
-            .map(|v| v.mean.clone())
     }
 
     fn join(&mut self, i: usize, vector: &[f32]) -> Speaker {
         let voice = &mut self.voices[i];
         voice.heard += 1;
         let weight = 1.0 / voice.heard as f32;
-        for (m, v) in Arc::make_mut(&mut voice.mean).iter_mut().zip(vector) {
+        for (m, v) in voice.mean.iter_mut().zip(vector) {
             *m += (v - *m) * weight;
         }
         voice.speaker
@@ -178,17 +170,5 @@ mod tests {
         let mut voices = Voices::seeded(vec![(Speaker::Person { number: 3 }, voice(0, 0.0))]);
         assert_eq!(voices.hear(&voice(0, 0.2), LONG), person(3));
         assert_eq!(voices.hear(&voice(6, 0.0), LONG), person(4));
-    }
-
-    #[test]
-    fn the_print_follows_the_mean_and_old_prints_stay_as_they_were() {
-        let mut voices = Voices::new();
-        voices.hear(&voice(0, 0.0), LONG);
-        let before = voices.print(Speaker::Person { number: 1 }).unwrap();
-        voices.hear(&voice(0, 0.3), LONG);
-        let after = voices.print(Speaker::Person { number: 1 }).unwrap();
-        assert_eq!(before[0], 1.0);
-        assert!(after[0] < 1.0 && after[1] > 0.0);
-        assert!(voices.print(Speaker::Person { number: 2 }).is_none());
     }
 }

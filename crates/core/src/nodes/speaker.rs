@@ -87,6 +87,7 @@ impl SpeakerNode {
             overlap,
             embedder,
             voices: Voices::new(),
+            enrollments: Enrollments::default(),
             heard: Vec::new(),
             active: Vec::new(),
             out: out.clone(),
@@ -206,6 +207,7 @@ struct Listener {
     embedder: Box<dyn SpeakerSession>,
     frame: Duration,
     voices: Voices,
+    enrollments: Enrollments,
     /// Stretches already given a speaker, so one is never heard twice.
     heard: Vec<Stretch>,
     /// For each frame of the last look, a bit for each local speaker talking.
@@ -264,10 +266,12 @@ impl Listener {
         }
         let first = self.sample(look, alone.from);
         let last = self.sample(look, alone.to).min(first + LONGEST_PRINT);
-        let vector = self.embedder.embed(&look.samples[first..last])?;
+        let alone = &look.samples[first..last];
+        let vector = self.embedder.embed(alone)?;
         let speaker = self.voices.hear(&vector, seconds(last - first));
         if let Some(speaker) = speaker {
             self.heard.push(Stretch { from, to, speaker });
+            self.enrollments.offer(speaker, alone);
         }
         Ok(speaker)
     }
@@ -305,12 +309,55 @@ impl Listener {
         let talkers = speakers
             .iter()
             .filter_map(|&speaker| {
-                let print = self.voices.print(speaker)?;
-                Some(Talker { speaker, print })
+                let enrollment = self.enrollments.of(speaker)?;
+                Some(Talker {
+                    speaker,
+                    enrollment,
+                })
             })
             .collect();
         self.out
             .emit(Packet::Talkers(Arc::new(Talkers { from, to, talkers })));
+    }
+}
+
+/// Each voice's loudest audio alone of up to `LONGEST_PRINT`, kept from the stretches embedded.
+#[derive(Default)]
+struct Enrollments {
+    kept: Vec<Enrollment>,
+}
+
+struct Enrollment {
+    speaker: Speaker,
+    energy: f32,
+    audio: Arc<Vec<f32>>,
+}
+
+impl Enrollments {
+    /// Keeps `alone` when it has more energy than what `speaker` has, so longer and louder wins.
+    fn offer(&mut self, speaker: Speaker, alone: &[f32]) {
+        let alone = &alone[..alone.len().min(LONGEST_PRINT)];
+        let energy = alone.iter().map(|s| s * s).sum();
+        let audio = || Arc::new(alone.to_vec());
+        match self.kept.iter_mut().find(|e| e.speaker == speaker) {
+            Some(kept) if kept.energy >= energy => {}
+            Some(kept) => {
+                kept.energy = energy;
+                kept.audio = audio();
+            }
+            None => self.kept.push(Enrollment {
+                speaker,
+                energy,
+                audio: audio(),
+            }),
+        }
+    }
+
+    fn of(&self, speaker: Speaker) -> Option<Arc<Vec<f32>>> {
+        self.kept
+            .iter()
+            .find(|e| e.speaker == speaker)
+            .map(|e| e.audio.clone())
     }
 }
 
@@ -382,6 +429,22 @@ mod tests {
 
     const ONE: Option<Speaker> = Some(Speaker::Person { number: 1 });
     const TWO: Option<Speaker> = Some(Speaker::Person { number: 2 });
+
+    #[test]
+    fn each_voice_keeps_its_strongest_audio_alone() {
+        let mut kept = Enrollments::default();
+        let (one, two) = (ONE.unwrap(), TWO.unwrap());
+        kept.offer(one, &[0.5; 100]);
+        kept.offer(one, &[0.1; 100]);
+        kept.offer(two, &[0.2; 100]);
+        assert_eq!(*kept.of(one).unwrap(), [0.5; 100]);
+        kept.offer(one, &[0.4; 1000]);
+        assert_eq!(*kept.of(one).unwrap(), [0.4; 1000]);
+        assert_eq!(*kept.of(two).unwrap(), [0.2; 100]);
+        kept.offer(two, &vec![0.3; LONGEST_PRINT * 2]);
+        assert_eq!(kept.of(two).unwrap().len(), LONGEST_PRINT);
+        assert!(kept.of(Speaker::You).is_none());
+    }
 
     #[test]
     fn stretches_of_one_voice_alone() {

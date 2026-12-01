@@ -155,7 +155,7 @@ impl SeparateNode {
 
     /// Lifts `talker` out from `frame` on, using the audio kept.
     fn begin(&mut self, frame: &AudioChunk, talker: &Talker) -> Result<()> {
-        let session = match self.separator.open(&talker.print) {
+        let session = match self.separator.open(&talker.enrollment) {
             Ok(session) => session,
             Err(e) => return self.give_up(e),
         };
@@ -390,7 +390,7 @@ mod tests {
     fn talker(number: u8) -> Talker {
         Talker {
             speaker: Speaker::Person { number },
-            print: Arc::default(),
+            enrollment: Arc::default(),
         }
     }
 

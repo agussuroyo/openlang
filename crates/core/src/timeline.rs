@@ -107,7 +107,7 @@ mod tests {
                 .iter()
                 .map(|&n| Talker {
                     speaker: person(n),
-                    print: Arc::default(),
+                    enrollment: Arc::default(),
                 })
                 .collect(),
         })

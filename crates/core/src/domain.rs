@@ -112,11 +112,12 @@ pub struct Translation {
     pub text: String,
 }
 
-/// One voice talking, and the print that finds it in a mix of voices.
+/// One voice talking, and what finds it in a mix of voices.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Talker {
     pub speaker: Speaker,
-    pub print: Arc<Vec<f32>>,
+    /// 16 kHz mono of this voice alone, up to 3 s: what a separator learns it from.
+    pub enrollment: Arc<Vec<f32>>,
 }
 
 /// Who talks in a stretch of a lane's audio, the one who talked first first; empty while nobody
