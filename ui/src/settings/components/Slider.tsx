@@ -1,5 +1,5 @@
 // A range that shows its value while it moves and saves once it is let go.
-import { useId, useRef, useState } from 'react';
+import { useId, useRef } from 'react';
 import { useNativeChange } from './useNativeChange';
 
 export function Slider(props: {
@@ -13,7 +13,6 @@ export function Slider(props: {
 }) {
   const id = useId();
   const ref = useRef<HTMLInputElement>(null);
-  const [value, setValue] = useState(props.value);
   useNativeChange(ref, (v) => {
     props.onCommit(Number(v));
   });
@@ -25,7 +24,7 @@ export function Slider(props: {
           {props.label}
         </label>
         <output htmlFor={id} className="text-sm text-muted tabular-nums">
-          {value} {props.unit}
+          {props.value} {props.unit}
         </output>
       </div>
       <input
@@ -35,11 +34,9 @@ export function Slider(props: {
         min={props.min}
         max={props.max}
         step={1}
-        value={value}
+        value={props.value}
         onChange={(e) => {
-          const v = Number(e.target.value);
-          setValue(v);
-          props.onInput(v);
+          props.onInput(Number(e.target.value));
         }}
         className="range"
       />

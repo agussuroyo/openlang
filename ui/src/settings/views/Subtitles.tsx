@@ -88,7 +88,9 @@ export function Subtitles() {
   const { snapshot, settings: s, save, saveIn, report } = useStore();
   // Separation needs a separator; the Rust side turns a saved 'separate' into 'labels' without one.
   const speakers = SPEAKERS.filter(([value]) => value !== 'separate' || snapshot.separates);
-  const [size, setSize] = useState(s.subtitle.text_size);
+  // The size while the slider moves; the saved one otherwise, so a change from elsewhere shows.
+  const [dragged, setDragged] = useState<number | null>(null);
+  const size = dragged ?? s.subtitle.text_size;
   const saveSubtitle = (change: Partial<SubtitleStyle>) => void saveIn('subtitle', change);
 
   return (
@@ -100,11 +102,12 @@ export function Subtitles() {
             label="Text size"
             min={11}
             max={40}
-            value={s.subtitle.text_size}
+            value={size}
             unit="px"
-            onInput={setSize}
+            onInput={setDragged}
             onCommit={(v) => {
               saveSubtitle({ text_size: v });
+              setDragged(null);
             }}
           />
         </div>
