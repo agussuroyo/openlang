@@ -25,7 +25,8 @@ pub const LANE_B: usize = 1;
 const GAIN_MEMORY: f32 = 1.0 - 4.0 / SPEECH_RATE as f32;
 /// The most of the lifted voice taken out of the mix.
 const MOST_GAIN: f32 = 1.5;
-/// Audio kept, so lane B starts where two voices began, though that is known later.
+/// Audio kept, so lane B starts where two voices began, though that is known later, up to this
+/// long.
 const KEEP: Duration = Duration::from_secs(3);
 /// Separation this far behind real time stops for the rest of the session.
 const BEHIND: Duration = Duration::from_secs(1);
@@ -132,8 +133,20 @@ impl SeparateNode {
         out.emit_on(LANE_B, Packet::Talkers(Arc::new(b)));
         let oldest = self.kept.front().map_or(said.from, |c| c.at);
         self.talk.forget(oldest);
+        self.recall(&said);
         self.talk.insert(said);
         self.decide()
+    }
+
+    /// A second voice known only now, though it began in frames already routed: those lane B
+    /// has not heard yet are routed again, from where it began. Lane A keeps what it got. While
+    /// a voice is lifted or its session opens, routing goes on from where it is.
+    fn recall(&mut self, said: &Talkers) {
+        if self.lifting.is_some() || self.opening.is_some() || second(&said.talkers).is_none() {
+            return;
+        }
+        let from = said.from.max(self.b_until.unwrap_or_default());
+        self.decided = self.decided.min(from);
     }
 
     /// Routes every kept frame that who talks is now known for, though none after a second
@@ -821,16 +834,25 @@ mod tests {
     /// Plays 30 frames in real time; after the tenth, two voices are known to talk since the
     /// start. Returns what each lane got.
     fn play(separator: Slow) -> (Vec<Heard>, Vec<Heard>) {
-        play_told(separator, 30, 9, Duration::ZERO)
+        play_told(separator, 30, &[(9, said(0, 10, &[1, 2]))])
     }
 
-    /// Plays `frames` in real time; after frame `told`, two voices are known to talk since
-    /// `from`.
+    const FRAME: usize = 512;
+
+    /// Who talks from frame `from` to frame `to`.
+    fn said(from: usize, to: usize, numbers: &[u8]) -> Talkers {
+        Talkers {
+            from: speech_duration(from * FRAME),
+            to: speech_duration(to * FRAME),
+            talkers: numbers.iter().map(|&n| talker(n)).collect(),
+        }
+    }
+
+    /// Plays `frames` in real time; each `Talkers` comes after the frame given with it.
     fn play_told(
         separator: impl VoiceSeparator + 'static,
         frames: usize,
-        told: usize,
-        from: Duration,
+        told: &[(usize, Talkers)],
     ) -> (Vec<Heard>, Vec<Heard>) {
         let mut graph = crate::graph::GraphBuilder::default();
         let separate = graph
@@ -846,15 +868,10 @@ mod tests {
             .unwrap();
         let graph = graph.start(Arc::new(|_, _| {})).unwrap();
         let input = graph.input();
-        const FRAME: usize = 512;
         for i in 0..frames {
             input.emit(Packet::Audio(frame(i * FRAME, tone(330.0, FRAME))));
-            if i == told {
-                input.emit(Packet::Talkers(Arc::new(Talkers {
-                    from,
-                    to: speech_duration(FRAME * (told + 1)),
-                    talkers: vec![talker(1), talker(2)],
-                })));
+            for (_, said) in told.iter().filter(|(after, _)| *after == i) {
+                input.emit(Packet::Talkers(Arc::new(said.clone())));
             }
             std::thread::sleep(speech_duration(FRAME));
         }
@@ -922,25 +939,32 @@ mod tests {
         }
     }
 
+    const PACED: Paced = Paced {
+        open: Duration::from_millis(200),
+        pace: 0.25,
+    };
+
     #[test]
     fn lane_b_hears_the_second_voice_from_where_it_began_after_a_long_catch_up() {
-        // A second voice since 0.5 s, known at 2 s: 1.5 s kept take 0.4 s to separate.
-        let began = Duration::from_millis(500);
-        let (_, b) = play_told(
-            Paced {
-                open: Duration::from_millis(200),
-                pace: 0.25,
-            },
-            90,
-            61,
-            began,
-        );
+        // A second voice since frame 16, known at 2 s: 1.5 s kept take 0.4 s to separate.
+        let (_, b) = play_told(PACED, 90, &[(61, said(16, 62, &[1, 2]))]);
+        let began = speech_duration(16 * FRAME);
         let backlog: Vec<&Heard> = b
             .iter()
             .filter(|c| c.at >= began && c.end <= Duration::from_secs(2))
             .collect();
         assert!(!backlog.is_empty(), "{b:?}");
         assert!(backlog.iter().all(|c| c.sound), "silent: {backlog:?}");
+        assert_no_time_lost(&b);
+    }
+
+    #[test]
+    fn a_second_voice_known_late_is_lifted_from_where_it_began() {
+        // First one voice is heard up to frame 40; a later look finds a second since frame 20.
+        let told = [(39, said(0, 40, &[1])), (55, said(20, 56, &[1, 2]))];
+        let (_, b) = play_told(PACED, 80, &told);
+        let first = b.iter().find(|c| c.sound).map(|c| c.at);
+        assert_eq!(first, Some(speech_duration(20 * FRAME)), "{b:?}");
         assert_no_time_lost(&b);
     }
 
