@@ -1,5 +1,6 @@
 // The settings window's one store: the snapshot from the Rust side and a save queue.
 import { createContext, useCallback, useContext, useRef, useState } from 'react';
+import { isLive } from '../shared/status';
 import { commands } from '../shared/tauri';
 import type { Settings, Snapshot } from '../shared/types';
 import { useTauriEvents } from '../shared/useTauriEvents';
@@ -91,7 +92,7 @@ export function useSettingsStore() {
       },
       // A model may have been downloaded while this window was in the background.
       status: (status) => {
-        if (status.state === 'listening') void load();
+        if (isLive(status)) void load();
       },
     },
     () => void load(),

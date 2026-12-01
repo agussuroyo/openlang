@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { Icon, type IconName } from '../shared/icons';
 import { explain, short, usePlatform, type Explained } from '../shared/platform';
+import { isLive } from '../shared/status';
 import { commands } from '../shared/tauri';
 import type {
   AppError,
@@ -131,7 +132,7 @@ export function Island() {
   }
 
   function applyStatus(next: Status) {
-    const live = next.state === 'listening';
+    const live = isLive(next);
     if (live && !listening.current) {
       setStartedAt(Date.now());
       setNote(LISTENING);

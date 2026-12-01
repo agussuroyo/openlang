@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef } from 'react';
+import { isLive } from '../shared/status';
 import { commands } from '../shared/tauri';
 import type { SessionEvent, Settings, Status } from '../shared/types';
 import { useDrag } from '../shared/useDrag';
@@ -103,7 +104,7 @@ export function Caption() {
 
   function applyStatus(status: Status) {
     const s = state.current;
-    const live = status.state === 'listening';
+    const live = isLive(status);
     if (live === s.live) return;
     s.live = live;
     subtitle.current?.clear();

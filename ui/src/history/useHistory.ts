@@ -1,6 +1,7 @@
 // The history window's state: saved sessions, the chosen one's lines, and lines saved while it is open.
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { explain } from '../shared/platform';
+import { isLive } from '../shared/status';
 import { commands } from '../shared/tauri';
 import type { HistoryLine, HistorySession, SavedLine } from '../shared/types';
 import { useTauriEvents } from '../shared/useTauriEvents';
@@ -116,7 +117,7 @@ export function useHistory() {
         setSaving(s.history.save);
       },
       status: (s) => {
-        if (s.state === 'idle') setLive(null);
+        if (!isLive(s)) setLive(null);
       },
     },
     () => {
