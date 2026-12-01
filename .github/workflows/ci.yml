@@ -57,7 +57,44 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup
+
+      # The bundler downloads its tools (NSIS, linuxdeploy) on every run, and a bad download
+      # failed the build. Their folder is cached and saved again only when its files change.
+      - name: Bundler tools folder
+        if: runner.os != 'macOS'
+        run: |
+          case "$RUNNER_OS" in
+            Windows) echo "TAURI_TOOLS=$LOCALAPPDATA/tauri" >> "$GITHUB_ENV" ;;
+            *) echo "TAURI_TOOLS=$HOME/.cache/tauri" >> "$GITHUB_ENV" ;;
+          esac
+      - id: tools
+        if: runner.os != 'macOS'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.TAURI_TOOLS }}
+          key: tauri-tools-${{ matrix.os }}-
+          restore-keys: tauri-tools-${{ matrix.os }}-
+
       - run: make build
+
+      - name: Bundler tools key
+        id: tools-key
+        if: runner.os != 'macOS'
+        run: |
+          if [ ! -d "$TAURI_TOOLS" ]; then
+            echo "::warning::no bundler tools in $TAURI_TOOLS"
+            exit 0
+          fi
+          cd "$TAURI_TOOLS"
+          find . -type f -print0 | sort -z | xargs -0 sha256sum
+          echo "key=tauri-tools-${{ matrix.os }}-$(find . -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+      - if: >-
+          runner.os != 'macOS' && steps.tools-key.outputs.key != '' &&
+          steps.tools-key.outputs.key != steps.tools.outputs.cache-matched-key
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.TAURI_TOOLS }}
+          key: ${{ steps.tools-key.outputs.key }}
 
       - uses: actions/upload-artifact@v4
         with:
