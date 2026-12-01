@@ -74,6 +74,8 @@ pub struct Engine {
     fetching_speakers: AtomicBool,
     /// Set when the running session went without speakers because their models were missing.
     speakers_waiting: AtomicBool,
+    /// Whether the history writer saves lines; follows the settings without a restart.
+    saving_history: Arc<AtomicBool>,
     /// The history file of the running session's conversation.
     history_file: Mutex<Option<u64>>,
 }
@@ -119,7 +121,9 @@ impl Engine {
         secrets: Box<dyn SecretStore>,
         history: history::Store,
     ) -> Self {
-        let settings = Mutex::new(file.load(&registry));
+        let settings = file.load(&registry);
+        let saving_history = Arc::new(AtomicBool::new(settings.history.save));
+        let settings = Mutex::new(settings);
         Self {
             registry,
             secrets,
@@ -134,6 +138,7 @@ impl Engine {
             app,
             fetching_speakers: AtomicBool::new(false),
             speakers_waiting: AtomicBool::new(false),
+            saving_history,
             history_file: Mutex::new(None),
         }
     }
@@ -215,14 +220,13 @@ impl Engine {
             Arc::new(Windows(self.app.clone())),
             Arc::new(HeardLanguage(self.heard.clone())),
         ];
-        if settings.history.save {
-            let file = self.history_file(conversation);
-            sinks.push(Arc::new(history::writer(
-                &self.app,
-                self.history.clone(),
-                file,
-            )));
-        }
+        let file = self.history_file(conversation);
+        sinks.push(Arc::new(history::writer(
+            &self.app,
+            self.history.clone(),
+            file,
+            self.saving_history.clone(),
+        )));
         Session::start(&self.registry, &plan, sinks, &[])
     }
 
@@ -392,6 +396,7 @@ impl Engine {
                 return Err(e);
             }
             *lock(&self.settings) = new.clone();
+            self.saving_history.store(new.history.save, SeqCst);
             let _ = self.app.emit("settings", &new);
             (old, new)
         };

@@ -232,11 +232,8 @@ impl Settings {
                 island_mode: d.island_mode,
                 sound_bars: d.sound_bars,
                 hotkey: d.hotkey,
-                // Only at app start; whether to save at all is read when a session starts.
-                history: HistorySettings {
-                    keep_days: d.history.keep_days,
-                    ..s.history
-                },
+                // Keeping is read at app start, saving by the history writer of each line.
+                history: d.history,
                 ..s.clone()
             }
         };
@@ -507,7 +504,7 @@ mod tests {
     }
 
     #[test]
-    fn only_turning_history_on_or_off_restarts_the_session() {
+    fn history_changes_do_not_restart_the_session() {
         let a = Settings::default();
         let keep = |keep_days| HistorySettings {
             keep_days,
@@ -517,7 +514,7 @@ mod tests {
             history: keep(7),
             ..a.clone()
         }));
-        assert!(a.pipeline_differs(&Settings {
+        assert!(!a.pipeline_differs(&Settings {
             history: HistorySettings {
                 save: false,
                 ..a.history

@@ -3,6 +3,8 @@
 mod store;
 mod writer;
 
+use std::sync::{Arc, atomic::AtomicBool};
+
 use openlang_core::{Error, Result};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -20,10 +22,11 @@ struct Saved<'a> {
     line: &'a Entry,
 }
 
-/// Saves a session into the conversation `file`; the history window, when open, hears each line.
-pub fn writer(app: &AppHandle, store: Store, file: u64) -> Writer {
+/// Saves a session into the conversation `file` while `saving` is set; the history window, when
+/// open, hears each line.
+pub fn writer(app: &AppHandle, store: Store, file: u64, saving: Arc<AtomicBool>) -> Writer {
     let app = app.clone();
-    Writer::start(store, file, move |session, line| {
+    Writer::start(store, file, saving, move |session, line| {
         let saved = Saved {
             session: session.to_string(),
             line,
