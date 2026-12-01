@@ -11,6 +11,13 @@ export type Lines =
 const same = (a: HistoryLine, b: HistoryLine) => a.at === b.at && a.text === b.text;
 const detail = (e: unknown) => explain(e).detail;
 
+/** Lanes finish at different speeds, so a line goes after every line spoken at or before it. */
+function inOrder(lines: HistoryLine[], line: HistoryLine): HistoryLine[] {
+  const after = lines.findIndex((l) => l.at > line.at);
+  if (after === -1) return [...lines, line];
+  return [...lines.slice(0, after), line, ...lines.slice(after)];
+}
+
 export function useHistory() {
   const [sessions, setSessions] = useState<HistorySession[] | null>(null);
   const [listProblem, setListProblem] = useState<string | null>(null);
@@ -33,7 +40,7 @@ export function useHistory() {
         if (chosen.current !== id) return;
         const extra = arrived.current.filter((l) => !read.some((r) => same(r, l)));
         arrived.current = [];
-        setLines({ state: 'ready', lines: [...read, ...extra] });
+        setLines({ state: 'ready', lines: extra.reduce(inOrder, read) });
       },
       (e: unknown) => {
         if (chosen.current === id) setLines({ state: 'error', detail: detail(e) });
@@ -72,12 +79,14 @@ export function useHistory() {
     setSessions(
       (all) =>
         all?.map((s) =>
-          s.id === session ? { ...s, lines: s.lines + 1, length_ms: line.at - s.started_at } : s,
+          s.id === session
+            ? { ...s, lines: s.lines + 1, length_ms: Math.max(s.length_ms, line.at - s.started_at) }
+            : s,
         ) ?? null,
     );
     if (session !== chosen.current) return;
     if (lines.state === 'loading') arrived.current.push(line);
-    else setLines((l) => (l.state === 'ready' ? { ...l, lines: [...l.lines, line] } : l));
+    else setLines((l) => (l.state === 'ready' ? { ...l, lines: inOrder(l.lines, line) } : l));
   };
 
   useTauriEvents(
