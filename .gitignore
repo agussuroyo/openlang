@@ -3,5 +3,7 @@
 /app/gen/schemas
 # Built by CI from Khronos sources, see .github/workflows/ci.yml.
 /app/vulkan-1.dll
+# Copied from onnxruntime's download by the Makefile.
+/app/DirectML.dll
 /ui/node_modules
 /ui/dist

@@ -27,7 +27,9 @@ ifeq ($(SYSTEM),Darwin)
     status=$$?; hdiutil detach -quiet $$mount; [ $$status = 0 ] && open /Applications/OpenLang.app
 else ifeq ($(SYSTEM),windows)
   BUNDLES := nsis/*.exe
-  # The app needs app/vulkan-1.dll beside it or on PATH.
+  # onnxruntime's DirectML.dll goes beside the app; tauri-build wants it there before it compiles.
+  DLLS := app/DirectML.dll
+  # The app needs app/vulkan-1.dll and app/DirectML.dll beside it or on PATH.
   OPEN := PATH="$(CURDIR)/app:$$PATH" "$(RELEASE)/openlang.exe" &
   # The installer offers to open OpenLang when it is done.
   INSTALL := "$(call newest,nsis/*.exe)"
@@ -38,6 +40,12 @@ else
 endif
 
 .PHONY: help build dev open run install check test conventions ui
+
+# Building ort-sys downloads onnxruntime once into the user's cache, DirectML.dll beside it.
+app/DirectML.dll:
+	$(TOOLS) cargo build -q -p ort-sys $(if $(TRIPLE),--target $(TRIPLE))
+	triple=$${TRIPLE:-$$(rustc -vV | sed -n 's/^host: //p')}; \
+	cp "$$(ls -t "$$LOCALAPPDATA"/ort.pyke.io/dfbin/$$triple/*/DirectML.dll | head -1)" $@
 
 # The UI's packages, installed again only when the lockfile changes.
 UI_DEPS := ui/node_modules/.package-lock.json
@@ -61,10 +69,10 @@ $(UI_DEPS): ui/package-lock.json
 ui: $(UI_DEPS)
 	cd ui && npm run build
 
-dev: $(UI_DEPS)
+dev: $(UI_DEPS) $(DLLS)
 	cd app && $(TOOLS) npx --yes @tauri-apps/cli@2 dev
 
-build: $(UI_DEPS)
+build: $(UI_DEPS) $(DLLS)
 	cd app && $(TOOLS) npx --yes @tauri-apps/cli@2 build $(if $(TRIPLE),--target $(TRIPLE))
 	@for b in $(BUNDLES); do ls -d $(BUNDLE)/$$b; done
 
@@ -76,12 +84,12 @@ run: build open
 install: build
 	$(INSTALL)
 
-check: ui
+check: ui $(DLLS)
 	$(TOOLS) cargo fmt --all --check
 	$(TOOLS) cargo clippy -q --workspace --all-targets -- -D warnings
 	cd ui && npm run typecheck && npm run lint
 
-test: ui
+test: ui $(DLLS)
 	$(TOOLS) cargo test --workspace $(ARGS)
 
 # CONTRIBUTING.md describes these rules. TITLE and BRANCH reach the shell through the
