@@ -260,6 +260,10 @@ fn translate_partials(
     }
 }
 
+/// Recent final translations kept, so a final told again with its speaker is not translated
+/// twice.
+const TRANSLATED_KEPT: usize = 16;
+
 /// A translator that answers this fast translates a final whole, for the best wording. A slower
 /// one reuses the clauses of its partials instead (see `Clauses`).
 const FAST_CALL: Duration = Duration::from_millis(200);
@@ -394,7 +398,7 @@ impl Node for TranslateNode {
         // translation stays on screen.
         if let Ok(text) = &translated {
             self.translated.push_back((t.clone(), text.clone()));
-            if self.translated.len() > ENDED_KEPT {
+            if self.translated.len() > TRANSLATED_KEPT {
                 self.translated.pop_front();
             }
         }
