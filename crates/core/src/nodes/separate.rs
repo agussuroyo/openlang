@@ -29,7 +29,8 @@ const MOST_GAIN: f32 = 1.5;
 const KEEP: Duration = Duration::from_secs(3);
 /// Separation this far behind real time stops for the rest of the session.
 const BEHIND: Duration = Duration::from_secs(1);
-/// A lifted piece later than this passes as it came: the mix to lane A, silence to lane B.
+/// A lifted piece later than this passes as it came: the mix to lane A, silence to lane B. Kept
+/// audio lane A already has is never too late.
 const LATEST: Duration = Duration::from_millis(150);
 /// How long the end waits for a session still opening.
 const LAST_OPEN: Duration = Duration::from_secs(2);
@@ -294,10 +295,12 @@ impl SeparateNode {
         }
         let (since, delay) = (lifting.since, lifting.delay);
         for lifted in lifting.ready() {
+            // Lane A already has it: only lane B waits, so it is never too late.
+            let served = end(&lifted.chunk) <= self.a_until;
             let late = self
                 .clock
                 .late(self.began.elapsed(), end(&lifted.chunk) + delay, since);
-            if late > LATEST {
+            if late > LATEST && !served {
                 self.send_a(&lifted.chunk, Packet::Audio(lifted.chunk.clone()))?;
                 self.quiet_b(&lifted.chunk)?;
                 continue;
@@ -818,6 +821,17 @@ mod tests {
     /// Plays 30 frames in real time; after the tenth, two voices are known to talk since the
     /// start. Returns what each lane got.
     fn play(separator: Slow) -> (Vec<Heard>, Vec<Heard>) {
+        play_told(separator, 30, 9, Duration::ZERO)
+    }
+
+    /// Plays `frames` in real time; after frame `told`, two voices are known to talk since
+    /// `from`.
+    fn play_told(
+        separator: impl VoiceSeparator + 'static,
+        frames: usize,
+        told: usize,
+        from: Duration,
+    ) -> (Vec<Heard>, Vec<Heard>) {
         let mut graph = crate::graph::GraphBuilder::default();
         let separate = graph
             .root(Box::new(SeparateNode::new(Arc::new(separator))))
@@ -833,12 +847,12 @@ mod tests {
         let graph = graph.start(Arc::new(|_, _| {})).unwrap();
         let input = graph.input();
         const FRAME: usize = 512;
-        for i in 0..30 {
+        for i in 0..frames {
             input.emit(Packet::Audio(frame(i * FRAME, tone(330.0, FRAME))));
-            if i == 9 {
+            if i == told {
                 input.emit(Packet::Talkers(Arc::new(Talkers {
-                    from: Duration::ZERO,
-                    to: speech_duration(FRAME * 10),
+                    from,
+                    to: speech_duration(FRAME * (told + 1)),
                     talkers: vec![talker(1), talker(2)],
                 })));
             }
@@ -866,6 +880,68 @@ mod tests {
         assert_eq!(b.first().map(|c| c.at), Some(Duration::ZERO), "{b:?}");
         assert_no_time_lost(&b);
         assert_eq!(b.last().map(|c| c.end), a.last().map(|c| c.end));
+    }
+
+    /// Gives the mix back as the voice; learning a voice takes `open`, and separating takes
+    /// `pace` of the audio's length, as a real model does.
+    struct Paced {
+        open: Duration,
+        pace: f64,
+    }
+    impl Provider for Paced {
+        fn descriptor(&self) -> &Descriptor {
+            unimplemented!()
+        }
+        fn location(&self, _: &Options) -> Location {
+            Location::OnDevice
+        }
+        fn languages(&self) -> Languages {
+            unimplemented!()
+        }
+        fn readiness(&self, _: &Job) -> Readiness {
+            Readiness::Ready
+        }
+        fn prepare(&self, _: &Job, _: &dyn Fn(f32)) -> Result<()> {
+            Ok(())
+        }
+    }
+    impl VoiceSeparator for Paced {
+        fn open(&self, _: &[f32]) -> Result<Box<dyn SeparatorSession>> {
+            std::thread::sleep(self.open);
+            Ok(Box::new(PacedSession(self.pace)))
+        }
+    }
+    struct PacedSession(f64);
+    impl SeparatorSession for PacedSession {
+        fn extract(&mut self, samples: &[f32]) -> Result<Vec<f32>> {
+            std::thread::sleep(speech_duration(samples.len()).mul_f64(self.0));
+            Ok(samples.to_vec())
+        }
+        fn delay(&self) -> usize {
+            0
+        }
+    }
+
+    #[test]
+    fn lane_b_hears_the_second_voice_from_where_it_began_after_a_long_catch_up() {
+        // A second voice since 0.5 s, known at 2 s: 1.5 s kept take 0.4 s to separate.
+        let began = Duration::from_millis(500);
+        let (_, b) = play_told(
+            Paced {
+                open: Duration::from_millis(200),
+                pace: 0.25,
+            },
+            90,
+            61,
+            began,
+        );
+        let backlog: Vec<&Heard> = b
+            .iter()
+            .filter(|c| c.at >= began && c.end <= Duration::from_secs(2))
+            .collect();
+        assert!(!backlog.is_empty(), "{b:?}");
+        assert!(backlog.iter().all(|c| c.sound), "silent: {backlog:?}");
+        assert_no_time_lost(&b);
     }
 
     #[test]
