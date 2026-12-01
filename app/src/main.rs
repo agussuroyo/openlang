@@ -33,13 +33,13 @@ fn open_settings(app: &tauri::AppHandle) {
     }
 }
 
-/// Settings file, models folder and history folder. Models are large, so on Windows they stay
-/// out of the roaming profile.
+/// Settings file, models folder and history folder. Models are large and history is private, so
+/// on Windows both stay out of the roaming profile.
 fn folders(app: &tauri::App) -> tauri::Result<(PathBuf, PathBuf, PathBuf)> {
     let path = app.path();
     let settings = path.app_config_dir()?.join("settings.json");
     let models = path.app_local_data_dir()?.join("models");
-    let history = path.app_data_dir()?.join("history");
+    let history = path.app_local_data_dir()?.join("history");
     let old = |dir: PathBuf| dir.with_file_name(OLD_IDENTIFIER);
     move_once(&old(path.app_data_dir()?).join("models"), &models);
     move_once(
