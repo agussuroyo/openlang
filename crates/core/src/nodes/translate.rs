@@ -476,15 +476,6 @@ mod tests {
         fn location(&self, _: &Options) -> Location {
             Location::OnDevice
         }
-        fn languages(&self) -> Languages {
-            unimplemented!()
-        }
-        fn readiness(&self, _: &Job) -> Readiness {
-            Readiness::Ready
-        }
-        fn prepare(&self, _: &Job, _: &dyn Fn(f32)) -> Result<()> {
-            Ok(())
-        }
     }
     impl Translator for Panicking {
         fn open(&self, _: &Job) -> Result<Box<dyn TranslatorSession>> {
