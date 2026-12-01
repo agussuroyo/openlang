@@ -12,6 +12,7 @@ publish = false
 [workspace.dependencies]
 openlang-core = { path = "crates/core" }
 openlang-apple-bridge = { path = "crates/apple-bridge" }
+openlang-audio-capture = { path = "crates/audio-capture" }
 openlang-audio-coreaudio = { path = "crates/audio-coreaudio" }
 openlang-audio-cpal = { path = "crates/audio-cpal" }
 openlang-audio-dialogue = { path = "crates/audio-dialogue" }
@@ -30,6 +31,7 @@ thiserror = "2"
 uuid = { version = "1", features = ["v4", "serde"] }
 rtrb = "0.3"
 ureq = { version = "3.5", default-features = false, features = ["rustls"] }
+cidre = { version = "=0.30.1", default-features = false, features = ["core_audio", "macos_15_0"] }
 
 [profile.release]
 opt-level = "s"

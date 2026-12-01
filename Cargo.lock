@@ -3338,10 +3338,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "openlang-audio-capture"
+version = "0.1.0"
+dependencies = [
+ "cidre",
+ "openlang-core",
+]
+
+[[package]]
 name = "openlang-audio-coreaudio"
 version = "0.1.0"
 dependencies = [
  "cidre",
+ "openlang-audio-capture",
  "openlang-core",
 ]
 
@@ -3351,6 +3360,7 @@ version = "0.1.0"
 dependencies = [
  "cidre",
  "cpal",
+ "openlang-audio-capture",
  "openlang-core",
 ]
 

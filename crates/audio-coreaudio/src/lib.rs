@@ -8,6 +8,10 @@ use cidre::{
     core_audio::{self as ca, aggregate_device_keys as agg, sub_device_keys as sub},
     ns, os,
 };
+use openlang_audio_capture::{
+    RING_SECONDS,
+    listener::{self, Listener},
+};
 use openlang_core::{
     Error, Result,
     domain::{AudioFormat, Origin},
@@ -52,23 +56,10 @@ extern "C" fn on_audio(
     Default::default()
 }
 
-/// What the listeners need: who to tell, and the output rate the capture was opened at.
-struct Watch {
+/// The output rate the capture was opened at, and who to tell when it changes.
+struct Rate {
     invalidator: Invalidator,
-    rate: f64,
-}
-
-extern "C-unwind" fn on_output_changed(
-    _object: ca::Obj,
-    _count: u32,
-    _addresses: *const ca::PropAddr,
-    watch: *mut Watch,
-) -> os::Status {
-    // SAFETY: the listener is removed before the watch is freed.
-    if let Some(w) = unsafe { watch.as_ref() } {
-        w.invalidator.invalidate();
-    }
-    Default::default()
+    opened_at: f64,
 }
 
 /// Reopens only when the rate really differs, so a notification without a change cannot loop.
@@ -76,13 +67,13 @@ extern "C-unwind" fn on_rate_changed(
     object: ca::Obj,
     _count: u32,
     _addresses: *const ca::PropAddr,
-    watch: *mut Watch,
+    rate: *mut Rate,
 ) -> os::Status {
-    // SAFETY: the listener is removed before the watch is freed.
-    if let Some(w) = unsafe { watch.as_ref() }
-        && ca::Device(object).nominal_sample_rate().ok() != Some(w.rate)
+    // SAFETY: the listener is removed before the rate is freed.
+    if let Some(rate) = unsafe { rate.as_ref() }
+        && ca::Device(object).nominal_sample_rate().ok() != Some(rate.opened_at)
     {
-        w.invalidator.invalidate();
+        rate.invalidator.invalidate();
     }
     Default::default()
 }
@@ -97,35 +88,19 @@ fn rate_address() -> ca::PropAddr {
     ca::PropSelector::DEVICE_NOMINAL_SAMPLE_RATE.global_addr()
 }
 
-/// Fields drop in order: stop the device, remove it, destroy the tap, then free the callback data.
+/// Fields drop in order: stop the device, stop listening, destroy the tap, then free the writer.
 struct Running {
     /// The started aggregate device; cidre does not export its type.
-    started: Option<Box<dyn Any>>,
+    _started: Box<dyn Any>,
+    _output_changed: Listener<Invalidator>,
+    _rate_changed: Listener<Rate>,
     _tap: ca::TapGuard,
     _writer: Box<AudioWriter>,
-    /// The output device the aggregate is built on.
-    output: ca::Device,
-    watch: *mut Watch,
 }
 
-// SAFETY: Core Audio objects are plain handles and the raw pointer is owned by this struct.
+// SAFETY: Core Audio objects are plain handles.
 unsafe impl Send for Running {}
 impl Capture for Running {}
-
-impl Drop for Running {
-    fn drop(&mut self) {
-        self.started = None;
-        let removed =
-            ca::System::OBJ.remove_prop_listener(&output_address(), on_output_changed, self.watch);
-        let rate_removed =
-            self.output
-                .remove_prop_listener(&rate_address(), on_rate_changed, self.watch);
-        if removed.is_ok() && rate_removed.is_ok() {
-            // SAFETY: created by Box::into_raw and no longer reachable by Core Audio.
-            drop(unsafe { Box::from_raw(self.watch) });
-        }
-    }
-}
 
 fn aggregate(output: &cf::String, tap: &cf::String) -> Result<ca::AggregateDevice> {
     let device = cf::DictionaryOf::with_keys_values(&[sub::uid()], &[output.as_type_ref()]);
@@ -186,7 +161,7 @@ impl AudioSource for SystemAudio {
             sample_rate: asbd.sample_rate as u32,
             channels: 1,
         };
-        let (writer, reader) = realtime::channel(format, 4);
+        let (writer, reader) = realtime::channel(format, RING_SECONDS);
         let invalidator = writer.invalidator();
         let mut writer = Box::new(writer);
 
@@ -195,27 +170,25 @@ impl AudioSource for SystemAudio {
         let proc_id = device
             .create_io_proc_id(on_audio, Some(writer.as_mut()))
             .map_err(failed("audio callback"))?;
-        let rate = output
-            .nominal_sample_rate()
-            .map_err(failed("output rate"))?;
-        let watch = Box::into_raw(Box::new(Watch { invalidator, rate }));
-        let mut running = Running {
-            started: None,
-            _tap: tap,
-            _writer: writer,
-            output,
-            watch,
+        let rate = Rate {
+            invalidator: invalidator.clone(),
+            opened_at: output
+                .nominal_sample_rate()
+                .map_err(failed("output rate"))?,
         };
-        // On failure, drop removes what was added; the watch is leaked, not freed, unless
-        // both listeners are removed.
-        ca::System::OBJ
-            .add_prop_listener(&output_address(), on_output_changed, watch)
-            .map_err(failed("output listener"))?;
-        output
-            .add_prop_listener(&rate_address(), on_rate_changed, watch)
+        let output_changed =
+            listener::invalidate_on_change(*ca::System::OBJ, output_address(), invalidator)
+                .map_err(failed("output listener"))?;
+        let rate_changed = Listener::add(output.0, rate_address(), on_rate_changed, rate)
             .map_err(failed("sample rate listener"))?;
         let started = ca::device_start(device, Some(proc_id)).map_err(failed("start capture"))?;
-        running.started = Some(Box::new(started));
+        let running = Running {
+            _started: Box::new(started),
+            _output_changed: output_changed,
+            _rate_changed: rate_changed,
+            _tap: tap,
+            _writer: writer,
+        };
         Ok((reader, Box::new(running)))
     }
 }
