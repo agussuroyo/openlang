@@ -542,7 +542,7 @@ fn talker_runs(active: &[u8], known: &[Option<Speaker>]) -> Vec<Run> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::graph::Probe;
+    use crate::{graph::Probe, voice::FRAME};
 
     const ONE: Option<Speaker> = Some(Speaker::Person { number: 1 });
     const TWO: Option<Speaker> = Some(Speaker::Person { number: 2 });
@@ -674,8 +674,6 @@ mod tests {
             Ok(vec![[0.0; OVERLAP_SPEAKERS]; samples.len() / 256])
         }
     }
-
-    const FRAME: usize = 512;
 
     /// A node started against a manual clock, and what it emits.
     fn started(models: impl FnOnce(&Clock) -> Models) -> (SpeakerNode, Clock, Probe) {

@@ -1033,7 +1033,10 @@ mod tests {
     use std::sync::Mutex;
 
     use super::*;
-    use crate::{graph::Probe, voice::SPEAKING};
+    use crate::{
+        graph::Probe,
+        voice::{FRAME, SPEAKING},
+    };
 
     fn tone(hz: f32, length: usize) -> Vec<f32> {
         (0..length)
@@ -1378,8 +1381,6 @@ mod tests {
     fn two_voices<S: VoiceSeparator + 'static>(separator: impl FnOnce(&Clock) -> S) -> Played {
         play(separator, 30, &[(9, said(0, 10, &[1, 2]))])
     }
-
-    const FRAME: usize = 512;
 
     /// Who talks from frame `from` to frame `to`.
     fn said(from: usize, to: usize, numbers: &[u8]) -> Talkers {
