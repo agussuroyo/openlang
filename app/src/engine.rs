@@ -214,6 +214,8 @@ impl Engine {
             // A failed download shown earlier no longer matters.
             self.show_download(None);
         }
+        // Set before the check, so a download ending meanwhile still reopens this session.
+        self.speakers_waiting.store(tells_apart, SeqCst);
         // Never waited for: captions start unlabelled, and the session reopens once they are here.
         let speakers_waiting = tells_apart && self.speakers_missing(plan.speakers);
         self.speakers_waiting.store(speakers_waiting, SeqCst);
