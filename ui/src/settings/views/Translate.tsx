@@ -61,7 +61,7 @@ export function Translate() {
                 wide
                 options={keep(spoken, source)}
                 value={source}
-                onChange={(v) => void save({ source_language: v || null }, true)}
+                onChange={(v) => void save({ source_language: v || null })}
               />
             )}
           </Field>
@@ -73,7 +73,7 @@ export function Translate() {
                 wide
                 options={keep(target, s.target_language)}
                 value={s.target_language}
-                onChange={(v) => void save({ target_language: v }, true)}
+                onChange={(v) => void save({ target_language: v })}
               />
             )}
           </Field>

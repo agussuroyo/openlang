@@ -42,7 +42,7 @@ export function Controls() {
               : 'Another app uses this shortcut. Press it to choose another.'
           }
         >
-          <KeyRecorder value={s.hotkey} onChange={(v) => void save({ hotkey: v }, true)} />
+          <KeyRecorder value={s.hotkey} onChange={(v) => void save({ hotkey: v })} />
         </InfoRow>
       </Group>
     </>

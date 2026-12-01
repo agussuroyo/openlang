@@ -85,12 +85,11 @@ function Preview(props: { size: number; show: SubtitleShow; backdrop: boolean; s
 }
 
 export function Subtitles() {
-  const { snapshot, settings: s, save, report } = useStore();
+  const { snapshot, settings: s, save, saveIn, report } = useStore();
   // Separation needs a separator; the Rust side turns a saved 'separate' into 'labels' without one.
   const speakers = SPEAKERS.filter(([value]) => value !== 'separate' || snapshot.separates);
   const [size, setSize] = useState(s.subtitle.text_size);
-  const saveSubtitle = (change: Partial<SubtitleStyle>) =>
-    void save({ subtitle: { ...s.subtitle, ...change } });
+  const saveSubtitle = (change: Partial<SubtitleStyle>) => void saveIn('subtitle', change);
 
   return (
     <>

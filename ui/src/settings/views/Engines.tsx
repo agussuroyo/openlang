@@ -13,7 +13,7 @@ type Kind = 'stt' | 'translators';
 function EngineList({ title, kind, list }: { title: string; kind: Kind; list: ProviderInfo[] }) {
   const { settings: s, save } = useStore();
   const active = provider(list, s[kind][0]);
-  const pick = (id: string) => void save({ [kind]: [id, ...s[kind].slice(1).filter((x) => x !== id)] }, true);
+  const pick = (id: string) => void save({ [kind]: [id, ...s[kind].slice(1).filter((x) => x !== id)] });
   return (
     <>
       <Group title={title}>
@@ -95,13 +95,12 @@ function EngineOptions({ kind, list, p }: { kind: Kind; list: ProviderInfo[]; p:
 
 /** One field a provider describes, drawn by its kind. */
 function OptionField({ p, field: f }: { p: ProviderInfo; field: FieldInfo }) {
-  const { settings: s, save, load, report } = useStore();
+  const { settings: s, saveIn, load, report } = useStore();
   // Bumped after a secret is stored, so its field empties instead of keeping the typed key.
   const [stored, setStored] = useState(0);
   const d = p.descriptor;
   const value = s.options[d.id]?.[f.key] ?? f.default;
-  const set = (v: string) =>
-    void save({ options: { ...s.options, [d.id]: { ...s.options[d.id], [f.key]: v } } }, true);
+  const set = (v: string) => void saveIn('options', { [d.id]: { ...s.options[d.id], [f.key]: v } });
 
   return (
     <Field label={f.label}>
@@ -159,7 +158,7 @@ export function Engines() {
     <>
       <Group title="Privacy">
         <Row title="Allow online engines" note="When off, speech and text never leave this computer.">
-          <Switch checked={s.allow_network} onChange={(v) => void save({ allow_network: v }, true)} />
+          <Switch checked={s.allow_network} onChange={(v) => void save({ allow_network: v })} />
         </Row>
       </Group>
       <EngineList title="Speech recognition" kind="stt" list={snapshot.stt} />

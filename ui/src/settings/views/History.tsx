@@ -16,7 +16,7 @@ const KEEP: [string, string][] = [
 ];
 
 export function History() {
-  const { settings: s, save, report } = useStore();
+  const { settings: s, saveIn, report } = useStore();
   const [cleared, setCleared] = useState(false);
   const history = s.history;
   // A value set by hand in the settings file still shows as itself.
@@ -33,13 +33,13 @@ export function History() {
     <>
       <Group>
         <Row title="Save history" note="Finished sentences and their translations, without audio.">
-          <Switch checked={history.save} onChange={(v) => void save({ history: { ...history, save: v } })} />
+          <Switch checked={history.save} onChange={(v) => void saveIn('history', { save: v })} />
         </Row>
         <Row title="Keep sessions for" note="Older sessions are removed when OpenLang starts.">
           <Select
             options={keep}
             value={String(history.keep_days)}
-            onChange={(v) => void save({ history: { ...history, keep_days: Number(v) } })}
+            onChange={(v) => void saveIn('history', { keep_days: Number(v) })}
           />
         </Row>
       </Group>

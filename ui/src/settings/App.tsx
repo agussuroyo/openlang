@@ -109,7 +109,7 @@ export function App() {
     links.current[next]?.click();
   };
 
-  const { snapshot, loading, problem, save, load, report } = store;
+  const { snapshot, loading, problem, save, saveIn, load, report } = store;
   const shown = problem ? explain(problem) : null;
 
   const sidebar = (
@@ -149,7 +149,7 @@ export function App() {
             <p className="text-sm leading-normal text-muted">Loading installed languages and engines.</p>
           )}
           {snapshot && view && (
-            <StoreContext value={{ snapshot, settings: snapshot.settings, save, load, report }}>
+            <StoreContext value={{ snapshot, settings: snapshot.settings, save, saveIn, load, report }}>
               <section key={view.id} aria-label={view.title} className="view flex flex-col gap-7">
                 <Heading title={view.title} text={view.text} />
                 <view.Body />

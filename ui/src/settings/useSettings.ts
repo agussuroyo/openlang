@@ -5,7 +5,21 @@ import { commands } from '../shared/tauri';
 import type { Settings, Snapshot } from '../shared/types';
 import { useTauriEvents } from '../shared/useTauriEvents';
 
-type Save = (change: Partial<Settings>, refresh?: boolean) => Promise<void>;
+type Save = (change: Partial<Settings>) => Promise<void>;
+/** Settings that are objects; a change to one keeps its other fields. */
+type Section = 'subtitle' | 'history' | 'options';
+type SaveIn = <K extends Section>(key: K, part: Partial<Settings[K]>) => Promise<void>;
+
+// The snapshot reads these beyond the settings: engine readiness and languages, and whether the shortcut works.
+const RELOADS = new Set<keyof Settings>([
+  'stt',
+  'translators',
+  'options',
+  'allow_network',
+  'source_language',
+  'target_language',
+  'hotkey',
+]);
 
 export function useSettingsStore() {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
@@ -47,13 +61,14 @@ export function useSettingsStore() {
 
   // Saves run one after another so a slow one cannot overwrite a newer one.
   const save = useCallback<Save>(
-    (change, refresh = false) => {
+    (change) => {
       const current = latest.current;
       if (!current) return Promise.resolve();
       const next = { ...current, ...change };
       latest.current = next;
       setSnapshot((s) => s && { ...s, settings: next });
       const keys = Object.keys(change) as (keyof Settings)[];
+      const refresh = keys.some((k) => RELOADS.has(k));
       for (const k of keys) unsaved.current.set(k, (unsaved.current.get(k) ?? 0) + 1);
       queue.current = queue.current
         .then(() => commands.save(next))
@@ -78,6 +93,17 @@ export function useSettingsStore() {
     [load],
   );
 
+  const saveIn = useCallback<SaveIn>(
+    (key, part) => {
+      const current = latest.current;
+      if (!current) return Promise.resolve();
+      const change: Partial<Settings> = {};
+      change[key] = { ...current[key], ...part };
+      return save(change);
+    },
+    [save],
+  );
+
   const report = useCallback((e: unknown) => {
     setProblem(e);
   }, []);
@@ -98,13 +124,14 @@ export function useSettingsStore() {
     () => void load(),
   );
 
-  return { snapshot, loading, problem, save, load, report };
+  return { snapshot, loading, problem, save, saveIn, load, report };
 }
 
 interface Ready {
   snapshot: Snapshot;
   settings: Settings;
   save: Save;
+  saveIn: SaveIn;
   load: () => Promise<void>;
   report: (e: unknown) => void;
 }
