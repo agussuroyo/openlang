@@ -315,12 +315,16 @@ impl SeparateNode {
     /// Lifts from where the second voice began, up to `BACKLOG` of the audio kept, which lane
     /// A already has, alongside the live audio from now on.
     fn lift_from(&mut self, session: Box<dyn SeparatorSession>, opening: &Opening) -> Result<()> {
-        let oldest = self.kept.front().map_or(opening.from, |c| c.at);
         let newest = self.kept.back().map_or(opening.from, |c| end(c));
+        // On a frame's edge, so no frame is cut in two.
+        let recent = self
+            .kept
+            .iter()
+            .find(|c| end(c) > newest.saturating_sub(BACKLOG))
+            .map_or(opening.from, |c| c.at);
         let from = opening
             .from
-            .max(oldest)
-            .max(newest.saturating_sub(BACKLOG))
+            .max(recent)
             .max(self.b_until.unwrap_or_default());
         self.quiet_kept(opening.from, from)?;
         self.b_until.get_or_insert(from);
@@ -1465,6 +1469,22 @@ mod tests {
         let first = b.iter().find(|c| c.sound).map(|c| c.at);
         assert_eq!(first, Some(speech_duration(20 * FRAME)), "{b:?}");
         assert_no_time_lost(&b);
+    }
+
+    #[test]
+    fn lane_b_loses_no_frame_when_the_audio_kept_is_cut() {
+        // Each second voice is known about 1.9 s after it began, more than `BACKLOG`.
+        let told = [
+            (9, said(0, 10, &[1])),
+            (69, said(10, 70, &[1, 2])),
+            (89, said(70, 90, &[1])),
+            (149, said(90, 150, &[1, 2])),
+            (169, said(150, 170, &[1])),
+        ];
+        let (_, b) = play_told(PACED, 175, &told);
+        assert_no_time_lost(&b);
+        let heard = b.last().map_or(Duration::ZERO, |c| c.end);
+        assert!(heard >= speech_duration(170 * FRAME), "{b:?}");
     }
 
     #[test]
