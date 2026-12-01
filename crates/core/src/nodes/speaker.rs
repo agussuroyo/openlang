@@ -2,7 +2,7 @@ use std::{
     collections::VecDeque,
     sync::{
         Arc,
-        mpsc::{Receiver, Sender, SyncSender, TrySendError, channel, sync_channel},
+        mpsc::{Receiver, Sender, SyncSender, TryRecvError, TrySendError, channel, sync_channel},
     },
     thread::JoinHandle,
     time::Duration,
@@ -44,6 +44,8 @@ pub struct SpeakerNode {
     /// Where the last `Talkers` ended.
     told: Duration,
     looks: Option<SyncSender<Look>>,
+    /// Looks the listener has not answered yet.
+    asking: usize,
     /// Windows the listener is done with, to fill again.
     spare: Option<Receiver<Vec<f32>>>,
     /// A window the busy listener did not take, to fill again.
@@ -68,6 +70,7 @@ impl SpeakerNode {
             spoke: false,
             told: Duration::ZERO,
             looks: None,
+            asking: 0,
             spare: None,
             unsent: Vec::new(),
             listener: None,
@@ -100,22 +103,20 @@ impl SpeakerNode {
     /// Asks the listener about the window; without speech, nobody talks and no model runs.
     fn look(&mut self) -> Result<()> {
         let end = self.end.unwrap_or_default();
+        self.take_answered();
         if !self.spoke {
             return self.tell_nobody(end);
         }
         let Some(looks) = &self.looks else {
             return self.tell_nobody(end);
         };
-        let mut samples = self
-            .spare
-            .as_ref()
-            .and_then(|s| s.try_recv().ok())
-            .unwrap_or_else(|| std::mem::take(&mut self.unsent));
+        let mut samples = std::mem::take(&mut self.unsent);
         samples.clear();
         samples.extend(&self.window);
         let from = end.saturating_sub(speech_duration(samples.len()));
         match looks.try_send(Look { samples, from }) {
             Ok(()) => {
+                self.asking += 1;
                 self.spoke = false;
                 self.told = end;
                 Ok(())
@@ -127,13 +128,38 @@ impl SpeakerNode {
             }
             Err(TrySendError::Disconnected(_)) => {
                 self.looks = None;
+                self.asking = 0;
                 self.tell_nobody(end)
             }
         }
     }
 
+    /// Each window the listener gives back is a look it answered.
+    fn take_answered(&mut self) {
+        let Some(spare) = &self.spare else {
+            return;
+        };
+        loop {
+            match spare.try_recv() {
+                Ok(window) => {
+                    self.asking = self.asking.saturating_sub(1);
+                    self.unsent = window;
+                }
+                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Disconnected) => {
+                    self.asking = 0;
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Waits while a look is unanswered, so `Talkers` stay in time order; a later step tells.
     fn tell_nobody(&mut self, end: Duration) -> Result<()> {
         self.spoke = false;
+        if self.asking > 0 {
+            return Ok(());
+        }
         let from = std::mem::replace(&mut self.told, end);
         if from < end {
             started(&self.out)?.emit(Packet::Talkers(Arc::new(Talkers {
@@ -191,7 +217,11 @@ impl Node for SpeakerNode {
         }
         self.looks = None;
         self.listener.take().map(JoinHandle::join);
-        Ok(())
+        self.asking = 0;
+        if self.spoke {
+            return Ok(());
+        }
+        self.tell_nobody(self.end.unwrap_or_default())
     }
 }
 
@@ -534,6 +564,116 @@ mod tests {
         // The first voice again, never reaching into the second.
         assert_eq!(reused(&mut heard, 4000, 5400), ONE);
         assert_eq!(heard[0].to, Duration::from_millis(5200));
+    }
+
+    /// Hears nobody; its first call takes as long as a model's first run, later ones less.
+    struct Models {
+        first: Duration,
+        later: Duration,
+    }
+    impl Provider for Models {
+        fn descriptor(&self) -> &Descriptor {
+            unimplemented!()
+        }
+        fn location(&self, _: &Options) -> Location {
+            Location::OnDevice
+        }
+        fn languages(&self) -> Languages {
+            unimplemented!()
+        }
+        fn readiness(&self, _: &Job) -> Readiness {
+            Readiness::Ready
+        }
+        fn prepare(&self, _: &Job, _: &dyn Fn(f32)) -> Result<()> {
+            Ok(())
+        }
+    }
+    impl OverlapDetector for Models {
+        fn open(&self) -> Result<Box<dyn OverlapSession>> {
+            Ok(Box::new(Nobody {
+                waits: vec![self.first, self.later],
+            }))
+        }
+    }
+    impl SpeakerEmbedder for Models {
+        fn open(&self) -> Result<Box<dyn SpeakerSession>> {
+            Ok(Box::new(Unheard))
+        }
+    }
+    struct Unheard;
+    impl SpeakerSession for Unheard {
+        fn embed(&mut self, _: &[f32]) -> Result<Vec<f32>> {
+            unimplemented!("nobody talks alone")
+        }
+    }
+    struct Nobody {
+        waits: Vec<Duration>,
+    }
+    impl OverlapSession for Nobody {
+        fn frame_seconds(&self) -> f32 {
+            0.016
+        }
+        fn activity(&mut self, samples: &[f32]) -> Result<Vec<[f32; OVERLAP_SPEAKERS]>> {
+            let wait = match self.waits.len() {
+                1 => self.waits[0],
+                _ => self.waits.remove(0),
+            };
+            std::thread::sleep(wait);
+            Ok(vec![[0.0; OVERLAP_SPEAKERS]; samples.len() / 256])
+        }
+    }
+
+    /// Where each `Talkers` ends, in the order they came.
+    struct Told(Arc<std::sync::Mutex<Vec<Duration>>>);
+    impl Node for Told {
+        fn name(&self) -> String {
+            "told".into()
+        }
+        fn accepts(&self) -> &'static [PacketKind] {
+            &[PacketKind::Audio, PacketKind::Talkers]
+        }
+        fn emits(&self) -> &'static [PacketKind] {
+            &[]
+        }
+        fn handle(&mut self, packet: Packet) -> Result<()> {
+            if let Packet::Talkers(said) = packet {
+                self.0.lock().unwrap().push(said.to);
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn who_talks_is_told_in_time_order_while_a_look_is_slow() {
+        let models = Arc::new(Models {
+            first: Duration::from_millis(700),
+            later: Duration::from_millis(80),
+        });
+        let mut graph = crate::graph::GraphBuilder::default();
+        let speakers = graph
+            .root(Box::new(SpeakerNode::new(models.clone(), models)))
+            .unwrap();
+        let told = Told(Arc::default());
+        let order = told.0.clone();
+        graph.add(Box::new(told), &[speakers]).unwrap();
+        let graph = graph.start(Arc::new(|_, _| {})).unwrap();
+        let input = graph.input();
+        const FRAME: usize = 512;
+        // Half a second of speech, then a second of quiet, in real time.
+        for i in 0..48 {
+            input.emit(Packet::Audio(Arc::new(AudioChunk {
+                format: AudioFormat::SPEECH,
+                samples: vec![0.1; FRAME],
+                at: speech_duration(i * FRAME),
+                segment: None,
+                speech: Some(if i < 16 { 1.0 } else { 0.0 }),
+            })));
+            std::thread::sleep(speech_duration(FRAME));
+        }
+        graph.finish();
+        let order = order.lock().unwrap().clone();
+        assert!(order.len() >= 2, "{order:?}");
+        assert!(order.is_sorted(), "out of order: {order:?}");
     }
 
     #[test]
