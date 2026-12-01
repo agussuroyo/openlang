@@ -1,5 +1,5 @@
 //! pyannote segmentation 3.0 (MIT), as exported by sherpa-onnx: who of up to three local
-//! speakers talks in each frame of a 10 s window, including two at once.
+//! speakers talks in each frame of a 5 s window, including two at once.
 
 use std::{path::Path, sync::Arc};
 
@@ -10,10 +10,10 @@ use crate::module::{File, Kind, Module, Plan, failed, fill, load, numbers};
 
 pub struct Overlap;
 
-/// The model hears 10 s at a time.
-const WINDOW: usize = 160_000;
+/// The model hears 5 s at a time: half the cost of its own 10 s, and overlap is heard as well.
+const WINDOW: usize = 80_000;
 /// Frames answered per window, one every `STEP` samples.
-const FRAMES: usize = 589;
+const FRAMES: usize = 293;
 const STEP: usize = 270;
 /// Powerset classes: nobody, each speaker alone, then each pair.
 const CLASSES: [&[usize]; 7] = [&[], &[0], &[1], &[2], &[0, 1], &[0, 2], &[1, 2]];

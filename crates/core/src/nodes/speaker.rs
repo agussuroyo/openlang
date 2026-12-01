@@ -20,8 +20,8 @@ use crate::{
     voice::SPEAKING,
 };
 
-/// Audio the overlap detector hears at once.
-const WINDOW: usize = SPEECH_RATE * 10;
+/// Audio the overlap detector hears at once, as long as the model's own window.
+const WINDOW: usize = SPEECH_RATE * 5;
 /// How often who talks is looked at.
 const STEP: usize = SPEECH_RATE / 2;
 /// Each look tells again about this much before its end, so a voice known late labels its
