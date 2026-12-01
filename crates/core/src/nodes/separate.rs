@@ -1,0 +1,433 @@
+use std::{
+    collections::VecDeque,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use super::started;
+use crate::{
+    Error, Result,
+    domain::*,
+    graph::{Emitter, Node},
+    ports::*,
+    timeline::Timeline,
+    voice::FRAME,
+};
+
+/// Output for the voice that was talking, or the only one.
+pub const LANE_A: usize = 0;
+/// Output for a second voice talking at the same time.
+pub const LANE_B: usize = 1;
+
+const RATE: usize = AudioFormat::SPEECH.sample_rate as usize;
+/// The separator hears this much at once: 50 frames of its model.
+const BLOCK: usize = RATE * 2 / 5;
+/// Lane A takes the lifted voice out of the mix with one gain per this many frames, about 0.5 s.
+const GAIN_FRAMES: usize = 16;
+/// The most of the lifted voice taken out of the mix.
+const MOST_GAIN: f32 = 1.5;
+/// Audio kept, so lane B starts where two voices began, though that is known later.
+const KEEP: Duration = Duration::from_secs(3);
+/// Separation this far behind real time stops for the rest of the session.
+const BEHIND: Duration = Duration::from_secs(1);
+
+fn seconds(samples: usize) -> Duration {
+    Duration::from_secs_f64(samples as f64 / RATE as f64)
+}
+
+fn end(chunk: &AudioChunk) -> Duration {
+    chunk.at + seconds(chunk.samples.len())
+}
+
+/// Audio in the place of `frame`.
+fn like(frame: &AudioChunk, samples: Vec<f32>, speech: Option<f32>) -> Packet {
+    Packet::Audio(Arc::new(AudioChunk {
+        format: frame.format,
+        samples,
+        at: frame.at,
+        segment: frame.segment,
+        speech,
+    }))
+}
+
+/// Splits two voices talking at once into two lanes. One voice, or none, passes to lane A
+/// untouched and at once. With two, the second voice is lifted out to lane B, from where it
+/// began, and lane A gets the mix without it. Lane B hears nothing until two voices talk at once.
+pub struct SeparateNode {
+    separator: Arc<dyn VoiceSeparator>,
+    kept: VecDeque<Arc<AudioChunk>>,
+    talk: Timeline,
+    /// Lane A has every frame that ends at or before this.
+    a_until: Duration,
+    /// Same for lane B, once it began.
+    b_until: Option<Duration>,
+    /// Frames that end at or before this were routed by who talks.
+    decided: Duration,
+    lifting: Option<Lifting>,
+    /// Separation failed or fell behind; voices pass as they came for the rest of the session.
+    gave_up: bool,
+    out: Option<Emitter>,
+}
+
+impl SeparateNode {
+    pub fn new(separator: Arc<dyn VoiceSeparator>) -> Self {
+        Self {
+            separator,
+            kept: VecDeque::new(),
+            talk: Timeline::default(),
+            a_until: Duration::ZERO,
+            b_until: None,
+            decided: Duration::ZERO,
+            lifting: None,
+            gave_up: false,
+            out: None,
+        }
+    }
+
+    fn hear(&mut self, chunk: Arc<AudioChunk>) -> Result<()> {
+        self.kept.push_back(chunk.clone());
+        self.forget_old()?;
+        if let Some(lifting) = &mut self.lifting {
+            lifting.feed(&chunk);
+            return self.lift(false);
+        }
+        self.send_a(&chunk, Packet::Audio(chunk.clone()))
+    }
+
+    /// Audio older than `KEEP` is let go; lane B, once begun, hears it as silence.
+    fn forget_old(&mut self) -> Result<()> {
+        let newest = self.kept.back().map_or(Duration::ZERO, |c| end(c));
+        while let Some(old) = self
+            .kept
+            .front()
+            .filter(|c| end(c) + KEEP < newest)
+            .cloned()
+        {
+            self.kept.pop_front();
+            self.quiet_b(&old)?;
+            self.decided = self.decided.max(end(&old));
+        }
+        Ok(())
+    }
+
+    fn hear_talkers(&mut self, said: Arc<Talkers>) -> Result<()> {
+        let (a, b) = split(&said);
+        let out = started(&self.out)?;
+        out.emit_on(LANE_A, Packet::Talkers(Arc::new(a)));
+        out.emit_on(LANE_B, Packet::Talkers(Arc::new(b)));
+        let oldest = self.kept.front().map_or(said.from, |c| c.at);
+        self.talk.forget(oldest);
+        self.talk.insert(said);
+        self.decide()
+    }
+
+    /// Routes every kept frame that who talks is now known for.
+    fn decide(&mut self) -> Result<()> {
+        let until = self.talk.until().unwrap_or_default();
+        let known: Vec<Arc<AudioChunk>> = self
+            .kept
+            .iter()
+            .filter(|c| end(c) > self.decided && end(c) <= until)
+            .cloned()
+            .collect();
+        for frame in known {
+            self.route(&frame)?;
+            self.decided = end(&frame);
+        }
+        Ok(())
+    }
+
+    fn route(&mut self, frame: &Arc<AudioChunk>) -> Result<()> {
+        let middle = frame.at + seconds(frame.samples.len() / 2);
+        let second = second(self.talk.at(middle)).cloned();
+        if let Some(lifting) = &self.lifting {
+            if second.as_ref().map(|t| t.speaker) == Some(lifting.speaker) {
+                return Ok(());
+            }
+            self.lift(true)?;
+            self.lifting = None;
+        }
+        match second {
+            Some(talker) if !self.gave_up => self.begin(frame, &talker),
+            _ => self.quiet_b(frame),
+        }
+    }
+
+    /// Lifts `talker` out from `frame` on, using the audio kept.
+    fn begin(&mut self, frame: &AudioChunk, talker: &Talker) -> Result<()> {
+        let session = match self.separator.open(&talker.print) {
+            Ok(session) => session,
+            Err(e) => return self.give_up(e),
+        };
+        let from = frame.at.max(self.b_until.unwrap_or_default());
+        self.b_until.get_or_insert(from);
+        let mut lifting = Lifting::new(session, talker.speaker);
+        for chunk in self.kept.iter().filter(|c| c.at >= from) {
+            lifting.feed(chunk);
+        }
+        self.lifting = Some(lifting);
+        self.lift(false)
+    }
+
+    /// Separates what it can, or with `all` everything fed, and sends it on.
+    fn lift(&mut self, all: bool) -> Result<()> {
+        let Some(lifting) = &mut self.lifting else {
+            return Ok(());
+        };
+        if let Err(e) = lifting.separate(all) {
+            return self.give_up(e);
+        }
+        if lifting.behind > BEHIND {
+            return self.give_up(Error::Provider(
+                "voices talking at once are no longer separated: this computer is too slow".into(),
+            ));
+        }
+        for lifted in lifting.ready(all) {
+            let speech = lifted.chunk.speech;
+            let a = like(&lifted.chunk, lifted.a, speech);
+            let b = like(&lifted.chunk, lifted.b, speech);
+            self.send_a(&lifted.chunk, a)?;
+            self.send_b(&lifted.chunk, b)?;
+        }
+        Ok(())
+    }
+
+    /// Reported once; what was being separated passes as it came.
+    fn give_up(&mut self, error: Error) -> Result<()> {
+        self.gave_up = true;
+        started(&self.out)?.report(error);
+        let Some(lifting) = self.lifting.take() else {
+            return Ok(());
+        };
+        for chunk in lifting.frames {
+            self.send_a(&chunk, Packet::Audio(chunk.clone()))?;
+            self.quiet_b(&chunk)?;
+        }
+        Ok(())
+    }
+
+    fn send_a(&mut self, frame: &AudioChunk, packet: Packet) -> Result<()> {
+        if end(frame) <= self.a_until {
+            return Ok(());
+        }
+        self.a_until = end(frame);
+        started(&self.out)?.emit_on(LANE_A, packet);
+        Ok(())
+    }
+
+    fn send_b(&mut self, frame: &AudioChunk, packet: Packet) -> Result<()> {
+        if self.b_until.is_some_and(|until| end(frame) <= until) {
+            return Ok(());
+        }
+        self.b_until = Some(end(frame));
+        started(&self.out)?.emit_on(LANE_B, packet);
+        Ok(())
+    }
+
+    /// Lane B, once begun, hears silence while no second voice talks.
+    fn quiet_b(&mut self, frame: &AudioChunk) -> Result<()> {
+        if self.b_until.is_none() {
+            return Ok(());
+        }
+        let silence = like(frame, vec![0.0; frame.samples.len()], Some(0.0));
+        self.send_b(frame, silence)
+    }
+}
+
+impl Node for SeparateNode {
+    fn name(&self) -> String {
+        "separate".into()
+    }
+    fn accepts(&self) -> &'static [PacketKind] {
+        &[PacketKind::Audio, PacketKind::Talkers]
+    }
+    fn emits(&self) -> &'static [PacketKind] {
+        &[PacketKind::Audio, PacketKind::Talkers]
+    }
+    fn start(&mut self, out: Emitter) -> Result<()> {
+        self.out = Some(out);
+        Ok(())
+    }
+    fn handle(&mut self, packet: Packet) -> Result<()> {
+        match packet {
+            Packet::Audio(chunk) => self.hear(chunk),
+            Packet::Talkers(said) => self.hear_talkers(said),
+            _ => Ok(()),
+        }
+    }
+    fn finish(&mut self) -> Result<()> {
+        self.lift(true)
+    }
+}
+
+/// One voice lifted out of the mix, and the mix waiting for it.
+struct Lifting {
+    session: Box<dyn SeparatorSession>,
+    speaker: Speaker,
+    /// Frames fed and not sent on yet; `mix` holds their samples.
+    frames: VecDeque<Arc<AudioChunk>>,
+    mix: Vec<f32>,
+    /// The lifted voice of the start of `mix`.
+    voice: Vec<f32>,
+    /// Time spent separating beyond the length of the audio separated.
+    behind: Duration,
+}
+
+/// One frame of each lane.
+struct Lifted {
+    chunk: Arc<AudioChunk>,
+    a: Vec<f32>,
+    b: Vec<f32>,
+}
+
+impl Lifting {
+    fn new(session: Box<dyn SeparatorSession>, speaker: Speaker) -> Self {
+        Self {
+            session,
+            speaker,
+            frames: VecDeque::new(),
+            mix: Vec::with_capacity(BLOCK + GAIN_FRAMES * FRAME),
+            voice: Vec::with_capacity(BLOCK + GAIN_FRAMES * FRAME),
+            behind: Duration::ZERO,
+        }
+    }
+
+    fn feed(&mut self, chunk: &Arc<AudioChunk>) {
+        self.frames.push_back(chunk.clone());
+        self.mix.extend(&chunk.samples);
+    }
+
+    /// Separates whole blocks, or with `all` the rest too.
+    fn separate(&mut self, all: bool) -> Result<()> {
+        while self.voice.len() < self.mix.len() {
+            let start = self.voice.len();
+            let length = (self.mix.len() - start).min(BLOCK);
+            if length < BLOCK && !all {
+                return Ok(());
+            }
+            let began = Instant::now();
+            let voice = self.session.extract(&self.mix[start..start + length])?;
+            self.behind = (self.behind + began.elapsed()).saturating_sub(seconds(length));
+            self.voice.extend(voice.into_iter().take(length));
+            self.voice.resize(start + length, 0.0);
+        }
+        Ok(())
+    }
+
+    /// The frames whose voice is known, in gain blocks; with `all` the last short block too.
+    fn ready(&mut self, all: bool) -> Vec<Lifted> {
+        let mut lifted = Vec::new();
+        loop {
+            let count = self.frames.len().min(GAIN_FRAMES);
+            let length: usize = self
+                .frames
+                .iter()
+                .take(count)
+                .map(|c| c.samples.len())
+                .sum();
+            let whole = count == GAIN_FRAMES || all;
+            if count == 0 || !whole || self.voice.len() < length {
+                return lifted;
+            }
+            let gain = gain(&self.mix[..length], &self.voice[..length]);
+            let mut at = 0;
+            for chunk in self.frames.drain(..count) {
+                let range = at..at + chunk.samples.len();
+                at = range.end;
+                let (mix, voice) = (&self.mix[range.clone()], &self.voice[range]);
+                lifted.push(Lifted {
+                    a: without(mix, voice, gain),
+                    b: voice.to_vec(),
+                    chunk,
+                });
+            }
+            self.mix.drain(..length);
+            self.voice.drain(..length);
+        }
+    }
+}
+
+/// How much of `voice` is in `mix`: the least-squares fit, from 0 to `MOST_GAIN`.
+fn gain(mix: &[f32], voice: &[f32]) -> f32 {
+    let power: f32 = voice.iter().map(|v| v * v).sum();
+    if power <= f32::EPSILON {
+        return 0.0;
+    }
+    let shared: f32 = mix.iter().zip(voice).map(|(m, v)| m * v).sum();
+    (shared / power).clamp(0.0, MOST_GAIN)
+}
+
+fn without(mix: &[f32], voice: &[f32], gain: f32) -> Vec<f32> {
+    mix.iter().zip(voice).map(|(m, v)| m - gain * v).collect()
+}
+
+/// The second voice talking, which lane B gets.
+fn second(talkers: &[Talker]) -> Option<&Talker> {
+    talkers.get(1)
+}
+
+/// What each lane is told: lane A the first voice, lane B the second.
+fn split(said: &Talkers) -> (Talkers, Talkers) {
+    let lane = |talkers: &[Talker]| Talkers {
+        from: said.from,
+        to: said.to,
+        talkers: talkers.to_vec(),
+    };
+    let first = said.talkers.len().min(1);
+    (lane(&said.talkers[..first]), lane(&said.talkers[first..]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tone(hz: f32, length: usize) -> Vec<f32> {
+        (0..length)
+            .map(|i| (i as f32 * hz * std::f32::consts::TAU / RATE as f32).sin())
+            .collect()
+    }
+
+    fn talker(number: u8) -> Talker {
+        Talker {
+            speaker: Speaker::Person { number },
+            print: Arc::default(),
+        }
+    }
+
+    #[test]
+    fn the_gain_fits_how_much_of_the_voice_is_in_the_mix() {
+        let (one, two) = (tone(220.0, 8000), tone(330.0, 8000));
+        let mix: Vec<f32> = one.iter().zip(&two).map(|(a, b)| a + 0.8 * b).collect();
+        assert!((gain(&mix, &two) - 0.8).abs() < 0.01);
+        let rest = without(&mix, &two, gain(&mix, &two));
+        let left: f32 = rest.iter().zip(&one).map(|(r, o)| (r - o).abs()).sum();
+        assert!(left / 8000.0 < 0.01);
+    }
+
+    #[test]
+    fn the_gain_stays_between_none_and_the_most() {
+        let voice = tone(220.0, 800);
+        let loud: Vec<f32> = voice.iter().map(|v| v * 3.0).collect();
+        let opposite: Vec<f32> = voice.iter().map(|v| -v).collect();
+        assert_eq!(gain(&loud, &voice), MOST_GAIN);
+        assert_eq!(gain(&opposite, &voice), 0.0);
+        assert_eq!(gain(&loud, &[0.0; 800]), 0.0);
+    }
+
+    #[test]
+    fn one_voice_goes_to_lane_a_and_a_second_to_lane_b() {
+        let said = |talkers: Vec<Talker>| Talkers {
+            from: Duration::ZERO,
+            to: Duration::from_secs(1),
+            talkers,
+        };
+        let (a, b) = split(&said(vec![talker(1)]));
+        assert_eq!((a.talkers, b.talkers), (vec![talker(1)], vec![]));
+        let (a, b) = split(&said(vec![talker(2), talker(1)]));
+        assert_eq!((a.talkers, b.talkers), (vec![talker(2)], vec![talker(1)]));
+        let (a, b) = split(&said(vec![]));
+        assert!(a.talkers.is_empty() && b.talkers.is_empty());
+        assert_eq!(second(&[talker(1)]), None);
+        assert_eq!(second(&[talker(1), talker(2)]), Some(&talker(2)));
+    }
+}
