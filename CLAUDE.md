@@ -55,7 +55,7 @@ With speakers on (not for the microphone), `VoiceNode` → `SpeakerNode` (who ta
 - A node that errors or panics is reported and stopped. Other branches keep running.
 - `Session::stop` drains finals but is bounded by `Graph::finish_within(STOP_LIMIT)`. Never add an unbounded wait on stop: the "Stop button does nothing" bug came from Apple Speech never finishing when no audio had arrived.
 
-**Extending without touching the pipeline.** `session::Extension::attach` gets `Taps` (node ids for audio/transcript/translation; transcript and translation are lane A's only) to add branches, such as future TTS. An `EventSink` receives serializable `SessionEvent`s (versioned by `EVENT_SCHEMA`, now 4); the app's history is one. `core/tests/session.rs` shows both, using test-only nodes.
+**Extending without touching the pipeline.** `session::Extension::attach` gets `Taps` (node ids for audio/transcript/translation; transcript and translation are lane A's only) to add branches, such as future TTS. An `EventSink` receives serializable `SessionEvent`s (versioned by `EVENT_SCHEMA`, now 5); the app's history is one. `core/tests/session.rs` shows both, using test-only nodes.
 
 **Segments.** Providers only emit `SttUpdate { text, start, end, is_final }`. `SttNode`'s segmenter assigns `SegmentId` and revision. Partials and the final of one utterance share an id, and the UI updates the text in place by that id. `Segment.speaker` says who talked: `You` for the microphone, `Person { number }` for a voice told apart (numbered from 1 in the order first heard), `None` while not known or with speakers off. The caption dims the words a partial may still rewrite (`ui/src/caption/steady.ts`): settled is what two revisions in a row agree on, whole words (characters for scripts without spaces); a final settles all.
 
@@ -100,9 +100,9 @@ With speakers on (not for the microphone), `VoiceNode` → `SpeakerNode` (who ta
 - Linux Wayland runs through XWayland (`GDK_BACKEND=x11`, set in `main` when unset) so windows can place themselves, stay on top and take global shortcuts.
 - Identifier `dev.openlang.desktop`. `main::folders` moves settings and models from `dev.openlang.app` once; models live in the local (not roaming) data dir. The keychain service stays `dev.openlang.app`.
 - `commands::platform` tells the UI the OS and which privacy pages exist (`PRIVACY`); the UI never guesses from the user agent.
-- `Settings::speakers`: Off, Labels or Separate (default). Separate works as Labels where there is no separator. `engine.rs` prepares the speaker models before a session opens; without them captions still run, unlabelled.
+- `Settings::speakers`: Off, Labels or Separate (default). Separate works as Labels where there is no separator. A missing speaker model never holds a session: it opens with speakers Off while `engine.rs` downloads the models in the background (progress, or the error, goes to the island as the `download` event), then reopens it when the settings still want them, in the same history file. Without them captions still run, unlabelled.
 - Every settings change goes through `Engine::update(|s| ...)`: read, save and the `settings` event happen under one lock, so a change built on what it read never undoes another, and an unchanged result saves nothing. Never call it on the main thread (`hotkey::replace` may need it); commands that change settings are async and use `background`. The `save` command keeps the window places and caption size the Rust side owns.
-- `engine.rs` serializes start/stop through one mutex. `toggle` uses `try_lock` so presses made while start waits on a macOS permission dialog do not pile up.
+- `engine.rs` serializes start/stop through one mutex; a reopen stops and starts under one lock. `toggle` uses `try_lock` so presses made while start waits on a macOS permission dialog do not pile up; a press during a reopen counts as Stop (`stops_asked`), and a Stop always wins over a reopen.
 - Events: `status` (to all windows), `session` (transcript/translation to `caption`, the rest to `island`), `history_line` (to `history`), `settings`, `preview`, `edges`.
 
 ## UI (`ui/`)
