@@ -60,8 +60,13 @@ function speakerOf(current: Segment, fresh: Segment[]): string | null {
 
 /** `voices` is how many speakers were heard this session. */
 export function layout(segments: Iterable<Segment>, voices: number, now: number, mode: SubtitleShow): Screen {
-  const fresh = [...segments]
-    .filter((segment) => shownLine(segment, mode)?.text && now - segment.at < QUIET_AFTER)
+  const all = [...segments];
+  const quiet = (segment: Segment) => now - segment.at >= QUIET_AFTER;
+  // A late result keeps an older segment fresh, but it never outlives a newer one: only a lane still talking does.
+  const newestQuiet = Math.max(0, ...all.filter(quiet).map((segment) => segment.rank));
+  const fresh = all
+    .filter((segment) => shownLine(segment, mode)?.text && !quiet(segment))
+    .filter((segment) => live(segment) || segment.rank > newestQuiet)
     .sort((a, b) => b.rank - a.rank);
   const talking = fresh.filter(live);
   const current = (talking.length > 1 ? talking[0] : fresh[0]) ?? null;
