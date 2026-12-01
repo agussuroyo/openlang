@@ -12,14 +12,20 @@ export function Confirm(props: {
   const [asking, setAsking] = useState(false);
   const [busy, setBusy] = useState(false);
   const yes = useRef<HTMLButtonElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const asked = useRef(false);
 
+  // Each button unmounts when asking flips, so focus moves to the one that takes its place.
   useEffect(() => {
     if (asking) yes.current?.focus();
+    else if (asked.current) trigger.current?.focus();
+    asked.current = asking;
   }, [asking]);
 
   if (!asking)
     return (
       <Button
+        ref={trigger}
         tone="danger"
         disabled={props.disabled}
         onClick={() => {
