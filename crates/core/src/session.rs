@@ -410,7 +410,7 @@ const NOISE_FLOOR: f32 = -50.0;
 const LOUD: f32 = -10.0;
 
 /// Loudness of a chunk from 0 to 1, from its RMS between `NOISE_FLOOR` and `LOUD`.
-pub fn loudness(samples: &[f32]) -> f32 {
+fn loudness(samples: &[f32]) -> f32 {
     if samples.is_empty() {
         return 0.0;
     }
@@ -503,5 +503,20 @@ impl Pump {
             segment: None,
             speech: None,
         })));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loudness_ignores_room_noise_and_fills_with_loud_sound() {
+        assert_eq!(loudness(&[]), 0.0);
+        assert_eq!(loudness(&[0.0; 160]), 0.0);
+        assert_eq!(loudness(&[1.0, -1.0, 1.0, -1.0]), 1.0);
+        assert_eq!(loudness(&[0.002, -0.002]), 0.0, "-54 dB room noise");
+        let speech = loudness(&[0.1, -0.1, 0.1, -0.1]);
+        assert!((speech - 0.75).abs() < 1e-3, "-20 dB speech: {speech}");
     }
 }
