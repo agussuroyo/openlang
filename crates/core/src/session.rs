@@ -125,6 +125,7 @@ fn speech_lanes(
     b: &mut GraphBuilder,
     stage: Option<SpeakerStage>,
     voice: NodeId,
+    detector: Option<Arc<dyn VoiceDetector>>,
 ) -> Result<Vec<Port>> {
     let Some(stage) = stage else {
         return Ok(vec![voice.into()]);
@@ -139,7 +140,10 @@ fn speech_lanes(
     let Some(separator) = stage.separator else {
         return Ok(vec![speakers.into()]);
     };
-    let separate = b.add(Box::new(SeparateNode::new(separator.clone())), &[speakers])?;
+    let separate = b.add(
+        Box::new(SeparateNode::new(separator.clone(), detector)),
+        &[speakers],
+    )?;
     Ok(vec![separate.output(LANE_A), separate.output(LANE_B)])
 }
 
@@ -260,7 +264,8 @@ impl Session {
             };
             let voice = b.add(Box::new(VoiceNode::new(registry.voice.clone())), &[audio])?;
             let mut lanes = Vec::new();
-            let starts = speech_lanes(&mut b, speaker_stage(registry, plan, origin), voice)?;
+            let stage = speaker_stage(registry, plan, origin);
+            let starts = speech_lanes(&mut b, stage, voice, registry.voice.clone())?;
             // Lane B is silent until two voices talk at once.
             for (i, from) in starts.into_iter().enumerate() {
                 let lazy = i > 0;
