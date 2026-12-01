@@ -43,6 +43,7 @@ unsafe extern "C" {
     fn ol_tr_close(session: *mut c_void);
 }
 
+/// The codes of `Availability` in swift/Common.swift.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
     Ready,
@@ -164,7 +165,9 @@ pub mod speech {
         /// 16 kHz mono samples.
         pub fn push(&mut self, samples: &[f32]) -> Result<()> {
             if self.raw.is_null() {
-                return Ok(());
+                return Err(Error::Provider(
+                    "speech recognition already finished".into(),
+                ));
             }
             unsafe {
                 check(ol_stt_push(

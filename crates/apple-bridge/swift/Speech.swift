@@ -2,7 +2,6 @@ import AVFoundation
 import CoreMedia
 import Speech
 
-/// (context, text, start, end, isFinal, error)
 public typealias SpeechCallback = @convention(c) (
     UnsafeMutableRawPointer?, UnsafePointer<CChar>?, Double, Double, Bool, UnsafePointer<CChar>?
 ) -> Void
@@ -12,6 +11,23 @@ struct Update: Sendable {
     let text: String
     let range: CMTimeRange
     let isFinal: Bool
+}
+
+/// What the results of both transcribers have.
+protocol Transcript {
+    var text: AttributedString { get }
+    var range: CMTimeRange { get }
+    var isFinal: Bool { get }
+}
+
+extension SpeechTranscriber.Result: Transcript {}
+extension DictationTranscriber.Result: Transcript {}
+
+func relay<Results: AsyncSequence>(_ results: Results, to send: (Update) -> Void) async throws
+where Results.Element: Transcript {
+    for try await r in results {
+        send(Update(text: String(r.text.characters), range: r.range, isFinal: r.isFinal))
+    }
 }
 
 /// One recognizer behind a common shape, whichever Apple model serves the locale.
@@ -30,22 +46,14 @@ struct Recognizer {
                 reportingOptions: [.volatileResults, .fastResults],
                 attributeOptions: [.audioTimeRange])
             module = t
-            listen = { send in
-                for try await r in t.results {
-                    send(Update(text: String(r.text.characters), range: r.range, isFinal: r.isFinal))
-                }
-            }
+            listen = { send in try await relay(t.results, to: send) }
         } else if let locale = await DictationTranscriber.supportedLocale(equivalentTo: wanted) {
             let t = DictationTranscriber(
                 locale: locale, contentHints: [], transcriptionOptions: [.punctuation],
                 reportingOptions: [.volatileResults, .frequentFinalization],
                 attributeOptions: [.audioTimeRange])
             module = t
-            listen = { send in
-                for try await r in t.results {
-                    send(Update(text: String(r.text.characters), range: r.range, isFinal: r.isFinal))
-                }
-            }
+            listen = { send in try await relay(t.results, to: send) }
         } else {
             throw BridgeError("Apple speech recognition has no model for \(tag)")
         }
@@ -61,18 +69,23 @@ public func olSttLanguages() -> UnsafeMutablePointer<CChar>? {
     return strdup((tags ?? []).joined(separator: "\n"))
 }
 
-/// 0 ready, 1 can be downloaded, 2 unsupported.
+extension Availability {
+    init(_ status: AssetInventory.Status?) {
+        switch status {
+        case .installed: self = .ready
+        case .supported, .downloading: self = .downloadable
+        default: self = .unsupported
+        }
+    }
+}
+
 @_cdecl("ol_stt_status")
 public func olSttStatus(_ tag: UnsafePointer<CChar>) -> Int32 {
     let tag = string(tag)
     let status = try? blocking {
         await AssetInventory.status(forModules: [try await Recognizer(tag).module])
     }.get()
-    switch status {
-    case .installed: return 0
-    case .supported, .downloading: return 1
-    default: return 2
-    }
+    return Availability(status).rawValue
 }
 
 @_cdecl("ol_stt_install")
@@ -126,10 +139,12 @@ final class SpeechSession: @unchecked Sendable {
         let recognizer = try await Recognizer(tag)
         guard
             let source = AVAudioFormat(
-                commonFormat: .pcmFormatFloat32, sampleRate: 16_000, channels: 1, interleaved: false),
+                commonFormat: .pcmFormatFloat32, sampleRate: 16_000, channels: 1, interleaved: false)
+        else { throw BridgeError("cannot describe 16 kHz mono audio") }
+        guard
             let target = await SpeechAnalyzer.bestAvailableAudioFormat(
                 compatibleWith: [recognizer.module])
-        else { throw BridgeError("speech model for \(tag) is not installed") }
+        else { throw BridgeError("Apple speech recognition for \(tag) takes no audio format") }
         self.source = source
         self.target = target
         converter = source == target ? nil : AVAudioConverter(from: source, to: target)
@@ -167,7 +182,7 @@ final class SpeechSession: @unchecked Sendable {
         if (buffer?.frameCapacity ?? 0) < frames {
             buffer = AVAudioPCMBuffer(pcmFormat: source, frameCapacity: frames)
         }
-        guard let buffer else { return }
+        guard let buffer else { throw BridgeError("no memory for \(count) audio samples") }
         heardAudio = true
         buffer.frameLength = frames
         buffer.floatChannelData![0].update(from: samples, count: count)
@@ -177,7 +192,9 @@ final class SpeechSession: @unchecked Sendable {
         }
         let capacity = AVAudioFrameCount(
             (Double(count) * target.sampleRate / source.sampleRate).rounded(.up)) + 64
-        guard let out = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: capacity) else { return }
+        guard let out = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: capacity) else {
+            throw BridgeError("no memory for \(capacity) converted audio samples")
+        }
         var pending: AVAudioPCMBuffer? = buffer
         var released = false
         var failure: NSError?
@@ -216,7 +233,9 @@ final class SpeechSession: @unchecked Sendable {
             Task.detached { [analyzer] in await analyzer.cancelAndFinishNow() }
             return
         }
-        let result = blocking(atMost: 4) { [analyzer, reader] in
+        // Must stay under `STOP_LIMIT` (6 s, crates/core/src/session.rs): past it a stopping
+        // session no longer waits for these last words.
+        let result = blocking(until: .now() + 4) { [analyzer, reader] in
             try await analyzer.finalizeAndFinishThroughEndOfInput()
             try await reader.value
         }
