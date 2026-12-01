@@ -85,15 +85,7 @@ export function Stack({ children }: { children: ReactNode }) {
 }
 
 /** A labelled control on its own lines, for engine options. */
-export function Field({
-  label,
-  children,
-  note,
-}: {
-  label: string;
-  children: (id: string) => ReactNode;
-  note?: string;
-}) {
+export function Field({ label, children }: { label: string; children: (id: string) => ReactNode }) {
   const id = useId();
   return (
     <div className="flex flex-col gap-2">
@@ -101,7 +93,6 @@ export function Field({
         {label}
       </label>
       {children(id)}
-      {note && <p className="text-[13px] leading-snug text-muted">{note}</p>}
     </div>
   );
 }
