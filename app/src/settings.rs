@@ -198,6 +198,9 @@ impl Settings {
         if crate::hotkey::parse(&self.hotkey).is_err() {
             self.hotkey = crate::hotkey::DEFAULT.into();
         }
+        if self.speakers == Speakers::Separate && r.separator.is_none() {
+            self.speakers = Speakers::Labels;
+        }
         self
     }
 
@@ -532,6 +535,19 @@ mod tests {
         }
         .fit(&registry);
         assert_eq!(fitted.hotkey, crate::hotkey::DEFAULT);
+    }
+
+    #[test]
+    fn separate_voices_become_labels_without_a_separator() {
+        let mut registry = crate::modules::registry(&std::env::temp_dir());
+        registry.separator = None;
+        let fitted = Settings::default().fit(&registry);
+        assert_eq!(fitted.speakers, Speakers::Labels);
+        let off = Settings {
+            speakers: Speakers::Off,
+            ..Settings::default()
+        };
+        assert_eq!(off.fit(&registry).speakers, Speakers::Off);
     }
 
     #[test]

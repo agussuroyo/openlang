@@ -41,6 +41,8 @@ pub struct Snapshot {
     sources: Vec<SourceInfo>,
     stt: Vec<ProviderInfo>,
     translators: Vec<ProviderInfo>,
+    /// True when two voices talking at once can be lifted apart on this computer.
+    separates: bool,
 }
 
 /// Runs blocking work off the main thread.
@@ -114,6 +116,7 @@ pub async fn snapshot(app: AppHandle, engine: State<'_, Shared>) -> Result<Snaps
                 .iter()
                 .map(|p| info(&e, &s, p.as_ref(), None))
                 .collect(),
+            separates: e.registry.separator.is_some(),
             settings: s,
         })
     })

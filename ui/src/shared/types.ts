@@ -107,6 +107,7 @@ export interface Snapshot {
   sources: SourceInfo[];
   stt: ProviderInfo[];
   translators: ProviderInfo[];
+  separates: boolean;
 }
 export type PrivacyPane = 'system_audio' | 'microphone';
 export interface Platform {
