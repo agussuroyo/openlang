@@ -1276,17 +1276,21 @@ mod tests {
         frames: usize,
         told: &[(usize, Talkers)],
     ) -> (Vec<Heard>, Vec<Heard>) {
-        play_paused(separator, frames, told, None)
+        let (a, b, _) = play_paused(separator, frames, told, None);
+        (a, b)
     }
 
+    /// Which node reported, and when.
+    type Reports = Vec<(String, Instant)>;
+
     /// As `play_told`, though after the frame given with it real time goes on `gap` longer than
-    /// the audio, as when the source reopens.
+    /// the audio, as when the source reopens. Also returns what was reported.
     fn play_paused(
         separator: impl VoiceSeparator + 'static,
         frames: usize,
         told: &[(usize, Talkers)],
         pause: Option<(usize, Duration)>,
-    ) -> (Vec<Heard>, Vec<Heard>) {
+    ) -> (Vec<Heard>, Vec<Heard>, Reports) {
         let mut graph = crate::graph::GraphBuilder::default();
         let separate = graph
             .root(Box::new(SeparateNode::new(Arc::new(separator), None)))
@@ -1299,7 +1303,13 @@ mod tests {
         graph
             .add_from(Box::new(b), &[separate.output(LANE_B)])
             .unwrap();
-        let graph = graph.start(Arc::new(|_, _| {})).unwrap();
+        let reports: Arc<std::sync::Mutex<Reports>> = Arc::default();
+        let reported = reports.clone();
+        let graph = graph
+            .start(Arc::new(move |node: &str, _| {
+                reported.lock().unwrap().push((node.into(), Instant::now()));
+            }))
+            .unwrap();
         let input = graph.input();
         let mut began = Instant::now();
         for i in 0..frames {
@@ -1316,7 +1326,8 @@ mod tests {
         graph.finish();
         let take =
             |lane: Arc<std::sync::Mutex<Vec<Heard>>>| std::mem::take(&mut *lane.lock().unwrap());
-        (take(a_lane), take(b_lane))
+        let reports = std::mem::take(&mut *reports.lock().unwrap());
+        (take(a_lane), take(b_lane), reports)
     }
 
     fn assert_no_time_lost(lane: &[Heard]) {
@@ -1402,6 +1413,40 @@ mod tests {
         assert_no_time_lost(&b);
     }
 
+    #[test]
+    fn separation_slower_than_real_time_gives_up_once_and_the_mix_goes_on() {
+        // Lifting takes 1.3 times the audio: about 3 s in, it is more than `BEHIND` late.
+        let slow = Paced { pace: 1.3, ..PACED };
+        let told: Vec<(usize, Talkers)> = (0..184)
+            .step_by(16)
+            .map(|f| (f + 15, said(f, f + 16, &[1, 2])))
+            .collect();
+        let (a, b, reports) = play_paused(slow, 200, &told, None);
+        let [(node, gave_up)] = &reports[..] else {
+            panic!("{reports:?}")
+        };
+        assert_eq!(node, "separate");
+        assert_no_time_lost(&a);
+        assert_no_time_lost(&b);
+        let longest = a
+            .windows(2)
+            .map(|pair| pair[1].when - pair[0].when)
+            .max()
+            .unwrap();
+        assert!(longest < LATEST + NOISE, "lane A waited {longest:?}");
+        assert!(b.iter().any(|c| c.sound), "nothing lifted: {b:?}");
+        // Lane B never gets a lifted frame lane A did not have when separation stopped.
+        let lifted_until = a
+            .iter()
+            .filter(|c| c.when <= *gave_up + NOISE * 2)
+            .map(|c| c.end)
+            .max()
+            .unwrap_or_default();
+        let after: Vec<&Heard> = b.iter().filter(|c| c.at >= lifted_until).collect();
+        assert!(after.len() > 30, "gave up too late: {b:?}");
+        assert!(after.iter().all(|c| !c.sound), "lifted after: {after:?}");
+    }
+
     /// As measured: VoxLock learns a voice in about 375 ms and lifts at 0.55 to 0.73 of real time.
     fn voxlock(pace: f64) -> Paced {
         Paced {
@@ -1452,7 +1497,7 @@ mod tests {
             .map(|f| (f + 15, said(f, f + 16, &[1, 2])))
             .collect();
         let pause = Some((40, Duration::from_millis(500)));
-        let (_, b) = play_paused(PACED, 230, &told, pause);
+        let (_, b, _) = play_paused(PACED, 230, &told, pause);
         let last: Vec<&Heard> = b
             .iter()
             .filter(|c| {
