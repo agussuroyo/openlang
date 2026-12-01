@@ -26,7 +26,7 @@ pub struct Summary {
     /// The file name without `.jsonl`, also the session's start in unix milliseconds.
     pub id: String,
     pub started_at: u64,
-    /// From the start to the last saved line.
+    /// From the start to the latest spoken line.
     pub length_ms: u64,
     pub lines: usize,
     /// Why the file cannot be read, when it cannot.
@@ -87,9 +87,9 @@ impl Store {
     fn summary(&self, id: String, started_at: u64) -> Summary {
         let read = self.read(&id);
         let entries = read.as_deref().unwrap_or_default();
-        let last = entries.last().map_or(started_at, |e| e.at);
+        let latest = entries.iter().map(|e| e.at).max().unwrap_or(started_at);
         Summary {
-            length_ms: last.saturating_sub(started_at),
+            length_ms: latest.saturating_sub(started_at),
             lines: entries.len(),
             problem: read.as_ref().err().map(ToString::to_string),
             id,
@@ -110,16 +110,20 @@ impl Store {
             .collect())
     }
 
+    /// In the order the lines were spoken: lanes finish at different speeds, so rows are not.
     pub fn read(&self, id: &str) -> Result<Vec<Entry>> {
         let text = fs::read_to_string(self.path(id)?).map_err(failed)?;
-        text.lines()
+        let mut entries: Vec<Entry> = text
+            .lines()
             .filter(|row| !row.trim().is_empty())
             .enumerate()
             .map(|(i, row)| {
                 serde_json::from_str(row)
                     .map_err(|e| Error::Config(format!("line {} cannot be read: {e}", i + 1)))
             })
-            .collect()
+            .collect::<Result<_>>()?;
+        entries.sort_by_key(|e| e.at);
+        Ok(entries)
     }
 
     pub fn delete(&self, id: &str) -> Result<()> {
@@ -201,6 +205,23 @@ mod tests {
         assert_eq!(s.sessions().unwrap().len(), 1);
         s.delete_all().unwrap();
         assert!(s.sessions().unwrap().is_empty());
+    }
+
+    #[test]
+    fn lines_saved_out_of_order_are_read_in_spoken_order() {
+        let s = store("order");
+        s.append(1_000, &entry(5_000, "Second")).unwrap();
+        s.append(1_000, &entry(5_000, "Same time")).unwrap();
+        s.append(1_000, &entry(2_000, "First")).unwrap();
+        let read: Vec<_> = s
+            .read("1000")
+            .unwrap()
+            .into_iter()
+            .map(|e| e.text)
+            .collect();
+        assert_eq!(read, ["First", "Second", "Same time"]);
+        assert_eq!(s.sessions().unwrap()[0].length_ms, 4_000);
+        s.delete_all().unwrap();
     }
 
     #[test]
