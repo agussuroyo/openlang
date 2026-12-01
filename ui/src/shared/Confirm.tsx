@@ -7,7 +7,6 @@ export function Confirm(props: {
   /** The words on the second press, saying exactly what goes. */
   confirm: string;
   onConfirm: () => Promise<unknown>;
-  disabled?: boolean;
 }) {
   const [asking, setAsking] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -27,7 +26,6 @@ export function Confirm(props: {
       <Button
         ref={trigger}
         tone="danger"
-        disabled={props.disabled}
         onClick={() => {
           setAsking(true);
         }}
