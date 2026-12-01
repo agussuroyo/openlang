@@ -33,6 +33,9 @@ interface Segment {
 
 // Two known speakers who differ. Unknown means the same, so a caption without speakers keeps one turn.
 const differ = (a: string | null, b: string | null) => a !== null && b !== null && a !== b;
+// The next voice may be another: it differs, or it is not known yet after a known one (it is told a little later).
+const another = (before: string | null, next: string | null) =>
+  differ(before, next) || (before !== null && next === null);
 const YOU = speakerLabel({ kind: 'you' });
 
 export function subtitles(turns: readonly [Turn, Turn], onQuiet: (quiet: boolean) => void) {
@@ -99,14 +102,14 @@ export function subtitles(turns: readonly [Turn, Turn], onQuiet: (quiet: boolean
   }
 
   // A newer segment takes the bottom turn. The turn there moves up first while it is still being said (two
-  // voices or sources at once) or another speaker said it, unless it went quiet QUIET_AFTER ago: then both
-  // go and the caption starts empty.
+  // voices or sources at once) or another speaker may have said it, unless it went quiet QUIET_AFTER ago: then
+  // both go and the caption starts empty.
   function take(id: string, segment: Segment): Turn | undefined {
     const newest = held(current);
     if (newest && segment.rank < newest.rank) return undefined;
     if (Date.now() - currentAt > QUIET_AFTER) {
       retire();
-    } else if (newest && (!ended(newest) || differ(newest.speaker, segment.speaker))) {
+    } else if (newest && (!ended(newest) || another(newest.speaker, segment.speaker))) {
       [current, previous] = [previous, current];
       previous.place('previous');
       freshen();
@@ -132,11 +135,20 @@ export function subtitles(turns: readonly [Turn, Turn], onQuiet: (quiet: boolean
     label();
   }
 
+  // The bottom turn's speaker is now known and is the one above: one person, one turn.
+  function join(id: string, segment: Segment) {
+    if (holds.get(current) !== id) return;
+    const before = held(previous);
+    if (before && ended(before) && before.speaker === segment.speaker) retire();
+  }
+
   // With translations only, the translation moves the caption on; otherwise the original does, and the
   // translation line stays empty until this sentence's own translation.
   function update(id: string, speaker: Speaker | null, line: 'original' | 'translation', heard: Heard) {
+    const learned = speaker !== null && segments.get(id)?.speaker === null;
     const segment = remember(id, speaker);
     segment[line] = heard;
+    if (learned) join(id, segment);
     const hidden = line === 'original' ? 'translation' : 'original';
     if (shown === hidden) {
       // A final sent again names its speaker, on either line.
