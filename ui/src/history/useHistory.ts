@@ -1,5 +1,5 @@
 // The history window's state: saved sessions, the chosen one's lines, and lines saved while it is open.
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { explain } from '../shared/platform';
 import { commands } from '../shared/tauri';
 import type { HistoryLine, HistorySession, SavedLine } from '../shared/types';
@@ -77,6 +77,15 @@ export function useHistory() {
     },
     [open],
   );
+
+  // Sessions deleted elsewhere, such as Delete all in Settings, are gone when this window is back in front.
+  useEffect(() => {
+    const again = () => void refresh();
+    window.addEventListener('focus', again);
+    return () => {
+      window.removeEventListener('focus', again);
+    };
+  }, [refresh]);
 
   const onLine = ({ session, line }: SavedLine) => {
     setLive(session);
