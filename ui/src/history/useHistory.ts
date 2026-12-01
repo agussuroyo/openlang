@@ -1,0 +1,108 @@
+// The history window's state: saved sessions, the chosen one's lines, and lines saved while it is open.
+import { useCallback, useRef, useState } from 'react';
+import { explain } from '../shared/platform';
+import { commands } from '../shared/tauri';
+import type { HistoryLine, HistorySession, SavedLine } from '../shared/types';
+import { useTauriEvents } from '../shared/useTauriEvents';
+
+export type Lines =
+  { state: 'loading' } | { state: 'ready'; lines: HistoryLine[] } | { state: 'error'; detail: string };
+
+const same = (a: HistoryLine, b: HistoryLine) => a.at === b.at && a.text === b.text;
+const detail = (e: unknown) => explain(e).detail;
+
+export function useHistory() {
+  const [sessions, setSessions] = useState<HistorySession[] | null>(null);
+  const [listProblem, setListProblem] = useState<string | null>(null);
+  const [selected, setSelected] = useState<string | null>(null);
+  const [lines, setLines] = useState<Lines>({ state: 'loading' });
+  const [saving, setSaving] = useState(true);
+  const [live, setLive] = useState<string | null>(null);
+  const chosen = useRef<string | null>(null);
+  // Lines saved while the chosen session is being read; added once the read is done.
+  const arrived = useRef<HistoryLine[]>([]);
+
+  const open = useCallback((id: string | null) => {
+    chosen.current = id;
+    arrived.current = [];
+    setSelected(id);
+    if (!id) return;
+    setLines({ state: 'loading' });
+    commands.historyRead(id).then(
+      (read) => {
+        if (chosen.current !== id) return;
+        const extra = arrived.current.filter((l) => !read.some((r) => same(r, l)));
+        arrived.current = [];
+        setLines({ state: 'ready', lines: [...read, ...extra] });
+      },
+      (e: unknown) => {
+        if (chosen.current === id) setLines({ state: 'error', detail: detail(e) });
+      },
+    );
+  }, []);
+
+  /** Reads the list again; keeps the chosen session when it is still there, else the newest. */
+  const refresh = useCallback(
+    (prefer?: string) =>
+      commands.historySessions().then(
+        (all) => {
+          setSessions(all);
+          setListProblem(null);
+          const want = prefer ?? chosen.current;
+          const keep = all.find((s) => s.id === want) ?? all[0];
+          if (keep?.id !== chosen.current) open(keep?.id ?? null);
+        },
+        (e: unknown) => {
+          setSessions([]);
+          setListProblem(detail(e));
+        },
+      ),
+    [open],
+  );
+
+  const onLine = ({ session, line }: SavedLine) => {
+    setLive(session);
+    const known = sessions?.some((s) => s.id === session) ?? false;
+    if (!known) {
+      // A new session: follow it when the newest one was being read, as it is the one going on.
+      const newest = !chosen.current || sessions?.[0]?.id === chosen.current;
+      void refresh(newest ? session : undefined);
+      return;
+    }
+    setSessions(
+      (all) =>
+        all?.map((s) =>
+          s.id === session ? { ...s, lines: s.lines + 1, length_ms: line.at - s.started_at } : s,
+        ) ?? null,
+    );
+    if (session !== chosen.current) return;
+    if (lines.state === 'loading') arrived.current.push(line);
+    else setLines((l) => (l.state === 'ready' ? { ...l, lines: [...l.lines, line] } : l));
+  };
+
+  useTauriEvents(
+    {
+      history_line: onLine,
+      settings: (s) => {
+        setSaving(s.history.save);
+      },
+      status: (s) => {
+        if (s.state === 'idle') setLive(null);
+      },
+    },
+    () => {
+      void refresh();
+      void commands.current().then(([s]) => {
+        setSaving(s.history.save);
+      });
+    },
+  );
+
+  const remove = (id: string) =>
+    commands.historyDelete(id).then(() => {
+      if (live === id) setLive(null);
+      return refresh();
+    });
+
+  return { sessions, listProblem, selected, lines, saving, live, open, remove };
+}

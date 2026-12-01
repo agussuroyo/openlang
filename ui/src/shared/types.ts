@@ -17,7 +17,7 @@ export type Place =
 /** `app/src/windows.rs` `Floating` */
 export type Floating = 'caption' | 'island';
 
-/** `app/src/settings.rs` `SubtitleShow`, `SubtitleStyle`, `IslandMode`, `Settings` */
+/** `app/src/settings.rs` `SubtitleShow`, `SubtitleStyle`, `IslandMode`, `HistorySettings`, `Settings` */
 export type SubtitleShow = 'both' | 'translation' | 'original';
 export interface SubtitleStyle {
   show: SubtitleShow;
@@ -27,6 +27,10 @@ export interface SubtitleStyle {
   backdrop: boolean;
 }
 export type IslandMode = 'always' | 'hide_listening' | 'problems';
+export interface HistorySettings {
+  save: boolean;
+  keep_days: number;
+}
 export interface Settings {
   sources: string[];
   source_language: string | null;
@@ -45,6 +49,7 @@ export interface Settings {
   sound_bars: boolean;
   hotkey: string;
   speakers: Speakers;
+  history: HistorySettings;
 }
 
 /** `openlang_core::domain::Speakers` */
@@ -130,4 +135,25 @@ export interface SessionEvent {
   schema: number;
   session: string;
   body: EventBody;
+}
+
+/** `app/src/history/store.rs` `Entry`, `Summary`; `app/src/history/mod.rs` `Saved` */
+export interface HistoryLine {
+  /** Unix milliseconds. */
+  at: number;
+  speaker: Speaker | null;
+  language: string;
+  text: string;
+  translation: string | null;
+}
+export interface HistorySession {
+  id: string;
+  started_at: number;
+  length_ms: number;
+  lines: number;
+  problem: string | null;
+}
+export interface SavedLine {
+  session: string;
+  line: HistoryLine;
 }

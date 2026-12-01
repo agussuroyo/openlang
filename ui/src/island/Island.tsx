@@ -179,6 +179,7 @@ export function Island() {
     setView(back);
   };
   const openSettings = () => void commands.showSettings();
+  const openHistory = () => void commands.showHistory();
 
   // The system's privacy page when it has one for this capture, otherwise Settings.
   const pane = problem && /microphone/i.test(problem.detail) ? 'microphone' : 'system_audio';
@@ -194,6 +195,7 @@ export function Island() {
     <div ref={island} className="island" role="status" aria-live="polite">
       <Content name="idle" view={view} className="gap-1.5 pl-2">
         <b className="mr-0.5">{pair}</b>
+        <IconButton label="History" icon="history" onClick={openHistory} />
         <IconButton label="Settings" icon="settings" onClick={openSettings} />
         <IconButton
           label="Start"
@@ -226,6 +228,7 @@ export function Island() {
       </Content>
       <Content name="panel" view={view} className="w-[286px]">
         <Text title={pair} detail={note} />
+        <IconButton label="History" icon="history" onClick={openHistory} />
         <IconButton label="Settings" icon="settings" onClick={openSettings} />
         <IconButton label="Stop" icon="stop" main onClick={() => void commands.stop()} />
       </Content>
@@ -271,7 +274,7 @@ function Content({ name, view, className = '', children, as = 'div', onClick, la
 
 function IconButton(props: {
   label: string;
-  icon: 'settings' | 'start' | 'stop' | 'close';
+  icon: 'settings' | 'history' | 'start' | 'stop' | 'close';
   main?: boolean;
   onClick: () => void;
 }) {
