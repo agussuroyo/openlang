@@ -33,7 +33,7 @@ impl Node for SinkNode {
     }
     fn handle(&mut self, packet: Packet) -> Result<()> {
         let body = match packet {
-            Packet::Audio(_) => return Ok(()),
+            Packet::Audio(_) | Packet::Talkers(_) => return Ok(()),
             Packet::Transcript(p) => EventBody::Transcript((*p).clone()),
             Packet::Translation(p) => EventBody::Translation((*p).clone()),
         };

@@ -11,6 +11,8 @@ pub mod ports;
 pub mod realtime;
 pub mod registry;
 pub mod session;
+pub mod speakers;
+pub mod timeline;
 pub mod utterance;
 pub mod voice;
 

@@ -138,14 +138,21 @@ impl Queue {
 #[derive(Clone)]
 pub struct Emitter {
     name: Arc<str>,
-    targets: Arc<[(&'static [PacketKind], Arc<Queue>)]>,
+    /// Output, what the target accepts, its queue.
+    targets: Arc<[(usize, &'static [PacketKind], Arc<Queue>)]>,
     reporter: Reporter,
 }
 
 impl Emitter {
+    /// Sends on the first output.
     pub fn emit(&self, packet: Packet) {
-        for (accepts, queue) in self.targets.iter() {
-            if accepts.contains(&packet.kind()) {
+        self.emit_on(0, packet);
+    }
+
+    /// Sends to the nodes added on `output` of this one.
+    pub fn emit_on(&self, output: usize, packet: Packet) {
+        for (on, accepts, queue) in self.targets.iter() {
+            if *on == output && accepts.contains(&packet.kind()) {
                 queue.push(packet.clone());
             }
         }
@@ -156,7 +163,7 @@ impl Emitter {
     }
 
     fn close(&self) {
-        for (_, queue) in self.targets.iter() {
+        for (_, _, queue) in self.targets.iter() {
             queue.close_input();
         }
     }
@@ -165,9 +172,29 @@ impl Emitter {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NodeId(usize);
 
+/// One output of a node; a node with several sends different packets on each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Port {
+    node: NodeId,
+    output: usize,
+}
+
+impl NodeId {
+    pub fn output(self, output: usize) -> Port {
+        Port { node: self, output }
+    }
+}
+
+impl From<NodeId> for Port {
+    fn from(node: NodeId) -> Self {
+        node.output(0)
+    }
+}
+
 struct Slot {
     node: Box<dyn Node>,
-    targets: Vec<usize>,
+    /// Target node and the output it is fed from.
+    targets: Vec<(usize, usize)>,
     inputs: usize,
 }
 
@@ -177,13 +204,19 @@ pub struct GraphBuilder {
 }
 
 impl GraphBuilder {
-    /// Adds a node fed by `from`. Because inputs must already exist, the graph cannot have cycles.
+    /// Adds a node fed by the first output of `from`.
     pub fn add(&mut self, node: Box<dyn Node>, from: &[NodeId]) -> Result<NodeId> {
+        let ports: Vec<Port> = from.iter().map(|&id| id.into()).collect();
+        self.add_from(node, &ports)
+    }
+
+    /// Adds a node fed by `from`. Because inputs must already exist, the graph cannot have cycles.
+    pub fn add_from(&mut self, node: Box<dyn Node>, from: &[Port]) -> Result<NodeId> {
         if from.is_empty() {
             return Err(Error::Graph(format!("{} has no input", node.name())));
         }
-        for id in from {
-            let up = &self.slots[id.0].node;
+        for port in from {
+            let up = &self.slots[port.node.0].node;
             if !up.emits().iter().any(|k| node.accepts().contains(k)) {
                 return Err(Error::Graph(format!(
                     "{} emits {:?} but {} accepts {:?}",
@@ -195,8 +228,8 @@ impl GraphBuilder {
             }
         }
         let id = self.slots.len();
-        for f in from {
-            self.slots[f.0].targets.push(id);
+        for port in from {
+            self.slots[port.node.0].targets.push((id, port.output));
         }
         self.slots.push(Slot {
             node,
@@ -241,15 +274,15 @@ impl GraphBuilder {
             })
             .collect();
         let accepts: Vec<_> = self.slots.iter().map(|s| s.node.accepts()).collect();
-        let emitter = |name: String, targets: &[usize]| Emitter {
+        let emitter = |name: String, targets: &[(usize, usize)]| Emitter {
             name: name.into(),
             targets: targets
                 .iter()
-                .map(|&t| (accepts[t], queues[t].clone()))
+                .map(|&(t, output)| (output, accepts[t], queues[t].clone()))
                 .collect(),
             reporter: reporter.clone(),
         };
-        let input = emitter("input".into(), &[0]);
+        let input = emitter("input".into(), &[(0, 0)]);
 
         let mut emitters = Vec::new();
         for slot in &mut self.slots {

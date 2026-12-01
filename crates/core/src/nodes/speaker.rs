@@ -1,0 +1,418 @@
+use std::{
+    collections::VecDeque,
+    sync::{
+        Arc,
+        mpsc::{Receiver, Sender, SyncSender, TrySendError, channel, sync_channel},
+    },
+    thread::JoinHandle,
+    time::Duration,
+};
+
+use super::started;
+use crate::{
+    Result,
+    domain::*,
+    graph::{Emitter, Node},
+    ports::*,
+    speakers::{NEW_VOICE, Voices},
+    voice::SPEAKING,
+};
+
+const RATE: usize = AudioFormat::SPEECH.sample_rate as usize;
+/// Audio the overlap detector hears at once.
+const WINDOW: usize = RATE * 10;
+/// How often who talks is looked at.
+const STEP: usize = RATE / 2;
+/// Each look tells again about this much before its end, so a voice known late labels its
+/// first words too.
+const RETOLD: Duration = Duration::from_secs(3);
+/// A speaker this likely or more talks in a frame.
+const ACTIVE: f32 = 0.5;
+/// A voice's vector is taken from at most this much of one stretch.
+const LONGEST_PRINT: usize = RATE * 3;
+
+fn seconds(samples: usize) -> Duration {
+    Duration::from_secs_f64(samples as f64 / RATE as f64)
+}
+
+/// Tells who talks: every `STEP` with speech, the overlap detector hears the last `WINDOW`, and
+/// each stretch of one voice of `NEW_VOICE` or more gets a speaker. Audio passes on at once;
+/// `Talkers` follow it when the models have answered, on their own thread.
+pub struct SpeakerNode {
+    overlap: Arc<dyn OverlapDetector>,
+    embedder: Arc<dyn SpeakerEmbedder>,
+    window: VecDeque<f32>,
+    /// Where the window ends in the session.
+    end: Option<Duration>,
+    since_look: usize,
+    spoke: bool,
+    /// Where the last `Talkers` ended.
+    told: Duration,
+    looks: Option<SyncSender<Look>>,
+    /// Windows the listener is done with, to fill again.
+    spare: Option<Receiver<Vec<f32>>>,
+    listener: Option<JoinHandle<()>>,
+    out: Option<Emitter>,
+}
+
+struct Look {
+    samples: Vec<f32>,
+    from: Duration,
+}
+
+impl SpeakerNode {
+    pub fn new(overlap: Arc<dyn OverlapDetector>, embedder: Arc<dyn SpeakerEmbedder>) -> Self {
+        Self {
+            overlap,
+            embedder,
+            window: VecDeque::with_capacity(WINDOW + RATE),
+            end: None,
+            since_look: 0,
+            spoke: false,
+            told: Duration::ZERO,
+            looks: None,
+            spare: None,
+            listener: None,
+            out: None,
+        }
+    }
+
+    fn open(&mut self, out: &Emitter) -> Result<()> {
+        let overlap = self.overlap.open()?;
+        let embedder = self.embedder.open()?;
+        let (looks, wanted) = sync_channel(1);
+        let (spare, done) = channel();
+        let listener = Listener {
+            frame: Duration::from_secs_f32(overlap.frame_seconds()),
+            overlap,
+            embedder,
+            voices: Voices::new(),
+            heard: Vec::new(),
+            active: Vec::new(),
+            out: out.clone(),
+            spare,
+        };
+        self.listener = Some(std::thread::spawn(move || listener.run(&wanted)));
+        self.looks = Some(looks);
+        self.spare = Some(done);
+        Ok(())
+    }
+
+    /// Asks the listener about the window; without speech, nobody talks and no model runs.
+    fn look(&mut self) -> Result<()> {
+        let end = self.end.unwrap_or_default();
+        if !self.spoke {
+            return self.tell_nobody(end);
+        }
+        let Some(looks) = &self.looks else {
+            return self.tell_nobody(end);
+        };
+        let mut samples = self
+            .spare
+            .as_ref()
+            .and_then(|s| s.try_recv().ok())
+            .unwrap_or_default();
+        samples.clear();
+        samples.extend(&self.window);
+        let from = end.saturating_sub(seconds(samples.len()));
+        match looks.try_send(Look { samples, from }) {
+            Ok(()) => {
+                self.spoke = false;
+                self.told = end;
+                Ok(())
+            }
+            // Still busy: the next look hears this audio too.
+            Err(TrySendError::Full(_)) => Ok(()),
+            Err(TrySendError::Disconnected(_)) => {
+                self.looks = None;
+                self.tell_nobody(end)
+            }
+        }
+    }
+
+    fn tell_nobody(&mut self, end: Duration) -> Result<()> {
+        self.spoke = false;
+        let from = std::mem::replace(&mut self.told, end);
+        if from < end {
+            started(&self.out)?.emit(Packet::Talkers(Arc::new(Talkers {
+                from,
+                to: end,
+                talkers: Vec::new(),
+            })));
+        }
+        Ok(())
+    }
+}
+
+impl Node for SpeakerNode {
+    fn name(&self) -> String {
+        "speakers".into()
+    }
+    fn accepts(&self) -> &'static [PacketKind] {
+        &[PacketKind::Audio]
+    }
+    fn emits(&self) -> &'static [PacketKind] {
+        &[PacketKind::Audio, PacketKind::Talkers]
+    }
+    /// A model that cannot open is reported; audio then passes with nobody known.
+    fn start(&mut self, out: Emitter) -> Result<()> {
+        if let Err(e) = self.open(&out) {
+            out.report(e);
+        }
+        self.out = Some(out);
+        Ok(())
+    }
+    fn handle(&mut self, packet: Packet) -> Result<()> {
+        let Packet::Audio(chunk) = &packet else {
+            return Ok(());
+        };
+        let (at, length) = (chunk.at, chunk.samples.len());
+        let spoke = chunk.speech.is_some_and(|c| c >= SPEAKING);
+        self.window.extend(&chunk.samples);
+        let excess = self.window.len().saturating_sub(WINDOW);
+        self.window.drain(..excess);
+        started(&self.out)?.emit(packet);
+        let end = self.end.get_or_insert(at);
+        *end += seconds(length);
+        self.spoke |= spoke;
+        self.since_look += length;
+        if self.since_look < STEP {
+            return Ok(());
+        }
+        self.since_look = 0;
+        self.look()
+    }
+    /// The last look waits for the listener, which answers within one model call.
+    fn finish(&mut self) -> Result<()> {
+        if self.since_look > 0 {
+            self.look()?;
+        }
+        self.looks = None;
+        self.listener.take().map(JoinHandle::join);
+        Ok(())
+    }
+}
+
+/// One voice alone from `from` to `to`, and who it is.
+struct Stretch {
+    from: Duration,
+    to: Duration,
+    speaker: Speaker,
+}
+
+/// Runs the models on its own thread, so audio never waits for them.
+struct Listener {
+    overlap: Box<dyn OverlapSession>,
+    embedder: Box<dyn SpeakerSession>,
+    frame: Duration,
+    voices: Voices,
+    /// Stretches already given a speaker, so one is never heard twice.
+    heard: Vec<Stretch>,
+    /// For each frame of the last look, a bit for each local speaker talking.
+    active: Vec<u8>,
+    out: Emitter,
+    spare: Sender<Vec<f32>>,
+}
+
+/// Frames of one local speaker alone, `from` to `to` (excluded).
+struct Alone {
+    local: usize,
+    from: usize,
+    to: usize,
+}
+
+impl Listener {
+    /// A model that fails is reported once; nobody is known after that.
+    fn run(mut self, looks: &Receiver<Look>) {
+        while let Ok(look) = looks.recv() {
+            if let Err(e) = self.look(&look) {
+                self.out.report(e);
+                return;
+            }
+            let _ = self.spare.send(look.samples);
+        }
+    }
+
+    fn look(&mut self, look: &Look) -> Result<()> {
+        let activity = self.overlap.activity(&look.samples)?;
+        self.active.clear();
+        self.active.extend(activity.iter().map(|chances| {
+            (0..OVERLAP_SPEAKERS)
+                .filter(|&s| chances[s] >= ACTIVE)
+                .fold(0, |bits, s| bits | 1 << s)
+        }));
+        let end = look.from + seconds(look.samples.len());
+        self.heard.retain(|s| s.to > look.from);
+        let mut known: [Option<Speaker>; OVERLAP_SPEAKERS] = [None; OVERLAP_SPEAKERS];
+        for alone in alone_stretches(&self.active) {
+            known[alone.local] = self.speaker(look, &alone)?.or(known[alone.local]);
+        }
+        self.tell(look.from, end, &known);
+        Ok(())
+    }
+
+    /// Who talks alone in `alone`: known when it continues a stretch heard before, otherwise
+    /// heard by the embedder.
+    fn speaker(&mut self, look: &Look, alone: &Alone) -> Result<Option<Speaker>> {
+        let (from, to) = (self.at(look.from, alone.from), self.at(look.from, alone.to));
+        if to - from < NEW_VOICE {
+            return Ok(None);
+        }
+        if let Some(s) = self.heard.iter_mut().find(|s| s.from < to && from < s.to) {
+            s.to = s.to.max(to);
+            return Ok(Some(s.speaker));
+        }
+        let first = self.sample(look, alone.from);
+        let last = self.sample(look, alone.to).min(first + LONGEST_PRINT);
+        let vector = self.embedder.embed(&look.samples[first..last])?;
+        let speaker = self.voices.hear(&vector, seconds(last - first));
+        if let Some(speaker) = speaker {
+            self.heard.push(Stretch { from, to, speaker });
+        }
+        Ok(speaker)
+    }
+
+    /// Where frame `frame` of a look starting at `from` begins.
+    fn at(&self, from: Duration, frame: usize) -> Duration {
+        from + self.frame * frame as u32
+    }
+
+    fn sample(&self, look: &Look, frame: usize) -> usize {
+        let at = (self.frame * frame as u32).as_secs_f64() * RATE as f64;
+        (at as usize).min(look.samples.len())
+    }
+
+    /// Sends who talks in the last `RETOLD` of the look, one `Talkers` per run of the same.
+    fn tell(&self, from: Duration, end: Duration, known: &[Option<Speaker>]) {
+        let since = end.saturating_sub(RETOLD).max(from);
+        let runs = talker_runs(&self.active, known);
+        if runs.is_empty() {
+            return self.send(since, end, &[]);
+        }
+        for (i, run) in runs.iter().enumerate() {
+            let start = self.at(from, run.from).max(since);
+            let stop = match i + 1 == runs.len() {
+                true => end,
+                false => self.at(from, run.to),
+            };
+            if start < stop {
+                self.send(start, stop, &run.speakers);
+            }
+        }
+    }
+
+    fn send(&self, from: Duration, to: Duration, speakers: &[Speaker]) {
+        let talkers = speakers
+            .iter()
+            .filter_map(|&speaker| {
+                let print = self.voices.print(speaker)?;
+                Some(Talker { speaker, print })
+            })
+            .collect();
+        self.out
+            .emit(Packet::Talkers(Arc::new(Talkers { from, to, talkers })));
+    }
+}
+
+/// Runs of frames with one local speaker alone.
+fn alone_stretches(active: &[u8]) -> Vec<Alone> {
+    let mut stretches: Vec<Alone> = Vec::new();
+    for (i, bits) in active.iter().enumerate() {
+        if bits.count_ones() != 1 {
+            continue;
+        }
+        let local = bits.trailing_zeros() as usize;
+        match stretches.last_mut() {
+            Some(s) if s.local == local && s.to == i => s.to = i + 1,
+            _ => stretches.push(Alone {
+                local,
+                from: i,
+                to: i + 1,
+            }),
+        }
+    }
+    stretches
+}
+
+/// Frames `from` to `to` (excluded) with the same known speakers.
+struct Run {
+    from: usize,
+    to: usize,
+    speakers: Vec<Speaker>,
+}
+
+/// Runs of frames with the same known speakers, the one who began talking first first.
+fn talker_runs(active: &[u8], known: &[Option<Speaker>]) -> Vec<Run> {
+    let mut runs: Vec<Run> = Vec::new();
+    let mut began = [0usize; OVERLAP_SPEAKERS];
+    let mut before = 0u8;
+    let mut locals = Vec::with_capacity(OVERLAP_SPEAKERS);
+    let mut speakers = Vec::with_capacity(OVERLAP_SPEAKERS);
+    for (i, &bits) in active.iter().enumerate() {
+        for (s, start) in began.iter_mut().enumerate() {
+            if bits & 1 << s != 0 && before & 1 << s == 0 {
+                *start = i;
+            }
+        }
+        before = bits;
+        locals.clear();
+        locals.extend((0..OVERLAP_SPEAKERS).filter(|s| bits & 1 << s != 0));
+        locals.sort_by_key(|&s| began[s]);
+        speakers.clear();
+        for speaker in locals.iter().filter_map(|&s| known[s]) {
+            if !speakers.contains(&speaker) {
+                speakers.push(speaker);
+            }
+        }
+        match runs.last_mut() {
+            Some(run) if run.speakers == speakers => run.to = i + 1,
+            _ => runs.push(Run {
+                from: i,
+                to: i + 1,
+                speakers: speakers.clone(),
+            }),
+        }
+    }
+    runs
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ONE: Option<Speaker> = Some(Speaker::Person { number: 1 });
+    const TWO: Option<Speaker> = Some(Speaker::Person { number: 2 });
+
+    #[test]
+    fn stretches_of_one_voice_alone() {
+        let stretches = alone_stretches(&[1, 1, 3, 2, 2, 0, 2]);
+        let found: Vec<_> = stretches.iter().map(|s| (s.local, s.from, s.to)).collect();
+        assert_eq!(found, [(0, 0, 2), (1, 3, 5), (1, 6, 7)]);
+    }
+
+    #[test]
+    fn the_one_already_talking_comes_first() {
+        let runs = talker_runs(&[2, 3, 3, 1, 0], &[ONE, TWO, None]);
+        let found: Vec<_> = runs
+            .iter()
+            .map(|r| (r.from, r.to, r.speakers.clone()))
+            .collect();
+        let (one, two) = (ONE.unwrap(), TWO.unwrap());
+        assert_eq!(
+            found,
+            [
+                (0, 1, vec![two]),
+                (1, 3, vec![two, one]),
+                (3, 4, vec![one]),
+                (4, 5, vec![]),
+            ]
+        );
+    }
+
+    #[test]
+    fn unknown_or_repeated_voices_are_left_out() {
+        let runs = talker_runs(&[5, 7], &[ONE, ONE, None]);
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].speakers, [ONE.unwrap()]);
+    }
+}

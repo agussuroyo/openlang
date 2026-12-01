@@ -112,9 +112,27 @@ pub struct Translation {
     pub text: String,
 }
 
+/// One voice talking, and the print that finds it in a mix of voices.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Talker {
+    pub speaker: Speaker,
+    pub print: Arc<Vec<f32>>,
+}
+
+/// Who talks in a stretch of a lane's audio, the one who talked first first; empty while nobody
+/// known does. It follows the audio it tells about, and replaces what came before about the
+/// same time.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Talkers {
+    pub from: Duration,
+    pub to: Duration,
+    pub talkers: Vec<Talker>,
+}
+
 #[derive(Debug, Clone)]
 pub enum Packet {
     Audio(Arc<AudioChunk>),
+    Talkers(Arc<Talkers>),
     Transcript(Arc<Transcript>),
     Translation(Arc<Translation>),
 }
@@ -122,6 +140,7 @@ pub enum Packet {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PacketKind {
     Audio,
+    Talkers,
     Transcript,
     Translation,
 }
@@ -130,6 +149,7 @@ impl Packet {
     pub fn kind(&self) -> PacketKind {
         match self {
             Self::Audio(_) => PacketKind::Audio,
+            Self::Talkers(_) => PacketKind::Talkers,
             Self::Transcript(_) => PacketKind::Transcript,
             Self::Translation(_) => PacketKind::Translation,
         }
@@ -137,7 +157,7 @@ impl Packet {
 
     pub fn segment(&self) -> Option<&Segment> {
         match self {
-            Self::Audio(_) => None,
+            Self::Audio(_) | Self::Talkers(_) => None,
             Self::Transcript(p) => Some(&p.segment),
             Self::Translation(p) => Some(&p.segment),
         }

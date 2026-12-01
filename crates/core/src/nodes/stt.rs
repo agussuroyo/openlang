@@ -10,7 +10,11 @@ use crate::{
     domain::*,
     graph::{Emitter, Node},
     ports::*,
+    timeline::Timeline,
 };
+
+/// Who talked is kept this long, for finals that come late.
+const REMEMBER: Duration = Duration::from_secs(60);
 
 /// Gives provider updates a stable identity, so no provider has to manage segments itself.
 struct Segmenter {
@@ -21,6 +25,7 @@ struct Segmenter {
     offset: Option<Duration>,
     /// Text of the last partial, to close the segment when its final comes back empty.
     last: String,
+    talk: Timeline,
 }
 
 impl Segmenter {
@@ -35,14 +40,15 @@ impl Segmenter {
 
     fn transcript(&mut self, u: SttUpdate) -> Transcript {
         let offset = self.offset.unwrap_or_default();
+        let (start, end) = (offset + u.start, offset + u.end);
         let t = Transcript {
             segment: Segment {
                 id: self.id,
                 revision: self.revision,
                 origin: self.origin,
-                speaker: Speaker::of(self.origin),
-                start: offset + u.start,
-                end: offset + u.end,
+                speaker: Speaker::of(self.origin).or_else(|| self.talk.who(start, end)),
+                start,
+                end,
                 is_final: u.is_final,
             },
             language: u.language.unwrap_or_else(|| self.language.clone()),
@@ -68,6 +74,8 @@ pub struct SttNode {
     out: Option<Emitter>,
     /// The last push failed and was reported, so the same trouble is not reported again.
     push_failed: bool,
+    /// The speaker the recognizer was last told about, and from when.
+    told: Option<(Duration, Speaker)>,
 }
 
 impl SttNode {
@@ -88,6 +96,7 @@ impl SttNode {
             language,
             offset: None,
             last: String::new(),
+            talk: Timeline::default(),
         };
         Self {
             providers,
@@ -96,7 +105,37 @@ impl SttNode {
             session: None,
             out: None,
             push_failed: false,
+            told: None,
         }
+    }
+
+    fn segmenter(&self) -> std::sync::MutexGuard<'_, Segmenter> {
+        self.segmenter
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Remembers who talks, and tells the recognizer when someone else starts.
+    fn hear_talkers(&mut self, said: Arc<Talkers>) {
+        let (from, first) = (said.from, said.talkers.first().map(|t| t.speaker));
+        let offset = {
+            let mut segmenter = self.segmenter();
+            segmenter.talk.forget(said.to.saturating_sub(REMEMBER));
+            segmenter.talk.insert(said);
+            segmenter.offset
+        };
+        let (Some(speaker), Some(offset), Some(session)) = (first, offset, &mut self.session)
+        else {
+            return;
+        };
+        if self
+            .told
+            .is_some_and(|(at, told)| told == speaker || from <= at)
+        {
+            return;
+        }
+        self.told = Some((from, speaker));
+        session.talker(from.saturating_sub(offset), speaker);
     }
 
     fn open(
@@ -122,7 +161,7 @@ impl Node for SttNode {
         "stt".into()
     }
     fn accepts(&self) -> &'static [PacketKind] {
-        &[PacketKind::Audio]
+        &[PacketKind::Audio, PacketKind::Talkers]
     }
     fn emits(&self) -> &'static [PacketKind] {
         &[PacketKind::Transcript]
@@ -162,14 +201,18 @@ impl Node for SttNode {
         Err(last)
     }
     fn handle(&mut self, packet: Packet) -> Result<()> {
-        let (Packet::Audio(chunk), Some(session)) = (packet, &mut self.session) else {
+        let chunk = match packet {
+            Packet::Audio(chunk) => chunk,
+            Packet::Talkers(said) => {
+                self.hear_talkers(said);
+                return Ok(());
+            }
+            _ => return Ok(()),
+        };
+        self.segmenter().offset.get_or_insert(chunk.at);
+        let Some(session) = &mut self.session else {
             return Ok(());
         };
-        self.segmenter
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .offset
-            .get_or_insert(chunk.at);
         // One bad chunk must not end recognition for the rest of the session.
         match session.push(&chunk) {
             Ok(()) => self.push_failed = false,
