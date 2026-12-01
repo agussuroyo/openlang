@@ -205,7 +205,7 @@ pub trait SpeakerSession: Send {
 }
 
 /// Keeps a model loaded while held.
-pub type Warm = Box<dyn std::any::Any + Send>;
+pub type Warm = Box<dyn Send>;
 
 /// Lifts one known voice out of several talking at once.
 pub trait VoiceSeparator: Provider {
