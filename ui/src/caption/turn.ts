@@ -17,8 +17,15 @@ function line(root: HTMLElement, selector: string): HTMLElement {
 function rise(root: HTMLElement, from: number) {
   const by = from - root.getBoundingClientRect().top;
   if (reduced.matches || by <= 0) return;
-  const easing = getComputedStyle(root).getPropertyValue('--ease-out') || 'ease-out';
-  root.animate([{ transform: `translateY(${by}px)`, opacity: 1 }], { duration: RISE, easing });
+  const style = getComputedStyle(root);
+  const easing = style.getPropertyValue('--ease-out') || 'ease-out';
+  root.animate(
+    [
+      { transform: `translateY(${by}px)`, opacity: 1 },
+      { transform: 'none', opacity: style.opacity },
+    ],
+    { duration: RISE, easing },
+  );
 }
 
 export function turn(root: HTMLElement, onLayout: () => void) {
