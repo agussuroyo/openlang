@@ -202,6 +202,38 @@ struct Stretch {
     speaker: Speaker,
 }
 
+/// How much of `from..to` lies inside `stretch`.
+fn inside(stretch: &Stretch, from: Duration, to: Duration) -> Duration {
+    stretch.to.min(to).saturating_sub(stretch.from.max(from))
+}
+
+/// The speaker of a stretch heard before that holds most of `from..to`. That stretch then reaches
+/// to `to`, though never into another voice's stretch, so a quick handover is heard again.
+fn reuse(heard: &mut [Stretch], from: Duration, to: Duration) -> Option<Speaker> {
+    let i = heard
+        .iter()
+        .position(|s| inside(s, from, to) * 2 > to - from)?;
+    let (speaker, start) = (heard[i].speaker, heard[i].from);
+    let next_voice = heard
+        .iter()
+        .filter(|s| s.speaker != speaker && s.from > start)
+        .map(|s| s.from)
+        .min()
+        .unwrap_or(to);
+    heard[i].to = heard[i].to.max(to.min(next_voice));
+    Some(speaker)
+}
+
+/// Keeps a newly heard stretch; another voice's stretch reaching into it ends where it begins.
+fn remember(heard: &mut Vec<Stretch>, new: Stretch) {
+    for s in heard.iter_mut() {
+        if s.speaker != new.speaker && s.from < new.from && new.from < s.to {
+            s.to = new.from;
+        }
+    }
+    heard.push(new);
+}
+
 /// Runs the models on its own thread, so audio never waits for them.
 struct Listener {
     overlap: Box<dyn OverlapSession>,
@@ -261,9 +293,8 @@ impl Listener {
         if to - from < NEW_VOICE {
             return Ok(None);
         }
-        if let Some(s) = self.heard.iter_mut().find(|s| s.from < to && from < s.to) {
-            s.to = s.to.max(to);
-            return Ok(Some(s.speaker));
+        if let Some(speaker) = reuse(&mut self.heard, from, to) {
+            return Ok(Some(speaker));
         }
         let first = self.sample(look, alone.from);
         let last = self.sample(look, alone.to).min(first + LONGEST_PRINT);
@@ -271,7 +302,7 @@ impl Listener {
         let vector = self.embedder.embed(alone)?;
         let speaker = self.voices.hear(&vector, speech_duration(last - first));
         if let Some(speaker) = speaker {
-            self.heard.push(Stretch { from, to, speaker });
+            remember(&mut self.heard, Stretch { from, to, speaker });
             self.enrollments.offer(speaker, alone);
         }
         Ok(speaker)
@@ -471,6 +502,38 @@ mod tests {
                 (4, 5, vec![]),
             ]
         );
+    }
+
+    fn stretch(from: u64, to: u64, speaker: Option<Speaker>) -> Stretch {
+        Stretch {
+            from: Duration::from_millis(from),
+            to: Duration::from_millis(to),
+            speaker: speaker.unwrap(),
+        }
+    }
+
+    fn reused(heard: &mut [Stretch], from: u64, to: u64) -> Option<Speaker> {
+        reuse(
+            heard,
+            Duration::from_millis(from),
+            Duration::from_millis(to),
+        )
+    }
+
+    #[test]
+    fn a_quick_handover_is_heard_again_while_shifting_boundaries_reuse() {
+        let mut heard = vec![stretch(0, 5000, ONE)];
+        // The same voice, its end heard a little later.
+        assert_eq!(reused(&mut heard, 1000, 5300), ONE);
+        assert_eq!(heard[0].to, Duration::from_millis(5300));
+        // Another voice that only touches the end of the first.
+        assert_eq!(reused(&mut heard, 5200, 7500), None);
+        remember(&mut heard, stretch(5200, 7500, TWO));
+        assert_eq!(heard[0].to, Duration::from_millis(5200));
+        assert_eq!(reused(&mut heard, 5250, 8000), TWO);
+        // The first voice again, never reaching into the second.
+        assert_eq!(reused(&mut heard, 4000, 5400), ONE);
+        assert_eq!(heard[0].to, Duration::from_millis(5200));
     }
 
     #[test]
