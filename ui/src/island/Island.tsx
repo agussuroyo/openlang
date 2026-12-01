@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { explain, short, usePlatform, type Explained } from '../shared/platform';
 import { commands } from '../shared/tauri';
-import type { AppError, Edge, SessionEvent, Settings, Status } from '../shared/types';
+import type { AppError, Download, Edge, SessionEvent, Settings, Status } from '../shared/types';
 import { useDrag } from '../shared/useDrag';
 import { useTauriEvents } from '../shared/useTauriEvents';
 import { soundBars, type SoundBars } from './bars';
@@ -29,6 +29,7 @@ export function Island() {
   const [view, setView] = useState<View>('idle');
   const [problem, setProblem] = useState<Explained | null>(null);
   const [note, setNote] = useState(LISTENING);
+  const [download, setDownload] = useState<Download | null>(null);
   // The status still starting after a while, when the macOS dialog is the likely wait.
   const [slowStart, setSlowStart] = useState<Status | null>(null);
   const [startedAt, setStartedAt] = useState(0);
@@ -77,12 +78,13 @@ export function Island() {
   }, []);
 
   const startText = slowStart === status ? 'Check the macOS prompt' : 'Starting';
+  const downloading = download !== null;
   const pair = settings ? `${short(settings.source_language)} to ${short(settings.target_language)}` : '';
 
   // Measured after React wrote the text, so a longer pair or message widens the island.
   useLayoutEffect(() => {
     shapeRef.current?.go(view);
-  }, [view, pair, problem, startText]);
+  }, [view, pair, problem, startText, downloading]);
 
   const state = status.state;
   const mode = settings?.island_mode;
@@ -151,6 +153,7 @@ export function Island() {
     {
       settings: setSettings,
       status: applyStatus,
+      download: setDownload,
       session: onSession,
       edges: ([h, v]: [Edge, Edge]) => {
         document.body.dataset.h = h;
@@ -190,6 +193,8 @@ export function Island() {
 
   const progress = status.state === 'preparing' ? Math.max(0, Math.min(1, status.progress)) : 0;
   const model = status.state === 'preparing' ? status.name : '';
+  const downloaded = download ? Math.max(0, Math.min(1, download.progress)) : 0;
+  const panelNote = download ? `Getting ${download.name} ${Math.round(downloaded * 100)}%` : note;
 
   return (
     <div ref={island} className="island" role="status" aria-live="polite">
@@ -223,11 +228,12 @@ export function Island() {
           <i />
           <i />
         </span>
+        {download && <Ring progress={downloaded} small />}
         <b>{pair}</b>
         {status.state === 'listening' && <Clock key={startedAt} since={startedAt} />}
       </Content>
       <Content name="panel" view={view} className="w-[286px]">
-        <Text title={pair} detail={note} />
+        <Text title={pair} detail={panelNote} />
         <IconButton label="History" icon="history" onClick={openHistory} />
         <IconButton label="Settings" icon="settings" onClick={openSettings} />
         <IconButton label="Stop" icon="stop" main onClick={() => void commands.stop()} />
@@ -302,9 +308,13 @@ function Text({ title, detail, warn = false }: { title: string; detail: string; 
 }
 
 const RING = 81.7; // circumference of r=13
-function Ring({ progress }: { progress: number }) {
+function Ring({ progress, small = false }: { progress: number; small?: boolean }) {
   return (
-    <svg className="size-6 flex-none -rotate-90" viewBox="0 0 32 32" aria-hidden="true">
+    <svg
+      className={`${small ? 'size-4' : 'size-6'} flex-none -rotate-90`}
+      viewBox="0 0 32 32"
+      aria-hidden="true"
+    >
       <circle className="fill-none stroke-fill-3" strokeWidth={3.5} cx="16" cy="16" r="13" />
       <circle
         className="fill-none stroke-live [stroke-linecap:round]"

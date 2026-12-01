@@ -6,7 +6,6 @@ use std::{
         Arc, Mutex, MutexGuard, PoisonError, TryLockError,
         atomic::{AtomicBool, Ordering::SeqCst},
     },
-    time::{Duration, Instant},
 };
 
 use openlang_core::{
@@ -38,6 +37,13 @@ pub enum Status {
     Error { error: Error },
 }
 
+/// A model that downloads while captions go on, for the island. Sent as `null` once it is done.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Download {
+    pub name: String,
+    pub progress: f32,
+}
+
 pub struct Engine {
     pub registry: Registry,
     pub secrets: Box<dyn SecretStore>,
@@ -58,9 +64,6 @@ pub struct Engine {
     /// Set once a failed speaker download was shown, so it is shown only once.
     speaker_failure_shown: AtomicBool,
 }
-
-/// How often the island hears that the speaker models are still on their way.
-const FETCH_NOTE_EVERY: Duration = Duration::from_secs(2);
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -229,25 +232,11 @@ impl Engine {
         missing
     }
 
-    /// Downloads one model while captions go on; the island says one is on its way.
-    fn fetch(&self, model: &dyn Provider) -> Result<()> {
-        let job = Job::default();
-        if !needs_download(model) {
-            return model.readiness(&job).into_result();
-        }
-        let noted = Cell::new(None::<Instant>);
-        model.prepare(&job, &|_| {
-            if noted
-                .get()
-                .is_some_and(|at| at.elapsed() < FETCH_NOTE_EVERY)
-            {
-                return;
-            }
-            noted.set(Some(Instant::now()));
-            let name = model.descriptor().name;
-            self.tell_island(Error::ModelMissing(format!("{name} is downloading")));
-        })?;
-        model.readiness(&job).into_result()
+    /// Tells the island how far a background download is; `None` once it is over.
+    fn show_download(&self, download: Option<Download>) {
+        let _ = self
+            .app
+            .emit_to(Floating::Island.label(), "download", download);
     }
 
     /// Shows a speaker download failure once, and only while a session runs.
@@ -379,15 +368,37 @@ fn fetch_speakers(app: &AppHandle, level: Speakers) {
     let Some(engine) = app.try_state::<Shared>().map(|s| s.inner().clone()) else {
         return;
     };
-    let fetched = engine
-        .registry
-        .speaker_models(level)
-        .into_iter()
-        .try_for_each(|model| engine.fetch(model));
+    let models = engine.registry.speaker_models(level);
+    let shown_percent = Cell::new(None);
+    // One percent for all models, sent only when it moves.
+    let show = |done: usize, progress: f32| {
+        let progress = (done as f32 + progress) / models.len() as f32;
+        let percent = (progress * 100.0) as u32;
+        if shown_percent.replace(Some(percent)) == Some(percent) {
+            return;
+        }
+        engine.show_download(Some(Download {
+            name: "speaker models".into(),
+            progress,
+        }));
+    };
+    let fetched = models
+        .iter()
+        .enumerate()
+        .try_for_each(|(done, model)| fetch(*model, &|progress| show(done, progress)));
     engine.fetching_speakers.store(false, SeqCst);
+    engine.show_download(None);
     match fetched {
         // A failed start is already visible as a status.
         Ok(()) => drop(engine.reopen()),
         Err(error) => engine.report_speaker_failure(error),
     }
+}
+
+fn fetch(model: &dyn Provider, progress: &dyn Fn(f32)) -> Result<()> {
+    let job = Job::default();
+    if needs_download(model) {
+        model.prepare(&job, progress)?;
+    }
+    model.readiness(&job).into_result()
 }

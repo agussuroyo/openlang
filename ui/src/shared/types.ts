@@ -64,6 +64,12 @@ export type Status =
   | { state: 'stopping' }
   | { state: 'error'; error: AppError };
 
+/** `app/src/engine.rs` `Download`: a model that downloads while captions go on */
+export interface Download {
+  name: string;
+  progress: number;
+}
+
 /** `crates/core/src/ports.rs` `Location`, `Descriptor`, `Field`, `FieldKind`, `Readiness`, `Languages` */
 export type Location = 'on_device' | 'network';
 export type FieldKind =

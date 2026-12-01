@@ -2,6 +2,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import type {
+  Download,
   Edge,
   Floating,
   HistoryLine,
@@ -46,6 +47,7 @@ export const commands = {
 export interface Events {
   settings: Settings;
   status: Status;
+  download: Download | null;
   session: SessionEvent;
   preview: boolean;
   edges: [Edge, Edge];
