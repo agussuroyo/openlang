@@ -1,9 +1,9 @@
 // The history window: saved sessions in a sidebar, the chosen one's lines beside it.
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { Button } from '../shared/Button';
-import { useBlendedChrome } from '../shared/chrome';
 import { Confirm } from '../shared/Confirm';
 import { explain } from '../shared/platform';
+import { arrowTo, gutter, navItem, pageTitle, SidebarWindow } from '../shared/SidebarWindow';
 import { commands } from '../shared/tauri';
 import type { HistorySession } from '../shared/types';
 import { Lines } from './Lines';
@@ -11,7 +11,6 @@ import { duration, sessionDate, sessionText } from './text';
 import { useHistory, type Lines as LinesState } from './useHistory';
 
 export function History() {
-  useBlendedChrome();
   const h = useHistory();
   const [notice, setNotice] = useState<{ text: string; warn?: boolean } | null>(null);
   const list = useRef<HTMLElement>(null);
@@ -40,72 +39,77 @@ export function History() {
     }, fail);
   };
 
-  // Up and down move through the sessions like a list.
   const listKey = (e: KeyboardEvent) => {
-    const move = ({ ArrowDown: 1, ArrowUp: -1 } as Record<string, number>)[e.key];
     const all = h.sessions ?? [];
-    if (!move || all.length === 0) return;
-    e.preventDefault();
-    const at = all.findIndex((s) => s.id === h.selected);
-    const next = (at + move + all.length) % all.length;
+    const next = arrowTo(
+      e,
+      all.findIndex((s) => s.id === h.selected),
+      all.length,
+    );
+    if (next === null) return;
     e.currentTarget.querySelectorAll('button')[next]?.focus();
     h.open(all[next]?.id ?? null);
   };
 
+  const sidebar = (
+    <>
+      {!h.saving && (
+        <p className="px-2.5 text-[13px] leading-snug text-muted">
+          Save history is off. New sessions are not kept.
+        </p>
+      )}
+      <nav
+        ref={list}
+        aria-label="Saved sessions"
+        className="flex min-h-0 flex-col gap-0.5 overflow-y-auto"
+        onKeyDown={listKey}
+      >
+        {h.sessions?.map((s) => (
+          <SessionItem
+            key={s.id}
+            session={s}
+            current={s.id === h.selected}
+            live={s.id === h.live}
+            onClick={() => {
+              setNotice(null);
+              h.open(s.id);
+            }}
+          />
+        ))}
+      </nav>
+    </>
+  );
+
   return (
-    <div className="grid h-full grid-cols-[clamp(188px,28vw,240px)_1fr] bg-card">
-      <aside data-tauri-drag-region className="side flex min-h-0 flex-col gap-3 bg-fill-1 px-2.5 py-5">
-        <h1 className="pointer-events-none px-2.5 text-[15px] font-semibold tracking-[-0.01em]">History</h1>
-        {!h.saving && (
-          <p className="px-2.5 text-[13px] leading-snug text-muted">
-            Save history is off. New sessions are not kept.
-          </p>
-        )}
-        <nav
-          ref={list}
-          aria-label="Saved sessions"
-          className="flex min-h-0 flex-col gap-0.5 overflow-y-auto"
-          onKeyDown={listKey}
-        >
-          {h.sessions?.map((s) => (
-            <SessionItem
-              key={s.id}
-              session={s}
-              current={s.id === h.selected}
-              live={s.id === h.live}
-              onClick={() => {
-                setNotice(null);
-                h.open(s.id);
-              }}
-            />
-          ))}
-        </nav>
-      </aside>
-      <div ref={main} className="flex min-h-0 min-w-0 flex-col">
-        <div data-tauri-drag-region className="strip hidden h-9.5 flex-none" />
-        <Main
-          sessions={h.sessions}
-          listProblem={h.listProblem}
-          saving={h.saving}
-          lines={h.lines}
-          session={session}
-          notice={notice}
-          copy={copy}
-          exportText={(s, text) =>
-            commands.historyExport(s.id, text).then((path) => {
-              say(`Saved to ${path}`);
-            }, fail)
-          }
-          remove={(id) => {
-            deleted.current = id;
-            return h.remove(id).catch((e: unknown) => {
-              deleted.current = null;
-              fail(e);
-            });
-          }}
-        />
-      </div>
-    </div>
+    <SidebarWindow
+      columns="grid-cols-[clamp(188px,28vw,240px)_1fr]"
+      title="History"
+      titleAs="h1"
+      sidebar={sidebar}
+      ref={main}
+    >
+      <Main
+        sessions={h.sessions}
+        listProblem={h.listProblem}
+        saving={h.saving}
+        lines={h.lines}
+        session={session}
+        notice={notice}
+        copy={copy}
+        exportText={(s, text) =>
+          commands.historyExport(s.id, text).then((path) => {
+            say(`Saved to ${path}`);
+          }, fail)
+        }
+        remove={(id) => {
+          deleted.current = id;
+          return h.remove(id).catch((e: unknown) => {
+            deleted.current = null;
+            fail(e);
+          });
+        }}
+      />
+    </SidebarWindow>
   );
 }
 
@@ -122,7 +126,7 @@ function SessionItem(props: {
       type="button"
       aria-current={props.current ? 'page' : undefined}
       onClick={props.onClick}
-      className="flex flex-col gap-0.5 rounded-control px-2.5 py-2 text-left transition-colors duration-150 ease-out aria-[current=page]:bg-fill-3 [@media(hover:hover)]:hover:bg-fill-2"
+      className={`${navItem} flex flex-col gap-0.5 py-2 text-left`}
     >
       <span className="flex items-baseline justify-between gap-2 text-sm font-medium">
         {sessionDate(s)}
@@ -154,9 +158,11 @@ function Main(props: {
   const all = ready ? sessionText(s, ready) : '';
   return (
     <>
-      <header className="flex flex-none flex-wrap items-end justify-between gap-x-4 gap-y-3 px-8 pt-7 pb-4 max-[700px]:px-5">
+      <header
+        className={`flex flex-none flex-wrap items-end justify-between gap-x-4 gap-y-3 pt-7 pb-4 ${gutter}`}
+      >
         <div className="min-w-0">
-          <h2 className="text-[22px] leading-tight font-semibold tracking-[-0.02em]">{sessionDate(s)}</h2>
+          <h2 className={pageTitle}>{sessionDate(s)}</h2>
           <p className="mt-1 text-sm text-muted">
             {duration(s.length_ms)}, {s.lines} lines. Kept on this computer only.
           </p>
@@ -183,7 +189,7 @@ function Main(props: {
       </header>
       <p
         role="status"
-        className={`min-h-5 flex-none truncate px-8 pb-1 text-[13px] max-[700px]:px-5 ${props.notice?.warn ? 'text-warn' : 'text-muted'}`}
+        className={`min-h-5 flex-none truncate pb-1 text-[13px] ${gutter} ${props.notice?.warn ? 'text-warn' : 'text-muted'}`}
       >
         {props.notice?.text}
       </p>
@@ -225,10 +231,7 @@ function Empty({ saving }: { saving: boolean }) {
 
 function Message(props: { title: string; text?: string; warn?: boolean; children?: ReactNode }) {
   return (
-    <div
-      role={props.warn ? 'alert' : 'status'}
-      className="flex flex-col items-start gap-2 px-8 pt-7 max-[700px]:px-5"
-    >
+    <div role={props.warn ? 'alert' : 'status'} className={`flex flex-col items-start gap-2 pt-7 ${gutter}`}>
       <h2 tabIndex={-1} className={`text-[17px] font-semibold ${props.warn ? 'text-warn' : ''}`}>
         {props.title}
       </h2>

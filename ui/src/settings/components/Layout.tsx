@@ -1,11 +1,12 @@
 // Building blocks for a view. Each makes one kind of thing and knows nothing about settings.
 import { useId, type ReactNode } from 'react';
 import { Icon } from '../../shared/icons';
+import { pageTitle } from '../../shared/SidebarWindow';
 
 export function Heading({ title, text }: { title: string; text: string }) {
   return (
     <header>
-      <h1 className="text-[22px] leading-tight font-semibold tracking-[-0.02em]">{title}</h1>
+      <h1 className={pageTitle}>{title}</h1>
       <p className="mt-1 text-sm leading-normal text-muted">{text}</p>
     </header>
   );

@@ -1,8 +1,8 @@
 // The settings window: a labelled sidebar, the chosen view beside it.
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
-import { useBlendedChrome } from '../shared/chrome';
 import { Icon, type IconName } from '../shared/icons';
 import { explain } from '../shared/platform';
+import { arrowTo, gutter, navItem, SidebarWindow } from '../shared/SidebarWindow';
 import { commands } from '../shared/tauri';
 import { Heading } from './components/Layout';
 import { StoreContext, useSettingsStore } from './useSettings';
@@ -96,74 +96,68 @@ export function App() {
   const main = useRef<HTMLElement>(null);
   const links = useRef<(HTMLAnchorElement | null)[]>([]);
 
-  useBlendedChrome();
-
   const preview = !!view?.preview;
   useEffect(() => {
     void commands.preview(preview);
     main.current?.scrollTo({ top: 0 });
   }, [index, preview]);
 
-  // Up and down move through the sidebar like a list.
   const navKey = (e: KeyboardEvent) => {
-    const move = ({ ArrowDown: 1, ArrowUp: -1 } as Record<string, number>)[e.key];
-    if (!move) return;
-    e.preventDefault();
-    const next = links.current[(index + move + VIEWS.length) % VIEWS.length];
-    next?.focus();
-    next?.click();
+    const next = arrowTo(e, index, VIEWS.length);
+    if (next === null) return;
+    links.current[next]?.focus();
+    links.current[next]?.click();
   };
 
   const { snapshot, loading, problem, save, load, report } = store;
   const shown = problem ? explain(problem) : null;
 
+  const sidebar = (
+    <nav aria-label="Settings" className="flex flex-col gap-0.5" onKeyDown={navKey}>
+      {VIEWS.map((v, i) => (
+        <a
+          key={v.id}
+          ref={(el) => {
+            links.current[i] = el;
+          }}
+          href={`#${v.id}`}
+          aria-current={i === index ? 'page' : undefined}
+          className={`${navItem} flex h-8 items-center gap-2.5 text-sm text-text-2 no-underline aria-[current=page]:font-medium aria-[current=page]:text-text`}
+        >
+          <Icon name={v.icon} thin />
+          {v.title}
+        </a>
+      ))}
+    </nav>
+  );
+
   return (
-    <div className="grid h-full grid-cols-[clamp(172px,26vw,208px)_1fr] bg-card">
-      <aside
-        data-tauri-drag-region
-        className="side flex flex-col gap-3 overflow-y-auto bg-fill-1 px-2.5 py-5"
-      >
-        <p className="pointer-events-none px-2.5 text-[15px] font-semibold tracking-[-0.01em]">OpenLang</p>
-        <nav aria-label="Settings" className="flex flex-col gap-0.5" onKeyDown={navKey}>
-          {VIEWS.map((v, i) => (
-            <a
-              key={v.id}
-              ref={(el) => {
-                links.current[i] = el;
-              }}
-              href={`#${v.id}`}
-              aria-current={i === index ? 'page' : undefined}
-              className="flex h-8 items-center gap-2.5 rounded-control px-2.5 text-sm text-text-2 no-underline transition-colors duration-150 ease-out aria-[current=page]:bg-fill-3 aria-[current=page]:font-medium aria-[current=page]:text-text [@media(hover:hover)]:hover:bg-fill-2"
-            >
-              <Icon name={v.icon} thin />
-              {v.title}
-            </a>
-          ))}
-        </nav>
-      </aside>
-      <div className="flex min-h-0 min-w-0 flex-col">
-        <div data-tauri-drag-region className="strip hidden h-9.5 flex-none" />
-        <main ref={main} className="pane min-h-0 flex-1 overflow-y-auto px-8 pt-7 pb-10 max-[700px]:px-5">
-          <div className="mx-auto flex max-w-150 flex-col gap-7">
-            {shown && (
-              <p role="alert" className="text-sm leading-normal text-warn">
-                {shown.title}. {shown.detail}
-              </p>
-            )}
-            {loading && (
-              <p className="text-sm leading-normal text-muted">Loading installed languages and engines.</p>
-            )}
-            {snapshot && view && (
-              <StoreContext value={{ snapshot, settings: snapshot.settings, save, load, report }}>
-                <section key={view.id} aria-label={view.title} className="view flex flex-col gap-7">
-                  <Heading title={view.title} text={view.text} />
-                  <view.Body />
-                </section>
-              </StoreContext>
-            )}
-          </div>
-        </main>
-      </div>
-    </div>
+    <SidebarWindow
+      columns="grid-cols-[clamp(172px,26vw,208px)_1fr]"
+      title="OpenLang"
+      titleAs="p"
+      sidebar={sidebar}
+    >
+      <main ref={main} className={`pane min-h-0 flex-1 overflow-y-auto pt-7 pb-10 ${gutter}`}>
+        <div className="mx-auto flex max-w-150 flex-col gap-7">
+          {shown && (
+            <p role="alert" className="text-sm leading-normal text-warn">
+              {shown.title}. {shown.detail}
+            </p>
+          )}
+          {loading && (
+            <p className="text-sm leading-normal text-muted">Loading installed languages and engines.</p>
+          )}
+          {snapshot && view && (
+            <StoreContext value={{ snapshot, settings: snapshot.settings, save, load, report }}>
+              <section key={view.id} aria-label={view.title} className="view flex flex-col gap-7">
+                <Heading title={view.title} text={view.text} />
+                <view.Body />
+              </section>
+            </StoreContext>
+          )}
+        </div>
+      </main>
+    </SidebarWindow>
   );
 }
