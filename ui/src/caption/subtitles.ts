@@ -33,9 +33,6 @@ interface Segment {
 
 // Two known speakers who differ. Unknown means the same, so a caption without speakers keeps one turn.
 const differ = (a: string | null, b: string | null) => a !== null && b !== null && a !== b;
-// The next voice may be another: it differs, or it is not known yet after a known one (it is told a little later).
-const another = (before: string | null, next: string | null) =>
-  differ(before, next) || (before !== null && next === null);
 const YOU = speakerLabel({ kind: 'you' });
 
 export function subtitles(turns: readonly [Turn, Turn], onQuiet: (quiet: boolean) => void) {
@@ -48,6 +45,8 @@ export function subtitles(turns: readonly [Turn, Turn], onQuiet: (quiet: boolean
   let fading: ReturnType<typeof setTimeout> | undefined;
   let seq = 0;
   let currentAt = 0; // when the bottom turn last changed
+  // A turn of a known speaker replaced by a segment whose speaker is told a little later.
+  let replaced: { id: string; at: number } | undefined;
 
   function remember(id: string, speaker: Speaker | null): Segment {
     let segment = segments.get(id);
@@ -102,19 +101,23 @@ export function subtitles(turns: readonly [Turn, Turn], onQuiet: (quiet: boolean
   }
 
   // A newer segment takes the bottom turn. The turn there moves up first while it is still being said (two
-  // voices or sources at once) or another speaker may have said it, unless it went quiet QUIET_AFTER ago:
+  // voices or sources at once) or another speaker said it, unless it went quiet QUIET_AFTER ago:
   // then only it goes, and a turn above still being said stays until its own fading.
   function take(id: string, segment: Segment): Turn | undefined {
     const newest = held(current);
     if (newest && segment.rank < newest.rank) return undefined;
     const quiet = Date.now() - currentAt > QUIET_AFTER;
-    if (!quiet && newest && (!ended(newest) || another(newest.speaker, segment.speaker))) {
+    replaced = undefined;
+    if (!quiet && newest && (!ended(newest) || differ(newest.speaker, segment.speaker))) {
       [current, previous] = [previous, current];
       previous.place('previous');
       freshen();
     } else {
       const before = held(previous);
       if (before && ended(before) && !differ(before.speaker, segment.speaker)) retire();
+      const shownId = holds.get(current);
+      if (!quiet && newest?.speaker && shownId && !segment.speaker)
+        replaced = { id: shownId, at: Date.now() };
     }
     empty(current);
     holds.set(current, id);
@@ -134,11 +137,19 @@ export function subtitles(turns: readonly [Turn, Turn], onQuiet: (quiet: boolean
     label();
   }
 
-  // The bottom turn's speaker is now known and is the one above: one person, one turn.
-  function join(id: string, segment: Segment) {
-    if (holds.get(current) !== id) return;
-    const before = held(previous);
-    if (before && ended(before) && before.speaker === segment.speaker) retire();
+  // The bottom turn's speaker is now known: when another speaker said the turn it replaced, that turn
+  // comes back above it. The same speaker keeps one turn.
+  function restore(id: string, segment: Segment) {
+    const gone = replaced;
+    if (!gone || holds.get(current) !== id) return;
+    replaced = undefined;
+    const old = segments.get(gone.id);
+    if (!old || holds.has(previous) || Date.now() - gone.at > QUIET_AFTER) return;
+    if (!differ(old.speaker, segment.speaker)) return;
+    holds.set(previous, gone.id);
+    previous.place('previous');
+    render(previous, old);
+    freshen();
   }
 
   // With translations only, the translation moves the caption on; otherwise the original does, and the
@@ -147,7 +158,7 @@ export function subtitles(turns: readonly [Turn, Turn], onQuiet: (quiet: boolean
     const learned = speaker !== null && segments.get(id)?.speaker === null;
     const segment = remember(id, speaker);
     segment[line] = heard;
-    if (learned) join(id, segment);
+    if (learned) restore(id, segment);
     const hidden = line === 'original' ? 'translation' : 'original';
     if (shown === hidden) {
       // A final sent again names its speaker, on either line.
@@ -181,6 +192,7 @@ export function subtitles(turns: readonly [Turn, Turn], onQuiet: (quiet: boolean
       empty(current);
       segments.clear();
       voices.clear();
+      replaced = undefined;
       onQuiet(true);
     },
     dispose() {
