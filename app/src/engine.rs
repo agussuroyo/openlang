@@ -179,16 +179,24 @@ impl Engine {
             Err(error) => error,
         };
         let stopped = self.stops_asked.load(SeqCst) != stops;
+        // A Cancel asked while the download was pausing still throws its part away.
+        if matches!(error, Error::Paused(_)) && self.start_halt.get() == Some(Halt::Cancel) {
+            return self.discard_paused_start();
+        }
         match (&error, self.status()) {
             (Error::Paused(_), Status::Preparing { name, progress, .. }) if !stopped => {
                 self.set_status(Status::Paused { name, progress });
             }
             (Error::Paused(_) | Error::Cancelled(_), _) => self.set_status(Status::Idle),
-            _ => self.set_status(Status::Error {
-                error: error.clone(),
-            }),
+            _ => {
+                self.set_status(Status::Error {
+                    error: error.clone(),
+                });
+                return Err(error);
+            }
         }
-        Err(error)
+        // Not a failure: the status says the download waits or was thrown away.
+        Ok(())
     }
 
     fn open(&self) -> Result<Session> {
@@ -359,20 +367,20 @@ impl Engine {
     }
 
     fn halt_start_download(&self, halt: Halt) -> Result<()> {
-        if !matches!(self.status(), Status::Paused { .. }) {
-            self.start_halt.ask(halt);
+        self.start_halt.ask(halt);
+        if halt == Halt::Pause || !matches!(self.status(), Status::Paused { .. }) {
             return Ok(());
         }
-        if halt == Halt::Pause {
-            return Ok(());
-        }
-        // Held so no Start runs meanwhile. A Cancel asked before the download throws its part away.
+        // Held so no Start runs meanwhile; a Resume may have started one before it was had.
         let _session = lock(&self.session);
-        // A Resume may have started a session before the lock was had.
         if !matches!(self.status(), Status::Paused { .. }) {
             return Ok(());
         }
-        self.start_halt.ask(Halt::Cancel);
+        self.discard_paused_start()
+    }
+
+    /// With the halt on Cancel, the paused download throws its part away before any request.
+    fn discard_paused_start(&self) -> Result<()> {
         let plan = self.settings().plan(&self.registry, self.secrets.as_ref());
         let discarded = plan.and_then(|plan| self.prepare_models(&plan));
         self.set_status(Status::Idle);
@@ -469,14 +477,10 @@ impl Engine {
 
     pub fn toggle(&self) {
         // Starting can wait on a permission dialog; presses made meanwhile must not pile up.
-        // A reopen under way hears such a press as Stop. A Cancel of a paused Start runs nothing
-        // to stop, and a Pause would keep the part it throws away, so there the press is ignored.
+        // A reopen under way hears such a press as Stop.
         let running = match self.session.try_lock() {
             Ok(s) => s.is_some(),
             Err(TryLockError::Poisoned(e)) => e.into_inner().is_some(),
-            Err(TryLockError::WouldBlock) if matches!(self.status(), Status::Paused { .. }) => {
-                return;
-            }
             Err(TryLockError::WouldBlock) => {
                 self.stops_asked.fetch_add(1, SeqCst);
                 self.start_halt.ask(Halt::Pause);

@@ -19,12 +19,13 @@ const CANCEL: u8 = 2;
 pub struct HaltFlag(AtomicU8);
 
 impl HaltFlag {
+    /// A Cancel stays until `clear`: a Pause asked after it never keeps what it throws away.
     pub fn ask(&self, halt: Halt) {
         let value = match halt {
             Halt::Pause => PAUSE,
             Halt::Cancel => CANCEL,
         };
-        self.0.store(value, SeqCst);
+        self.0.fetch_max(value, SeqCst);
     }
 
     pub fn clear(&self) {
@@ -92,6 +93,8 @@ mod tests {
         flag.ask(Halt::Pause);
         assert_eq!(progress.halt(), Some(Halt::Pause));
         flag.ask(Halt::Cancel);
+        assert_eq!(progress.halt(), Some(Halt::Cancel));
+        flag.ask(Halt::Pause);
         assert_eq!(progress.halt(), Some(Halt::Cancel));
         flag.clear();
         assert_eq!(progress.halt(), None);
