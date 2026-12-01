@@ -72,6 +72,18 @@ pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Queue {
+    fn new(policy: QueuePolicy, open_inputs: usize, cancelled: Arc<AtomicBool>) -> Arc<Self> {
+        Arc::new(Self {
+            policy,
+            state: Mutex::new(QueueState {
+                items: VecDeque::new(),
+                open_inputs,
+            }),
+            changed: Condvar::new(),
+            cancelled,
+        })
+    }
+
     fn push(&self, packet: Packet) {
         let mut s = lock(&self.state);
         match self.policy {
@@ -182,28 +194,12 @@ pub(crate) struct Probe(Vec<Arc<Queue>>);
 #[cfg(test)]
 impl Probe {
     pub(crate) fn new(outputs: usize, reporter: Reporter) -> (Self, Emitter) {
-        const EVERY: &[PacketKind] = &[
-            PacketKind::Audio,
-            PacketKind::Talkers,
-            PacketKind::Transcript,
-            PacketKind::Translation,
-        ];
         let queues: Vec<Arc<Queue>> = (0..outputs)
-            .map(|_| {
-                Arc::new(Queue {
-                    policy: QueuePolicy::Block(usize::MAX),
-                    state: Mutex::new(QueueState {
-                        items: VecDeque::new(),
-                        open_inputs: 1,
-                    }),
-                    changed: Condvar::new(),
-                    cancelled: Arc::default(),
-                })
-            })
+            .map(|_| Queue::new(QueuePolicy::Block(usize::MAX), 1, Arc::default()))
             .collect();
         let targets = queues.iter().enumerate().map(|(output, queue)| Target {
             output,
-            accepts: EVERY,
+            accepts: PacketKind::ALL,
             queue: queue.clone(),
         });
         let out = Emitter {
@@ -311,17 +307,7 @@ impl GraphBuilder {
         let queues: Vec<Arc<Queue>> = self
             .slots
             .iter()
-            .map(|s| {
-                Arc::new(Queue {
-                    policy: s.node.queue(),
-                    state: Mutex::new(QueueState {
-                        items: VecDeque::new(),
-                        open_inputs: s.inputs,
-                    }),
-                    changed: Condvar::new(),
-                    cancelled: cancelled.clone(),
-                })
-            })
+            .map(|s| Queue::new(s.node.queue(), s.inputs, cancelled.clone()))
             .collect();
         let accepts: Vec<_> = self.slots.iter().map(|s| s.node.accepts()).collect();
         let emitter = |name: String, targets: &[(usize, usize)]| Emitter {

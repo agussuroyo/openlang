@@ -163,6 +163,15 @@ pub enum PacketKind {
     Translation,
 }
 
+impl PacketKind {
+    pub const ALL: &[Self] = &[
+        Self::Audio,
+        Self::Talkers,
+        Self::Transcript,
+        Self::Translation,
+    ];
+}
+
 impl Packet {
     pub fn kind(&self) -> PacketKind {
         match self {
