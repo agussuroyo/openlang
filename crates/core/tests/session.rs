@@ -377,6 +377,30 @@ fn two_sources_share_one_session_and_keep_their_origin() {
     assert_eq!(origins, [Origin::System, Origin::Microphone]);
 }
 
+/// Cannot be attached to the lane of its origin.
+struct RefusesOrigin(Origin);
+impl Extension for RefusesOrigin {
+    fn attach(&self, _: &mut GraphBuilder, taps: &Taps) -> Result<()> {
+        if taps.origin == self.0 {
+            return Err(Error::Config("no room".into()));
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn a_source_that_fails_to_build_stops_the_sources_already_started() {
+    let rec = Arc::new(Recorder::default());
+    let mut p = plan(&["stt"], &["good"]);
+    p.sources.push("mic".into());
+    let refuses: Arc<dyn Extension> = Arc::new(RefusesOrigin(Origin::Microphone));
+    let started = Session::start(&registry(), &p, vec![rec.clone()], &[refuses]);
+    assert!(started.is_err());
+    assert!(matches!(rec.events().last(), Some(EventBody::Ended { .. })));
+    let origins: Vec<_> = rec.finals().iter().map(|t| t.segment.origin).collect();
+    assert_eq!(origins, [Origin::System], "the started lane is drained");
+}
+
 #[test]
 fn events_survive_serialization() {
     let rec = Arc::new(Recorder::default());

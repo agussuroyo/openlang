@@ -245,45 +245,17 @@ impl Session {
         // One clock for all lanes keeps the conversation in order.
         let clock = Instant::now();
         for source in sources {
-            let origin = source.origin();
-            let mut b = GraphBuilder::default();
-            let audio = match &registry.enhancer {
-                Some(enhancer) => {
-                    let raw = b.root(Box::new(TransformNode::new(
-                        resampler.create(enhancer.format()),
-                    )))?;
-                    let lifted = b.add(Box::new(EnhanceNode::new(enhancer.clone())), &[raw])?;
-                    b.add(
-                        Box::new(TransformNode::new(resampler.create(AudioFormat::SPEECH))),
-                        &[lifted],
-                    )?
-                }
-                None => b.root(Box::new(TransformNode::new(
-                    resampler.create(AudioFormat::SPEECH),
-                )))?,
-            };
-            let voice = b.add(Box::new(VoiceNode::new(registry.voice.clone())), &[audio])?;
-            let mut lanes = Vec::new();
-            let stage = speaker_stage(registry, plan, origin);
-            let starts = speech_lanes(&mut b, stage, voice, registry.voice.clone())?;
-            // Lane B is silent until two voices talk at once.
-            for (i, from) in starts.into_iter().enumerate() {
-                let lazy = i > 0;
-                lanes.push(speech.lane(&mut b, from, lazy, origin, &session.sinks, session.id)?);
-            }
-            let (transcript, translation) = lanes[0];
-            let taps = Taps {
-                session: session.id,
-                origin,
-                audio,
-                transcript,
-                translation,
-            };
-            for e in extensions {
-                e.attach(&mut b, &taps)?;
-            }
-            let lane = session.open_lane(b, source, clock);
-            match lane {
+            let opened = session
+                .build(
+                    registry,
+                    plan,
+                    &speech,
+                    &resampler,
+                    extensions,
+                    source.origin(),
+                )
+                .and_then(|b| session.open_lane(b, source, clock));
+            match opened {
                 Ok(lane) => session.lanes.push(lane),
                 Err(e) => {
                     session.stop();
@@ -292,6 +264,55 @@ impl Session {
             }
         }
         Ok(session)
+    }
+
+    /// The graph of one source, from its audio to the sinks and extensions.
+    fn build(
+        &self,
+        registry: &Registry,
+        plan: &Plan,
+        speech: &Speech,
+        resampler: &Arc<dyn TransformFactory>,
+        extensions: &[Arc<dyn Extension>],
+        origin: Origin,
+    ) -> Result<GraphBuilder> {
+        let mut b = GraphBuilder::default();
+        let audio = match &registry.enhancer {
+            Some(enhancer) => {
+                let raw = b.root(Box::new(TransformNode::new(
+                    resampler.create(enhancer.format()),
+                )))?;
+                let lifted = b.add(Box::new(EnhanceNode::new(enhancer.clone())), &[raw])?;
+                b.add(
+                    Box::new(TransformNode::new(resampler.create(AudioFormat::SPEECH))),
+                    &[lifted],
+                )?
+            }
+            None => b.root(Box::new(TransformNode::new(
+                resampler.create(AudioFormat::SPEECH),
+            )))?,
+        };
+        let voice = b.add(Box::new(VoiceNode::new(registry.voice.clone())), &[audio])?;
+        let mut lanes = Vec::new();
+        let stage = speaker_stage(registry, plan, origin);
+        let starts = speech_lanes(&mut b, stage, voice, registry.voice.clone())?;
+        // Lane B is silent until two voices talk at once.
+        for (i, from) in starts.into_iter().enumerate() {
+            let lazy = i > 0;
+            lanes.push(speech.lane(&mut b, from, lazy, origin, &self.sinks, self.id)?);
+        }
+        let (transcript, translation) = lanes[0];
+        let taps = Taps {
+            session: self.id,
+            origin,
+            audio,
+            transcript,
+            translation,
+        };
+        for e in extensions {
+            e.attach(&mut b, &taps)?;
+        }
+        Ok(b)
     }
 
     fn open_lane(
