@@ -161,8 +161,8 @@ impl Default for Settings {
 }
 
 impl Settings {
-    /// Fills gaps and drops modules that are no longer installed.
-    fn fit(mut self, r: &Registry) -> Self {
+    /// Fills gaps, drops modules no longer installed and values that would break the caption.
+    pub fn fit(mut self, r: &Registry) -> Self {
         fn keep(chosen: &mut Vec<String>, installed: &[&str]) {
             chosen.retain(|id| installed.contains(&id.as_str()));
             if chosen.is_empty()

@@ -534,6 +534,9 @@ impl Engine {
             let old = writing.current();
             let mut new = old.clone();
             change(&mut new);
+            // Checked before `fit`, which would quietly put the default in its place.
+            hotkey::parse(&new.hotkey)?;
+            let new = new.fit(&self.registry);
             if new == old {
                 return Ok(());
             }
@@ -543,8 +546,10 @@ impl Engine {
             }
             if let Err(e) = writing.save(&new) {
                 // The shortcut in use must stay the one the settings name.
-                if changes.hotkey {
-                    let _ = hotkey::replace(&self.app, Some(&new.hotkey), &old.hotkey);
+                if changes.hotkey
+                    && let Err(back) = hotkey::replace(&self.app, Some(&new.hotkey), &old.hotkey)
+                {
+                    return Err(Error::Config(format!("{e}; {back}")));
                 }
                 return Err(e);
             }
