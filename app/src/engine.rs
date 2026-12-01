@@ -162,6 +162,10 @@ impl Engine {
         if let Some(voice) = &self.registry.voice {
             let _ = self.prepare(voice.as_ref(), &Job::default());
         }
+        // Without them captions still run, unlabelled; the speaker stage reports why.
+        for model in self.registry.speaker_models(plan.speakers) {
+            let _ = self.prepare(model, &Job::default());
+        }
         let mut sinks: Vec<Arc<dyn EventSink>> = vec![
             Arc::new(Windows(self.app.clone())),
             Arc::new(HeardLanguage(self.heard.clone())),

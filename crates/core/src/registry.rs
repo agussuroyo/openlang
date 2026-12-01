@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use crate::{
     Error, Result,
+    domain::Speakers,
     ports::{
         AudioSource, Enhancer, LanguageDetector, Location, Options, OverlapDetector, Provider,
         SpeakerEmbedder, SpeechToText, TransformFactory, Translator, VoiceDetector, VoiceSeparator,
@@ -38,6 +39,25 @@ fn find<'a, T: ?Sized>(
 }
 
 impl Registry {
+    /// The models a session at `level` tells voices apart with, so they can be prepared first.
+    pub fn speaker_models(&self, level: Speakers) -> Vec<&dyn Provider> {
+        let (Some(overlap), Some(embedder)) = (&self.overlap, &self.embedder) else {
+            return vec![];
+        };
+        if level == Speakers::Off {
+            return vec![];
+        }
+        let mut models: Vec<&dyn Provider> = vec![overlap.as_ref(), embedder.as_ref()];
+        if let Some(separator) = self
+            .separator
+            .as_ref()
+            .filter(|_| level == Speakers::Separate)
+        {
+            models.push(separator.as_ref());
+        }
+        models
+    }
+
     pub fn source(&self, id: &str) -> Result<&Arc<dyn AudioSource>> {
         find(&self.sources, id, |x| x.descriptor().id)
     }
