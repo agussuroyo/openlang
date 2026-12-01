@@ -432,7 +432,7 @@ impl Opener {
         let (answer, opened) = channel();
         std::thread::spawn(move || {
             // A model that fails to load fails `open` too, which reports it.
-            let _ = separator.warm();
+            let _loaded = separator.warm();
             for (ask, enrollment) in wanted {
                 if answer.send((ask, separator.open(&enrollment))).is_err() {
                     return;

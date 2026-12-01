@@ -28,7 +28,7 @@ impl Kind for Overlap {
         bytes: 5_992_913,
         sha256: "220ad67ca923bef2fa91f2390c786097bf305bceb5e261d4af67b38e938e1079",
     }];
-    type Loaded = Plan;
+    type Loaded = TypedRunnableModel;
 
     fn load(directory: &Path) -> Result<Plan> {
         let plan = load(&Self::FILES[0].path(directory), &[&[1, 1, WINDOW]])?;

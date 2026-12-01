@@ -2,7 +2,7 @@
 
 use std::{
     path::Path,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
 };
 
 use openlang_core::Result;
@@ -14,19 +14,27 @@ use ort::{
 
 use crate::module::failed;
 
-#[derive(Clone)]
+/// onnxruntime allows one environment per process, ever, so it is kept once made.
+static ENVIRONMENT: OnceLock<Environment> = OnceLock::new();
+
+fn environment() -> Result<&'static Environment> {
+    if let Some(environment) = ENVIRONMENT.get() {
+        return Ok(environment);
+    }
+    let built = ort::init().build().map_err(failed)?;
+    Ok(ENVIRONMENT.get_or_init(|| built))
+}
+
 pub struct Model {
     enroll: Arc<Mutex<Session>>,
     chunk: Arc<Mutex<Session>>,
-    /// Kept alive while sessions use it.
-    _environment: Environment,
 }
 
 impl Model {
     pub fn load(enroll: &Path, chunk: &Path) -> Result<Self> {
-        let environment = ort::init().build().map_err(failed)?;
+        let environment = environment()?;
         let open = |path: &Path| -> Result<Arc<Mutex<Session>>> {
-            let session = Session::builder(&environment)
+            let session = Session::builder(environment)
                 .map_err(failed)?
                 .with_intra_threads(1)
                 .map_err(failed)?
@@ -37,7 +45,6 @@ impl Model {
         Ok(Self {
             enroll: open(enroll)?,
             chunk: open(chunk)?,
-            _environment: environment,
         })
     }
 

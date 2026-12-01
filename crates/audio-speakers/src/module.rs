@@ -1,10 +1,10 @@
 //! What the three models share: their files on disk, how tract loads two of them, and one provider
-//! that downloads, loads and warms a model once, then lends it to every session.
+//! that downloads, loads and warms a model, then lends it to every session while any holds it.
 
 use std::{
     marker::PhantomData,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, PoisonError, Weak},
 };
 
 use openlang_core::{Error, Result, ports::*};
@@ -75,15 +75,16 @@ pub trait Kind: Send + Sync + 'static {
     const SUMMARY: &'static str;
     const FILES: &'static [File];
     /// The loaded model, shared by every session.
-    type Loaded: Clone + Send + Sync + 'static;
+    type Loaded: Send + Sync + 'static;
     /// Loads and runs once, so a session's first call is as fast as the rest.
-    fn load(directory: &Path) -> Result<Self::Loaded>;
+    fn load(directory: &Path) -> Result<Arc<Self::Loaded>>;
 }
 
 pub struct Module<K: Kind> {
     descriptor: Descriptor,
     directory: PathBuf,
-    loaded: Mutex<Option<K::Loaded>>,
+    /// Unloaded once no session holds it, as after a session stops.
+    loaded: Mutex<Weak<K::Loaded>>,
     kind: PhantomData<K>,
 }
 
@@ -97,21 +98,21 @@ impl<K: Kind> Module<K> {
                 fields: vec![],
             },
             directory,
-            loaded: Mutex::new(None),
+            loaded: Mutex::new(Weak::new()),
             kind: PhantomData,
         }
     }
 
-    /// Loads on the first call, from the session's thread; later calls share it.
-    pub fn loaded(&self) -> Result<K::Loaded> {
+    /// Loads on the caller's thread when no session holds the model; otherwise shares it.
+    pub fn loaded(&self) -> Result<Arc<K::Loaded>> {
         self.readiness(&Job::default()).into_result()?;
-        let mut loaded = self.loaded.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(l) = loaded.as_ref() {
-            return Ok(l.clone());
+        let mut loaded = self.loaded.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(model) = loaded.upgrade() {
+            return Ok(model);
         }
-        let l = K::load(&self.directory)?;
-        *loaded = Some(l.clone());
-        Ok(l)
+        let model = K::load(&self.directory)?;
+        *loaded = Arc::downgrade(&model);
+        Ok(model)
     }
 
     fn missing(&self) -> impl Iterator<Item = &'static File> + '_ {
@@ -159,5 +160,37 @@ impl<K: Kind> Provider for Module<K> {
             done += file.bytes;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+
+    use super::*;
+
+    static LOADS: AtomicUsize = AtomicUsize::new(0);
+
+    struct Counted;
+    impl Kind for Counted {
+        const ID: &'static str = "counted";
+        const NAME: &'static str = "Counted";
+        const SUMMARY: &'static str = "Counts its loads.";
+        const FILES: &'static [File] = &[];
+        type Loaded = usize;
+        fn load(_: &Path) -> Result<Arc<usize>> {
+            Ok(Arc::new(LOADS.fetch_add(1, SeqCst)))
+        }
+    }
+
+    #[test]
+    fn a_model_is_shared_while_held_and_let_go_after() {
+        let module = Module::<Counted>::new(PathBuf::new());
+        let first = module.loaded().unwrap();
+        let second = module.loaded().unwrap();
+        assert!(Arc::ptr_eq(&first, &second));
+        drop((first, second));
+        assert_eq!(*module.loaded().unwrap(), 1);
+        assert_eq!(LOADS.load(SeqCst), 2);
     }
 }

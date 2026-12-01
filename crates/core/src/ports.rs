@@ -204,11 +204,15 @@ pub trait SpeakerSession: Send {
     fn embed(&mut self, samples: &[f32]) -> Result<Vec<f32>>;
 }
 
+/// Keeps a model loaded while held.
+pub type Warm = Box<dyn std::any::Any + Send>;
+
 /// Lifts one known voice out of several talking at once.
 pub trait VoiceSeparator: Provider {
-    /// Loads the model and runs it once, so a later `open` only learns the voice.
-    fn warm(&self) -> Result<()> {
-        Ok(())
+    /// Loads the model and runs it once, so a later `open` only learns the voice. The model stays
+    /// loaded while the answer is held.
+    fn warm(&self) -> Result<Warm> {
+        Ok(Box::new(()))
     }
     /// `enrollment` is 16 kHz mono of the wanted voice alone, about 3 s.
     fn open(&self, enrollment: &[f32]) -> Result<Box<dyn SeparatorSession>>;

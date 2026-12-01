@@ -3,7 +3,7 @@
 
 mod runner;
 
-use std::{collections::VecDeque, path::Path};
+use std::{collections::VecDeque, path::Path, sync::Arc};
 
 use openlang_core::{Result, ports::*};
 
@@ -50,19 +50,19 @@ impl Kind for Separator {
     ];
     type Loaded = Model;
 
-    fn load(directory: &Path) -> Result<Model> {
-        let model = Model::load(
+    fn load(directory: &Path) -> Result<Arc<Model>> {
+        let model = Arc::new(Model::load(
             &Self::FILES[0].path(directory),
             &Self::FILES[1].path(directory),
-        )?;
+        )?);
         Lift::new(&model, &[0.0; ENROLLMENT])?.extract(&[0.0; 2 * ADVANCE], &mut Vec::new())?;
         Ok(model)
     }
 }
 
 impl VoiceSeparator for Module<Separator> {
-    fn warm(&self) -> Result<()> {
-        self.loaded().map(|_| ())
+    fn warm(&self) -> Result<Warm> {
+        Ok(Box::new(self.loaded()?))
     }
     /// `target` is 16 kHz mono of the wanted voice alone; its loudest 3 s are learnt.
     fn open(&self, target: &[f32]) -> Result<Box<dyn SeparatorSession>> {
@@ -72,6 +72,8 @@ impl VoiceSeparator for Module<Separator> {
 
 struct Lift {
     runner: Runner,
+    /// Kept loaded while this lifts.
+    _model: Arc<Model>,
     window: Vec<f32>,
     /// The mirrored start and the samples not run yet.
     heard: Vec<f32>,
@@ -88,10 +90,11 @@ struct Lift {
 }
 
 impl Lift {
-    fn new(model: &Model, target: &[f32]) -> Result<Self> {
+    fn new(model: &Arc<Model>, target: &[f32]) -> Result<Self> {
         let hann = |i: usize| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / FFT as f32).cos();
         Ok(Self {
             runner: model.learn(loudest(target)?)?,
+            _model: model.clone(),
             window: (0..FFT).map(|i| hann(i).powi(2)).collect(),
             heard: Vec::with_capacity(RUN + ADVANCE),
             started: false,

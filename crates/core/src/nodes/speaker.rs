@@ -78,28 +78,6 @@ impl SpeakerNode {
         }
     }
 
-    fn open(&mut self, out: &Emitter) -> Result<()> {
-        let overlap = self.overlap.open()?;
-        let embedder = self.embedder.open()?;
-        let (looks, wanted) = sync_channel(1);
-        let (spare, done) = channel();
-        let listener = Listener {
-            frame: Duration::from_secs_f32(overlap.frame_seconds()),
-            overlap,
-            embedder,
-            voices: Voices::new(),
-            enrollments: Enrollments::default(),
-            heard: Vec::new(),
-            active: Vec::new(),
-            out: out.clone(),
-            spare,
-        };
-        self.listener = Some(std::thread::spawn(move || listener.run(&wanted)));
-        self.looks = Some(looks);
-        self.spare = Some(done);
-        Ok(())
-    }
-
     /// Asks the listener about the window; without speech, nobody talks and no model runs.
     fn look(&mut self) -> Result<()> {
         let end = self.end.unwrap_or_default();
@@ -182,11 +160,21 @@ impl Node for SpeakerNode {
     fn emits(&self) -> &'static [PacketKind] {
         &[PacketKind::Audio, PacketKind::Talkers]
     }
-    /// A model that cannot open is reported; audio then passes with nobody known.
+    /// The models load and open on the listener's thread, so audio passes meanwhile. A model
+    /// that cannot open is reported; nobody is known after that.
     fn start(&mut self, out: Emitter) -> Result<()> {
-        if let Err(e) = self.open(&out) {
-            out.report(e);
-        }
+        let (looks, wanted) = sync_channel(1);
+        let (spare, done) = channel();
+        let (overlap, embedder) = (self.overlap.clone(), self.embedder.clone());
+        let emitter = out.clone();
+        self.listener = Some(std::thread::spawn(move || {
+            match Listener::open(overlap.as_ref(), embedder.as_ref(), emitter.clone(), spare) {
+                Ok(listener) => listener.run(&wanted),
+                Err(e) => emitter.report(e),
+            }
+        }));
+        self.looks = Some(looks);
+        self.spare = Some(done);
         self.out = Some(out);
         Ok(())
     }
@@ -287,6 +275,26 @@ struct Alone {
 }
 
 impl Listener {
+    fn open(
+        overlap: &dyn OverlapDetector,
+        embedder: &dyn SpeakerEmbedder,
+        out: Emitter,
+        spare: Sender<Vec<f32>>,
+    ) -> Result<Self> {
+        let overlap = overlap.open()?;
+        Ok(Self {
+            frame: Duration::from_secs_f32(overlap.frame_seconds()),
+            overlap,
+            embedder: embedder.open()?,
+            voices: Voices::new(),
+            enrollments: Enrollments::default(),
+            heard: Vec::new(),
+            active: Vec::new(),
+            out,
+            spare,
+        })
+    }
+
     /// A model that fails is reported once; nobody is known after that.
     fn run(mut self, looks: &Receiver<Look>) {
         while let Ok(look) = looks.recv() {
@@ -566,8 +574,10 @@ mod tests {
         assert_eq!(heard[0].to, Duration::from_millis(5200));
     }
 
-    /// Hears nobody; its first call takes as long as a model's first run, later ones less.
+    /// Hears nobody; opening takes `open`, its first call as long as a model's first run, later
+    /// ones less.
     struct Models {
+        open: Duration,
         first: Duration,
         later: Duration,
     }
@@ -590,6 +600,7 @@ mod tests {
     }
     impl OverlapDetector for Models {
         fn open(&self) -> Result<Box<dyn OverlapSession>> {
+            std::thread::sleep(self.open);
             Ok(Box::new(Nobody {
                 waits: vec![self.first, self.later],
             }))
@@ -646,6 +657,7 @@ mod tests {
     #[test]
     fn who_talks_is_told_in_time_order_while_a_look_is_slow() {
         let models = Arc::new(Models {
+            open: Duration::ZERO,
             first: Duration::from_millis(700),
             later: Duration::from_millis(80),
         });
@@ -674,6 +686,23 @@ mod tests {
         let order = order.lock().unwrap().clone();
         assert!(order.len() >= 2, "{order:?}");
         assert!(order.is_sorted(), "out of order: {order:?}");
+    }
+
+    #[test]
+    fn a_session_starts_while_the_models_load() {
+        let models = Arc::new(Models {
+            open: Duration::from_millis(800),
+            first: Duration::ZERO,
+            later: Duration::ZERO,
+        });
+        let mut graph = crate::graph::GraphBuilder::default();
+        graph
+            .root(Box::new(SpeakerNode::new(models.clone(), models)))
+            .unwrap();
+        let began = std::time::Instant::now();
+        let graph = graph.start(Arc::new(|_, _| {})).unwrap();
+        assert!(began.elapsed() < Duration::from_millis(200), "{began:?}");
+        graph.finish();
     }
 
     #[test]

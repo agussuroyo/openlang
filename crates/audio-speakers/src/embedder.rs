@@ -23,7 +23,7 @@ impl Kind for Embedder {
         bytes: 28_281_165,
         sha256: "53cab20ba8f2eb2f6e2d89ecc18e88ef3222169b61b4419cbc13666744a4574b",
     }];
-    type Loaded = Plan;
+    type Loaded = TypedRunnableModel;
 
     fn load(directory: &Path) -> Result<Plan> {
         let plan = load(&Self::FILES[0].path(directory), &[])?;
