@@ -4,7 +4,7 @@ use std::{
     cell::Cell,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError, TryLockError,
-        atomic::{AtomicBool, Ordering::SeqCst},
+        atomic::{AtomicBool, AtomicU64, Ordering::SeqCst},
     },
 };
 
@@ -55,6 +55,8 @@ pub struct Engine {
     status: Mutex<Status>,
     /// Held while starting or stopping, so the two never overlap.
     session: Mutex<Option<Session>>,
+    /// Counts the Stops people asked for, so a reopen under way never starts again after one.
+    stops_asked: AtomicU64,
     /// The language of the last final transcript of the running session.
     heard: Arc<Mutex<Option<String>>>,
     history: history::Store,
@@ -115,6 +117,7 @@ impl Engine {
             writing: Mutex::new(()),
             status: Mutex::new(Status::Idle),
             session: Mutex::new(None),
+            stops_asked: AtomicU64::new(0),
             heard: Arc::default(),
             history,
             app,
@@ -137,7 +140,10 @@ impl Engine {
     }
 
     pub fn start(&self) -> Result<()> {
-        let mut session = lock(&self.session);
+        self.start_locked(&mut lock(&self.session))
+    }
+
+    fn start_locked(&self, session: &mut Option<Session>) -> Result<()> {
         if session.is_some() {
             return Ok(());
         }
@@ -271,26 +277,41 @@ impl Engine {
             .is_ok()
     }
 
-    /// Stops and starts a running session, so it is built again from the settings and models.
+    /// Stops and starts a running session under one lock, so it is built again from the settings
+    /// and models. A Stop asked for meanwhile wins.
     fn reopen(&self) -> Result<()> {
-        let running = lock(&self.session).is_some();
-        if !running {
+        let mut session = lock(&self.session);
+        if session.is_none() {
             return Ok(());
         }
-        self.stop();
-        self.start()
+        let stops = self.stops_asked.load(SeqCst);
+        let stop_asked = || self.stops_asked.load(SeqCst) != stops;
+        self.stop_locked(&mut session);
+        let started = if stop_asked() {
+            Ok(())
+        } else {
+            self.start_locked(&mut session)
+        };
+        if stop_asked() {
+            self.stop_locked(&mut session);
+        }
+        drop(session);
+        self.remember_heard_language();
+        started
     }
 
     pub fn stop(&self) {
-        {
-            let mut session = lock(&self.session);
-            if let Some(s) = session.take() {
-                self.set_status(Status::Stopping);
-                s.stop();
-            }
-            self.set_status(Status::Idle);
-        }
+        self.stops_asked.fetch_add(1, SeqCst);
+        self.stop_locked(&mut lock(&self.session));
         self.remember_heard_language();
+    }
+
+    fn stop_locked(&self, session: &mut Option<Session>) {
+        if let Some(s) = session.take() {
+            self.set_status(Status::Stopping);
+            s.stop();
+        }
+        self.set_status(Status::Idle);
     }
 
     /// Next time Auto starts in it. Outside the session lock, which `update` takes.
@@ -304,10 +325,14 @@ impl Engine {
 
     pub fn toggle(&self) {
         // Starting can wait on a permission dialog; presses made meanwhile must not pile up.
+        // A reopen under way hears such a press as Stop.
         let running = match self.session.try_lock() {
             Ok(s) => s.is_some(),
             Err(TryLockError::Poisoned(e)) => e.into_inner().is_some(),
-            Err(TryLockError::WouldBlock) => return,
+            Err(TryLockError::WouldBlock) => {
+                self.stops_asked.fetch_add(1, SeqCst);
+                return;
+            }
         };
         if running {
             self.stop();
