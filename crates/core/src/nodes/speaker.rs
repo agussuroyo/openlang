@@ -333,7 +333,7 @@ impl Listener {
             frame: Duration::from_secs_f32(overlap.frame_seconds()),
             overlap,
             embedder: embedder.open()?,
-            voices: Voices::new(),
+            voices: Voices::default(),
             enrollments: Enrollments::default(),
             heard: Vec::new(),
             active: Vec::new(),
