@@ -355,7 +355,11 @@ impl GraphBuilder {
             .zip(&queues)
             .map(|((slot, out), queue)| {
                 let queue = queue.clone();
-                std::thread::spawn(move || run(slot.node, out, &queue))
+                let name = slot.node.name();
+                (
+                    name,
+                    std::thread::spawn(move || run(slot.node, out, &queue)),
+                )
             })
             .collect();
         Ok(Graph {
@@ -396,7 +400,8 @@ fn run(mut node: Box<dyn Node>, out: Emitter, queue: &Queue) {
 pub struct Graph {
     input: Emitter,
     queues: Vec<Arc<Queue>>,
-    threads: Vec<JoinHandle<()>>,
+    /// Each node's name and thread.
+    threads: Vec<(String, JoinHandle<()>)>,
     cancelled: Arc<AtomicBool>,
     closed: bool,
 }
@@ -412,21 +417,26 @@ impl Graph {
     }
 
     /// Like `finish`, but a node that does not return in time is left behind and its output
-    /// discarded. Returns false when that happened.
-    pub fn finish_within(mut self, limit: Duration) -> bool {
+    /// discarded. Returns the names of the nodes left behind.
+    pub fn finish_within(mut self, limit: Duration) -> Vec<String> {
         self.closed = true;
         self.input.close();
         let deadline = Instant::now() + limit;
-        while Instant::now() < deadline && !self.threads.iter().all(JoinHandle::is_finished) {
+        let running = |threads: &[(String, JoinHandle<()>)]| {
+            threads.iter().any(|(_, thread)| !thread.is_finished())
+        };
+        while Instant::now() < deadline && running(&self.threads) {
             std::thread::sleep(Duration::from_millis(10));
         }
-        let clean = self.threads.iter().all(JoinHandle::is_finished);
-        if !clean {
+        let (finished, left): (Vec<_>, Vec<_>) = std::mem::take(&mut self.threads)
+            .into_iter()
+            .partition(|(_, thread)| thread.is_finished());
+        if !left.is_empty() {
             self.wake_cancelled();
-            self.threads.retain(JoinHandle::is_finished);
         }
+        self.threads = finished;
         self.close();
-        clean
+        left.into_iter().map(|(name, _)| name).collect()
     }
 
     fn wake_cancelled(&self) {
@@ -448,8 +458,8 @@ impl Graph {
         if !std::mem::replace(&mut self.closed, true) {
             self.input.close();
         }
-        for t in self.threads.drain(..) {
-            let _ = t.join();
+        for (_, thread) in self.threads.drain(..) {
+            let _ = thread.join();
         }
     }
 }

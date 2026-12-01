@@ -573,7 +573,7 @@ fn a_stuck_provider_cannot_block_stop() {
     g.root(Box::new(Stuck)).unwrap();
     let graph = g.start(Arc::new(|_, _| {})).unwrap();
     let t = Instant::now();
-    assert!(!graph.finish_within(Duration::from_millis(200)));
+    assert_eq!(graph.finish_within(Duration::from_millis(200)), ["stuck"]);
     assert!(t.elapsed() < Duration::from_secs(1));
 }
 

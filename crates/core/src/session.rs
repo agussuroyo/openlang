@@ -354,11 +354,15 @@ impl Session {
 
     /// Waits for the last spoken words to be translated and delivered, but never longer than
     /// `STOP_LIMIT` per source.
-    pub fn stop(self) {
+    pub fn stop(mut self) {
         self.stop.store(true, SeqCst);
-        for lane in self.lanes {
-            let _ = lane.pump.join();
-            lane.graph.finish_within(STOP_LIMIT);
+        for lane in std::mem::take(&mut self.lanes) {
+            if lane.pump.join().is_err() {
+                self.failed("source", "audio pump panicked");
+            }
+            for node in lane.graph.finish_within(STOP_LIMIT) {
+                self.failed(&node, "did not finish in time; its last words are lost");
+            }
         }
         broadcast(
             &self.sinks,
@@ -367,6 +371,14 @@ impl Session {
                 ended_at_unix_ms: unix_ms(),
             },
         );
+    }
+
+    fn failed(&self, node: &str, why: &str) {
+        let body = EventBody::Failed {
+            node: node.into(),
+            error: Error::Graph(why.into()),
+        };
+        broadcast(&self.sinks, self.id, body);
     }
 }
 
