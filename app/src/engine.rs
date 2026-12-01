@@ -1,5 +1,7 @@
 //! Owns the running session and tells the windows what it is doing.
 
+mod settings_store;
+
 use std::{
     cell::Cell,
     sync::{
@@ -24,6 +26,7 @@ use crate::{
     settings::{Settings, SettingsFile},
     windows::{self, Floating, SessionWindows},
 };
+use settings_store::SettingsStore;
 
 pub type Shared = Arc<Engine>;
 
@@ -72,11 +75,7 @@ pub enum DownloadTarget {
 pub struct Engine {
     pub registry: Registry,
     pub secrets: Box<dyn SecretStore>,
-    file: SettingsFile,
-    settings: Mutex<Settings>,
-    /// Held while a change is read, saved and announced, so a change built on what it read can never
-    /// undo another made meanwhile, and windows hear changes in the order they were made.
-    writing: Mutex<()>,
+    settings: Arc<SettingsStore>,
     status: Mutex<Status>,
     /// Held while starting or stopping, so the two never overlap.
     session: Mutex<Option<Session>>,
@@ -96,8 +95,6 @@ pub struct Engine {
     speakers_paused: Mutex<Option<f32>>,
     /// Set when the running session went without speakers because their models were missing.
     speakers_waiting: AtomicBool,
-    /// Whether the history writer saves lines; follows the settings without a restart.
-    saving_history: Arc<AtomicBool>,
     /// The history file of the running session's conversation.
     history_file: Mutex<Option<u64>>,
 }
@@ -129,15 +126,11 @@ impl Engine {
         secrets: Box<dyn SecretStore>,
         history: history::Store,
     ) -> Self {
-        let settings = file.load(&registry);
-        let saving_history = Arc::new(AtomicBool::new(settings.history.save));
-        let settings = Mutex::new(settings);
+        let settings = Arc::new(SettingsStore::load(file, &registry));
         Self {
             registry,
             secrets,
-            file,
             settings,
-            writing: Mutex::new(()),
             status: Mutex::new(Status::Idle),
             session: Mutex::new(None),
             stops_asked: AtomicU64::new(0),
@@ -149,13 +142,12 @@ impl Engine {
             speakers_halt: HaltFlag::default(),
             speakers_paused: Mutex::new(None),
             speakers_waiting: AtomicBool::new(false),
-            saving_history,
             history_file: Mutex::new(None),
         }
     }
 
     pub fn settings(&self) -> Settings {
-        lock(&self.settings).clone()
+        self.settings.get()
     }
 
     pub fn status(&self) -> Status {
@@ -227,11 +219,12 @@ impl Engine {
             Arc::new(HeardLanguage(self.heard.clone())),
         ];
         let file = self.history_file();
+        let settings = self.settings.clone();
         sinks.push(Arc::new(history::writer(
             &self.app,
             self.history.clone(),
             file,
-            self.saving_history.clone(),
+            move || settings.read(|s| s.history.save),
         )));
         Session::start(&self.registry, &plan, sinks, &[])
     }
@@ -493,8 +486,8 @@ impl Engine {
     /// shortcut may need that thread while another change waits here.
     pub fn update(&self, change: impl FnOnce(&mut Settings)) -> Result<()> {
         let (old, new) = {
-            let _writing = lock(&self.writing);
-            let old = self.settings();
+            let writing = self.settings.write();
+            let old = writing.current();
             let mut new = old.clone();
             change(&mut new);
             if new == old {
@@ -504,15 +497,13 @@ impl Engine {
             if rekey {
                 hotkey::replace(&self.app, Some(&old.hotkey), &new.hotkey)?;
             }
-            if let Err(e) = self.file.save(&new) {
+            if let Err(e) = writing.save(&new) {
                 // The shortcut in use must stay the one the settings name.
                 if rekey {
                     let _ = hotkey::replace(&self.app, Some(&new.hotkey), &old.hotkey);
                 }
                 return Err(e);
             }
-            *lock(&self.settings) = new.clone();
-            self.saving_history.store(new.history.save, SeqCst);
             let _ = self.app.emit("settings", &new);
             (old, new)
         };
