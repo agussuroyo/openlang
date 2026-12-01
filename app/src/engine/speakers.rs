@@ -101,16 +101,22 @@ impl SpeakerDownload {
         }
     }
 
-    /// The download thread ended with `fetched`, at `reached` of the whole.
-    pub fn finished(&self, fetched: &Result<()>, reached: f32) {
+    /// The download thread ended with `fetched`, at `reached` of the whole. A Cancel asked while
+    /// it was pausing returns the level whose download the caller starts again to throw it away.
+    pub fn finished(&self, fetched: &Result<()>, reached: f32) -> Option<Speakers> {
         let mut state = self.state();
-        *state = match (*state, fetched) {
-            (State::Fetching(level), Err(Error::Paused(_))) => State::Paused {
-                level,
-                progress: reached,
-            },
-            _ => State::Idle,
+        let (State::Fetching(level), Err(Error::Paused(_))) = (*state, fetched) else {
+            *state = State::Idle;
+            return None;
         };
+        if self.halt.get() == Some(Halt::Cancel) {
+            return Some(level);
+        }
+        *state = State::Paused {
+            level,
+            progress: reached,
+        };
+        None
     }
 
     /// Notes whether the session about to open goes without speakers while `missing` checks
@@ -125,6 +131,11 @@ impl SpeakerDownload {
 
     pub fn is_waiting(&self) -> bool {
         self.waiting.load(SeqCst)
+    }
+
+    /// The session that went without speakers ended, so their arrival reopens nothing.
+    pub fn stop_waiting(&self) {
+        self.waiting.store(false, SeqCst);
     }
 }
 
@@ -181,6 +192,17 @@ mod tests {
         assert_eq!(d.halt_flag().get(), Some(Halt::Cancel));
         d.finished(&Err(Error::Cancelled("speakers".into())), 0.0);
         assert_eq!(d.when_missing(Speakers::Labels), Missing::Fetch);
+    }
+
+    #[test]
+    fn a_cancel_while_pausing_still_throws_the_part_away() {
+        let d = SpeakerDownload::default();
+        d.when_missing(Speakers::Separate);
+        d.halt(Halt::Pause);
+        d.halt(Halt::Cancel);
+        assert_eq!(d.finished(&paused(), 0.4), Some(Speakers::Separate));
+        assert!(d.is_fetching());
+        assert_eq!(d.halt_flag().get(), Some(Halt::Cancel));
     }
 
     #[test]

@@ -447,6 +447,7 @@ impl Engine {
         if let Some(s) = running.session.take() {
             self.set_status(Status::Stopping);
             s.stop();
+            self.speakers.stop_waiting();
         }
         self.set_status(Status::Idle);
     }
@@ -500,7 +501,10 @@ impl Engine {
                 model.ensure(&Job::default(), part)
             })
         });
-        self.speakers.finished(&fetched, shown.get());
+        if let Some(level) = self.speakers.finished(&fetched, shown.get()) {
+            self.spawn_speaker_download(level);
+            return;
+        }
         match fetched {
             Ok(()) => {
                 self.show_download(None);
