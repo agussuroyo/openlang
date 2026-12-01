@@ -6,7 +6,6 @@
 @theme inline {
   --color-card: var(--card);
   --color-surface: var(--surface);
-  --color-object: var(--object);
   --color-fill-1: var(--fill-1);
   --color-fill-2: var(--fill-2);
   --color-fill-3: var(--fill-3);
@@ -21,7 +20,6 @@
   --font-sans: var(--font);
   --radius-row: 12px;
   --radius-control: 8px;
-  --shadow-float: var(--float);
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
 }
 
