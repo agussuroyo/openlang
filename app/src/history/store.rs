@@ -54,7 +54,7 @@ impl Store {
 
     /// Only names this store made are accepted, so an id can never point outside its folder.
     fn path(&self, id: &str) -> Result<PathBuf> {
-        if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
+        if !is_id(id) {
             return Err(Error::Config(format!("no saved session named {id:?}")));
         }
         Ok(self.dir.join(format!("{id}.{EXTENSION}")))
@@ -134,7 +134,20 @@ impl Store {
     }
 
     pub fn delete_all(&self) -> Result<()> {
-        self.ids()?.iter().try_for_each(|(id, _)| self.delete(id))
+        self.delete_each(self.ids()?.iter().map(|(id, _)| id.as_str()))
+    }
+
+    /// Goes on past a file that cannot be deleted; returns the first error.
+    fn delete_each<'a>(&self, ids: impl Iterator<Item = &'a str>) -> Result<()> {
+        let mut first = Ok(());
+        for id in ids {
+            if let Err(e) = self.delete(id)
+                && first.is_ok()
+            {
+                first = Err(e);
+            }
+        }
+        first
     }
 
     /// Writes a text export of one session into `dir`; returns where it went.
@@ -149,11 +162,15 @@ impl Store {
     pub fn keep_days(&self, days: u32, now_ms: u64) -> Result<()> {
         let keep = DAY.as_millis() as u64 * u64::from(days);
         let oldest = now_ms.saturating_sub(keep);
-        self.ids()?
-            .iter()
-            .filter(|(_, started_at)| *started_at < oldest)
-            .try_for_each(|(id, _)| self.delete(id))
+        let ids = self.ids()?;
+        let old = ids.iter().filter(|(_, started_at)| *started_at < oldest);
+        self.delete_each(old.map(|(id, _)| id.as_str()))
     }
+}
+
+/// Only digits, so `+5` or `05x` never name a session.
+fn is_id(id: &str) -> bool {
+    !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// The start time a history file is named after, or `None` for any other file.
@@ -162,6 +179,9 @@ fn started(path: &Path) -> Option<(String, u64)> {
         return None;
     }
     let id = path.file_stem()?.to_str()?;
+    if !is_id(id) {
+        return None;
+    }
     Some((id.to_owned(), id.parse().ok()?))
 }
 
@@ -240,6 +260,21 @@ mod tests {
         let s = store("ids");
         assert!(s.read("../settings").is_err());
         assert!(s.delete("").is_err());
+    }
+
+    #[test]
+    fn only_digit_names_are_sessions_and_one_stuck_file_stops_nothing() {
+        let s = store("names");
+        s.append(5, &entry(5, "Hello")).unwrap();
+        fs::write(s.dir.join("+6.jsonl"), "").unwrap();
+        fs::create_dir(s.dir.join("7.jsonl")).unwrap();
+        s.append(8, &entry(8, "Bye")).unwrap();
+        let ids: Vec<_> = s.sessions().unwrap().into_iter().map(|x| x.id).collect();
+        assert_eq!(ids, ["8", "7", "5"]);
+        assert!(s.delete_all().is_err());
+        let left: Vec<_> = s.sessions().unwrap().into_iter().map(|x| x.id).collect();
+        assert_eq!(left, ["7"]);
+        fs::remove_dir_all(&s.dir).unwrap();
     }
 
     #[test]
