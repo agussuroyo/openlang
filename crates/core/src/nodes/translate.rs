@@ -108,7 +108,6 @@ impl TranslatorChain {
                 }
             }
         }
-        // Start from the preferred provider again next time.
         self.active = 0;
         Err(last)
     }
@@ -143,7 +142,6 @@ fn retry_preferred_at(failure: &Error) -> Instant {
     Instant::now() + RETRY_PREFERRED
 }
 
-/// Online translators get unfinished speech less often.
 fn partial_interval(planned: Duration, online: bool) -> Duration {
     if online {
         return planned.max(NETWORK_PARTIAL_INTERVAL);

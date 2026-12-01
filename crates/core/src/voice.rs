@@ -17,7 +17,6 @@ const QUIET: f32 = 0.35;
 /// Quieter than this is never speech, whatever the noise floor.
 const FLOOR: f32 = 0.004;
 
-/// Root mean square.
 pub fn level(samples: &[f32]) -> f32 {
     if samples.is_empty() {
         return 0.0;

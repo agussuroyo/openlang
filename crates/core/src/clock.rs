@@ -44,7 +44,6 @@ impl Clock {
         Instant::now()
     }
 
-    /// Runs `work` on a thread of its own.
     pub(crate) fn spawn(&self, work: impl FnOnce() + Send + 'static) {
         #[cfg(test)]
         let running = self.manual.as_ref().map(manual::Running::new);

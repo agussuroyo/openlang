@@ -81,7 +81,6 @@ impl Timeline {
             .map(|(s, _)| s)
     }
 
-    /// Drops what ended before `before`.
     pub fn forget(&mut self, before: Duration) {
         self.runs.retain(|r| r.to > before);
     }

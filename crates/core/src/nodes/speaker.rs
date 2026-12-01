@@ -267,7 +267,6 @@ struct Stretch {
     speaker: Speaker,
 }
 
-/// How much of `from..to` lies inside `stretch`.
 fn inside(stretch: &Stretch, from: Duration, to: Duration) -> Duration {
     stretch.to.min(to).saturating_sub(stretch.from.max(from))
 }

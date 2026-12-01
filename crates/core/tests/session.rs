@@ -178,7 +178,7 @@ impl TransformFactory for Passthrough {
     }
 }
 
-/// Stands in for a future history module: an in-memory recorder.
+/// Keeps every event in memory, as the history of the app does on disk.
 #[derive(Default)]
 struct Recorder(Mutex<Vec<SessionEvent>>);
 impl EventSink for Recorder {

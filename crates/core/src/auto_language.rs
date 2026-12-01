@@ -117,7 +117,6 @@ impl<T: Copy> Votes<T> {
         Verdict::Switch(found.language.clone(), first)
     }
 
-    /// A new language is gathering answers.
     pub fn pending(&self) -> bool {
         self.candidate.is_some()
     }

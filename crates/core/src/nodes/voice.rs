@@ -108,7 +108,6 @@ impl Marker {
         self.mark(heard)
     }
 
-    /// Every frame still waiting.
     pub(super) fn flush(&mut self) -> Vec<Arc<AudioChunk>> {
         let heard = self.framer.flush();
         self.mark(heard)

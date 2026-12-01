@@ -161,7 +161,6 @@ pub struct Emitter {
 }
 
 impl Emitter {
-    /// Sends on the first output.
     pub fn emit(&self, packet: Packet) {
         self.emit_on(0, packet);
     }
