@@ -1,8 +1,9 @@
 // Morph island. Width is stiffer than height, so a change lands sideways first, then drops.
 import { clamp, num, register, spring, tune, tuning, wake } from '../shared/motion';
+import type { Status } from '../shared/types';
 
-export type View =
-  'idle' | 'starting' | 'stopping' | 'listening' | 'panel' | 'preparing' | 'paused' | 'error';
+/** One shape per status, and the panel opened from listening. A new status needs a size and content. */
+export type View = Status['state'] | 'panel';
 
 const SIZE: Record<View, [number, number]> = {
   idle: [120, 36],

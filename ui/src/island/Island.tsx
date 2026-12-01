@@ -1,18 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { Icon, type IconName } from '../shared/icons';
+import { clamp, num } from '../shared/motion';
 import { explain, short, usePlatform, type Explained } from '../shared/platform';
-import { num } from '../shared/motion';
 import { isLive } from '../shared/status';
 import { commands } from '../shared/tauri';
-import type {
-  AppError,
-  Download,
-  DownloadTarget,
-  Edge,
-  SessionEvent,
-  Settings,
-  Status,
-} from '../shared/types';
+import type { Download, DownloadTarget, Edge, SessionEvent, Settings, Status } from '../shared/types';
 import { useDrag } from '../shared/useDrag';
 import { useTauriEvents } from '../shared/useTauriEvents';
 import { soundBars, type SoundBars } from './bars';
@@ -24,7 +16,19 @@ const COLLAPSE = 5000; // ms the panel stays open
 const PROMPT_HINT = 5000; // ms before "Starting" points at the macOS dialog
 const FETCH_QUIET = 8000; // ms without model_missing that means the model arrived
 
-const LISTENING = 'Listening';
+/** Runs a command on a press; a failure shows on the island. */
+type Run = (command: () => Promise<unknown>) => () => void;
+
+/** What the panel says about the session while it listens. */
+type Note = 'listening' | 'silent' | 'fetching';
+
+/** A dismissed error leaves nothing running, so the island looks idle until the next status. */
+function viewOf(status: Status, problem: Explained | null, panel: boolean): View {
+  if (problem) return 'error';
+  if (status.state === 'error') return 'idle';
+  if (panel && isLive(status)) return 'panel';
+  return status.state;
+}
 
 export function Island() {
   const { isMac, privacy } = usePlatform();
@@ -35,12 +39,12 @@ export function Island() {
 
   const [settings, setSettings] = useState<Settings | null>(null);
   const [status, setStatus] = useState<Status>({ state: 'idle' });
-  const [view, setView] = useState<View>('idle');
+  const [panel, setPanel] = useState(false);
   const [problem, setProblem] = useState<Explained | null>(null);
-  const [note, setNote] = useState(LISTENING);
+  const [note, setNote] = useState<Note>('listening');
   const [download, setDownload] = useState<Download | null>(null);
-  // The status still starting after a while, when the macOS dialog is the likely wait.
-  const [slowStart, setSlowStart] = useState<Status | null>(null);
+  // Still starting after a while, when the macOS dialog is the likely wait.
+  const [slowStart, setSlowStart] = useState(false);
   const [startedAt, setStartedAt] = useState(0);
   const timers = useRef({ collapse: 0, fetching: 0 });
   const listening = useRef(false);
@@ -87,7 +91,9 @@ export function Island() {
     };
   }, []);
 
-  const startText = slowStart === status ? 'Check the macOS prompt' : 'Starting';
+  const view = viewOf(status, problem, panel);
+  const live = isLive(status);
+  const startText = slowStart ? 'Check the macOS prompt' : 'Starting';
   // A failed download is only a note: captions go on without that model.
   const downloading = download !== null && !download.error && !download.paused;
   const canHalt = status.state === 'preparing' && status.can_halt;
@@ -102,15 +108,10 @@ export function Island() {
   const mode = settings?.island_mode;
   useEffect(() => {
     if (!mode) return;
-    const busy =
-      problem !== null ||
-      state === 'preparing' ||
-      state === 'paused' ||
-      state === 'starting' ||
-      state === 'error';
-    const on = busy || mode === 'always' || (mode === 'hide_listening' && state !== 'listening');
+    const busy = problem !== null || state === 'preparing' || state === 'paused' || state === 'starting';
+    const on = busy || mode === 'always' || (mode === 'hide_listening' && !live);
     void commands.setVisible('island', on);
-  }, [problem, state, mode]);
+  }, [problem, state, live, mode]);
 
   useEffect(() => {
     document.body.dataset.bars = settings?.sound_bars ? 'on' : 'off';
@@ -120,48 +121,51 @@ export function Island() {
   useEffect(() => {
     if (status.state !== 'starting' || !isMac) return;
     const hint = setTimeout(() => {
-      setSlowStart(status);
+      setSlowStart(true);
     }, PROMPT_HINT);
     return () => {
       clearTimeout(hint);
     };
   }, [status, isMac]);
 
-  function fail(error: AppError) {
+  function fail(error: unknown) {
     setProblem(explain(error));
-    setView('error');
+    setPanel(false);
   }
 
+  // A command that fails shows its error on the island.
+  const run: Run = (command) => () => {
+    command().catch(fail);
+  };
+
   function applyStatus(next: Status) {
-    const live = isLive(next);
-    if (live && !listening.current) {
+    const nowLive = isLive(next);
+    if (nowLive && !listening.current) {
       setStartedAt(Date.now());
-      setNote(LISTENING);
+      setNote('listening');
       // A failure of an earlier session is old news; a new one arrives as its own event.
       setDownload((last) => (last?.error ? null : last));
     }
-    listening.current = live;
+    listening.current = nowLive;
     setStatus(next);
-    if (!live) bars.current?.reset();
-    setProblem(null);
-    if (next.state === 'error') fail(next.error);
-    else setView(next.state);
+    setSlowStart(false);
+    setPanel(false);
+    if (!nowLive) bars.current?.reset();
+    setProblem(next.state === 'error' ? explain(next.error) : null);
   }
 
-  // Silence on macOS is usually a missing permission; elsewhere nothing asks, so it is the device.
-  const silentNote = isMac ? 'No sound yet. Check permission.' : 'No sound yet. Check the output device.';
   function onSession({ body }: SessionEvent) {
     if (body.type === 'level') {
       if (settings?.sound_bars) bars.current?.set(body.data.origin, body.data.level);
     } else if (body.type === 'silent') {
-      setNote(body.data.silent ? silentNote : LISTENING);
-    } else if (body.type === 'failed' && body.data.error.code === 'model_missing' && state === 'listening') {
+      setNote(body.data.silent ? 'silent' : 'listening');
+    } else if (body.type === 'failed' && body.data.error.code === 'model_missing' && live) {
       // A newly heard language fetches its model while captions go on. Each sentence reports it
       // again until the model is there, so a quiet while means it arrived.
-      setNote('Getting the model for this language');
+      setNote('fetching');
       clearTimeout(timers.current.fetching);
       timers.current.fetching = setTimeout(() => {
-        setNote(LISTENING);
+        setNote('listening');
       }, FETCH_QUIET);
     } else if (body.type === 'failed') {
       fail(body.data.error);
@@ -188,128 +192,137 @@ export function Island() {
   );
 
   const openPanel = () => {
-    setView('panel');
+    setPanel(true);
     clearTimeout(timers.current.collapse);
     timers.current.collapse = setTimeout(() => {
-      setView((v) => (v === 'panel' ? 'listening' : v));
+      setPanel(false);
     }, COLLAPSE);
   };
   const dismiss = () => {
     setProblem(null);
-    const back = state === 'error' ? 'idle' : state;
-    if (state === 'error') setStatus({ state: 'idle' });
-    setView(back);
   };
-  const openSettings = () => void commands.showSettings();
-  const openHistory = () => void commands.showHistory();
+  const openSettings = run(commands.showSettings);
+  const openHistory = run(commands.showHistory);
 
   // The system's privacy page when it has one for this capture, otherwise Settings.
   const origin = problem?.origin;
   const allow = origin !== undefined && privacy.includes(origin);
-  const act = () => {
-    void (allow ? commands.openPrivacy(origin) : commands.showSettings()).catch(() => undefined);
-  };
+  const act = run(() => (allow ? commands.openPrivacy(origin) : commands.showSettings()));
 
   const fetching = status.state === 'preparing' || status.state === 'paused';
-  const progress = fetching ? Math.max(0, Math.min(1, status.progress)) : 0;
+  const progress = fetching ? clamp(status.progress, 0, 1) : 0;
   const model = fetching ? status.name : '';
-  const downloaded = download ? Math.max(0, Math.min(1, download.progress)) : 0;
+  const downloaded = download ? clamp(download.progress, 0, 1) : 0;
+  // Silence on macOS is usually a missing permission; elsewhere nothing asks, so it is the device.
+  const notes: Record<Note, string> = {
+    listening: 'Listening',
+    silent: isMac ? 'No sound yet. Check permission.' : 'No sound yet. Check the output device.',
+    fetching: 'Getting the model for this language',
+  };
   // A note about the session itself, such as no sound yet, matters more than the speaker model.
-  const showsDownload = download !== null && note === LISTENING;
+  const showsDownload = download !== null && note === 'listening';
   const controlsDownload = showsDownload && !download.error;
-  const panelNote = showsDownload ? downloadNote(download) : note;
+  const panelNote = showsDownload ? downloadNote(download) : notes[note];
 
+  // Every view has its content here, so a new status does not compile until it gets one.
+  const contents: Record<View, { className?: string; body: ReactNode }> = {
+    idle: {
+      className: 'gap-1.5 pl-2',
+      body: (
+        <>
+          <b className="mr-0.5">{pair}</b>
+          <IconButton label="History" icon="history" onClick={openHistory} />
+          <IconButton label="Settings" icon="settings" onClick={openSettings} />
+          <IconButton label="Start" icon="start" main onClick={run(commands.start)} />
+        </>
+      ),
+    },
+    starting: { body: <span className="text-text-2">{startText}</span> },
+    stopping: { body: <span className="text-text-2">Stopping</span> },
+    listening: {
+      body: (
+        <button
+          className="flex h-7 min-w-26 items-center gap-2 px-2"
+          onClick={openPanel}
+          aria-label="Open controls"
+        >
+          <span ref={barsRoot} className="bars" aria-hidden="true">
+            <i />
+            <i />
+            <i />
+          </span>
+          {downloading && <Ring progress={downloaded} small />}
+          <b>{pair}</b>
+          {live && <Clock key={startedAt} since={startedAt} />}
+        </button>
+      ),
+    },
+    panel: {
+      className: 'min-w-[286px]',
+      body: (
+        <>
+          <Text title={pair} detail={panelNote} amount={controlsDownload ? percent(downloaded) : undefined} />
+          {controlsDownload && <DownloadControls target="speakers" paused={download.paused} run={run} />}
+          <IconButton label="History" icon="history" onClick={openHistory} />
+          <IconButton label="Settings" icon="settings" onClick={openSettings} />
+          <IconButton label="Stop" icon="stop" main onClick={run(commands.stop)} />
+        </>
+      ),
+    },
+    preparing: {
+      className: 'min-w-[224px]',
+      body: (
+        <>
+          <Ring progress={progress} />
+          <Text title="Downloading model" detail={model} />
+          {/* The island is a live region: a percent that moves every 1 % is not read out each time. */}
+          <span className="font-semibold text-live tabular-nums" aria-live="off">
+            {percent(progress)}
+          </span>
+          {canHalt && <DownloadControls target="start" paused={false} run={run} />}
+        </>
+      ),
+    },
+    paused: {
+      className: 'min-w-[224px]',
+      body: (
+        <>
+          <Ring progress={progress} />
+          <Text title="Download paused" detail={model} />
+          <span className="font-semibold text-text-2 tabular-nums" aria-live="off">
+            {percent(progress)}
+          </span>
+          <DownloadControls target="start" paused run={run} />
+        </>
+      ),
+    },
+    error: {
+      className: 'w-[320px]',
+      body: (
+        <>
+          <Text title={problem?.title ?? ''} detail={problem?.detail ?? ''} warn />
+          <button className="btn main" onClick={act}>
+            {allow ? 'Allow' : 'Settings'}
+          </button>
+          <IconButton label="Close" icon="close" onClick={dismiss} />
+        </>
+      ),
+    },
+  };
+
+  // All contents stay in the DOM, so they cross-fade and can be measured.
   return (
     <div ref={island} className="island" role="status" aria-live="polite">
-      <Content name="idle" view={view} className="gap-1.5 pl-2">
-        <b className="mr-0.5">{pair}</b>
-        <IconButton label="History" icon="history" onClick={openHistory} />
-        <IconButton label="Settings" icon="settings" onClick={openSettings} />
-        <IconButton
-          label="Start"
-          icon="start"
-          main
-          onClick={() => void commands.start().catch(() => undefined)}
-        />
-      </Content>
-      <Content name="starting" view={view}>
-        <span className="text-text-2">{startText}</span>
-      </Content>
-      <Content name="stopping" view={view}>
-        <span className="text-text-2">Stopping</span>
-      </Content>
-      <Content
-        name="listening"
-        view={view}
-        as="button"
-        onClick={openPanel}
-        label="Open controls"
-        className="h-7 min-w-26 gap-2 px-2"
-      >
-        <span ref={barsRoot} className="bars" aria-hidden="true">
-          <i />
-          <i />
-          <i />
-        </span>
-        {downloading && <Ring progress={downloaded} small />}
-        <b>{pair}</b>
-        {status.state === 'listening' && <Clock key={startedAt} since={startedAt} />}
-      </Content>
-      <Content name="panel" view={view} className="min-w-[286px]">
-        <Text title={pair} detail={panelNote} amount={controlsDownload ? percent(downloaded) : undefined} />
-        {controlsDownload && <DownloadControls target="speakers" paused={download.paused} />}
-        <IconButton label="History" icon="history" onClick={openHistory} />
-        <IconButton label="Settings" icon="settings" onClick={openSettings} />
-        <IconButton label="Stop" icon="stop" main onClick={() => void commands.stop()} />
-      </Content>
-      <Content name="preparing" view={view} className="min-w-[224px]">
-        <Ring progress={progress} />
-        <Text title="Downloading model" detail={model} />
-        <span className="font-semibold text-live tabular-nums" aria-live="off">
-          {percent(progress)}
-        </span>
-        {canHalt && <DownloadControls target="start" paused={false} />}
-      </Content>
-      <Content name="paused" view={view} className="min-w-[224px]">
-        <Ring progress={progress} />
-        <Text title="Download paused" detail={model} />
-        <span className="font-semibold text-text-2 tabular-nums" aria-live="off">
-          {percent(progress)}
-        </span>
-        <DownloadControls target="start" paused />
-      </Content>
-      <Content name="error" view={view} className="w-[320px]">
-        <Text title={problem?.title ?? ''} detail={problem?.detail ?? ''} warn />
-        <button className="btn main" onClick={act}>
-          {allow ? 'Allow' : 'Settings'}
-        </button>
-        <IconButton label="Close" icon="close" onClick={dismiss} />
-      </Content>
+      {(Object.keys(contents) as View[]).map((name) => (
+        <div
+          key={name}
+          data-s={name}
+          className={`ic ${view === name ? 'on' : ''} ${contents[name].className ?? ''}`}
+        >
+          {contents[name].body}
+        </div>
+      ))}
     </div>
-  );
-}
-
-interface ContentProps {
-  name: View;
-  view: View;
-  className?: string;
-  children: ReactNode;
-  as?: 'div' | 'button';
-  onClick?: () => void;
-  label?: string;
-}
-/** One shape's content. All of them stay in the DOM, so they cross-fade and can be measured. */
-function Content({ name, view, className = '', children, as = 'div', onClick, label }: ContentProps) {
-  const Tag = as;
-  return (
-    <Tag
-      data-s={name}
-      className={`ic ${view === name ? 'on' : ''} ${className}`}
-      onClick={onClick}
-      aria-label={label}
-    >
-      {children}
-    </Tag>
   );
 }
 
@@ -327,8 +340,7 @@ function IconButton(props: { label: string; icon: IconName; main?: boolean; onCl
 }
 
 /** Pause or Resume, and Cancel, for one download. */
-function DownloadControls({ target, paused }: { target: DownloadTarget; paused: boolean }) {
-  const ignore = () => undefined;
+function DownloadControls({ target, paused, run }: { target: DownloadTarget; paused: boolean; run: Run }) {
   return (
     <>
       {paused ? (
@@ -336,20 +348,12 @@ function DownloadControls({ target, paused }: { target: DownloadTarget; paused: 
           label="Resume download"
           icon="start"
           main
-          onClick={() => void commands.resumeDownload(target).catch(ignore)}
+          onClick={run(() => commands.resumeDownload(target))}
         />
       ) : (
-        <IconButton
-          label="Pause download"
-          icon="pause"
-          onClick={() => void commands.pauseDownload(target).catch(ignore)}
-        />
+        <IconButton label="Pause download" icon="pause" onClick={run(() => commands.pauseDownload(target))} />
       )}
-      <IconButton
-        label="Cancel download"
-        icon="close"
-        onClick={() => void commands.cancelDownload(target).catch(ignore)}
-      />
+      <IconButton label="Cancel download" icon="close" onClick={run(() => commands.cancelDownload(target))} />
     </>
   );
 }
@@ -360,7 +364,6 @@ function downloadNote(download: Download): string {
   return `Getting ${download.name}`;
 }
 
-// The island is a live region: a percent that moves every 1 % is not read out each time.
 const percent = (progress: number) => `${Math.round(progress * 100)}%`;
 
 function Text(props: { title: string; detail: string; amount?: string; warn?: boolean }) {
