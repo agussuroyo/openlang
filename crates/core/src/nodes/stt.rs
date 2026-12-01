@@ -35,6 +35,19 @@ struct Segmenter {
 }
 
 impl Segmenter {
+    fn new(origin: Origin, language: String) -> Self {
+        Self {
+            id: SegmentId::new(),
+            revision: 0,
+            origin,
+            language,
+            offset: None,
+            last: String::new(),
+            talk: Timeline::default(),
+            finals: VecDeque::new(),
+        }
+    }
+
     /// An empty final ends the utterance: a shown partial becomes final, otherwise nothing shows.
     fn close(&mut self, u: SttUpdate) -> Option<Transcript> {
         if self.revision == 0 {
@@ -122,16 +135,7 @@ impl SttNode {
             .first()
             .and_then(|(_, j)| j.source.clone())
             .unwrap_or_else(|| "und".into());
-        let segmenter = Segmenter {
-            id: SegmentId::new(),
-            revision: 0,
-            origin,
-            language,
-            offset: None,
-            last: String::new(),
-            talk: Timeline::default(),
-            finals: VecDeque::new(),
-        };
+        let segmenter = Segmenter::new(origin, language);
         Self {
             providers,
             detection,
@@ -291,19 +295,6 @@ impl Node for SttNode {
 mod tests {
     use super::*;
 
-    fn segmenter() -> Segmenter {
-        Segmenter {
-            id: SegmentId::new(),
-            revision: 0,
-            origin: Origin::System,
-            language: "en".into(),
-            offset: Some(Duration::ZERO),
-            last: String::new(),
-            talk: Timeline::default(),
-            finals: VecDeque::new(),
-        }
-    }
-
     fn update(text: &str, from: u64, to: u64) -> SttUpdate {
         SttUpdate {
             text: text.into(),
@@ -327,7 +318,7 @@ mod tests {
 
     #[test]
     fn a_final_is_told_again_once_its_voice_is_known() {
-        let mut s = segmenter();
+        let mut s = Segmenter::new(Origin::System, "en".into());
         let old = s.transcript(update("long ago", 0, 1));
         let first = s.transcript(update("hi", 10, 11));
         assert_eq!(first.segment.speaker, None);

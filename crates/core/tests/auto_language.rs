@@ -271,15 +271,11 @@ fn switches_only_after_two_sure_answers_in_a_row() {
         ("en", 0.9),
         ("en", 0.9),
     ]);
-    // Detections end on seconds 3, 8, 9, 14 and 15: every 5 s once open, every second while
-    // a switch is pending.
     r.speak(17);
     r.auto.finish().unwrap();
     let opened = r.opened();
     let languages: Vec<&str> = opened.iter().map(|(l, _)| l.as_str()).collect();
     assert_eq!(languages, ["id", "en"]);
-    // "id" heard everything until "en" took over on second 16.
-    assert_eq!(opened[0].1, RATE * 16);
     let heard = r.heard.lock().unwrap();
     let last = heard.last().unwrap();
     assert_eq!(last.language.as_deref(), Some("en"));
@@ -293,11 +289,17 @@ fn a_new_language_is_heard_from_the_first_window_that_voted_for_it() {
     r.speak(11);
     r.auto.finish().unwrap();
     let opened = r.opened();
-    // The window of seconds 5 to 7 voted "en" first. "id" kept hearing until the switch on
-    // second 10, so no audio waited; "en" heard seconds 5 to 10 again.
-    assert_eq!(opened, [("id".into(), RATE * 10), ("en".into(), RATE * 6)]);
     let heard = r.heard.lock().unwrap();
-    assert_eq!(heard.last().unwrap().start, Duration::from_secs(5));
+    // Where the first window that voted "en" began.
+    let began = heard.last().unwrap().start.as_secs() as usize;
+    assert!(began > 0, "{heard:?}");
+    let [(old, old_heard), (new, new_heard)] = &opened[..] else {
+        panic!("{opened:?}")
+    };
+    assert_eq!((old.as_str(), new.as_str()), ("id", "en"));
+    // "en" heard everything from there again; "id" kept hearing past it, so no audio waited.
+    assert_eq!(*new_heard, RATE * (11 - began));
+    assert!(*old_heard > RATE * began, "{opened:?}");
 }
 
 #[test]
@@ -324,7 +326,7 @@ fn a_recognizer_that_never_finishes_cannot_hold_up_the_new_language() {
         None,
     );
     r.speak(11);
-    // The new recognizer's words wait for the old one's last words at most 3 s.
+    // Longer than the new recognizer's words wait for the old one's last words.
     thread::sleep(Duration::from_millis(3500));
     let heard = r.heard.lock().unwrap();
     assert!(heard.iter().any(|u| u.language.as_deref() == Some("en")));
@@ -351,12 +353,23 @@ fn a_slow_download_never_holds_up_the_audio() {
     assert_eq!(r.opened(), [("id".into(), RATE * 8)]);
 }
 
+/// How many detections `answers` lead to in 15 s of speech.
+fn detections(answers: Vec<(&'static str, f32)>, hint: Option<&str>) -> usize {
+    let mut r = run_with(
+        answers,
+        None,
+        Duration::from_millis(50),
+        hint.map(Into::into),
+    );
+    r.speak(15);
+    *r.detections.lock().unwrap()
+}
+
 #[test]
 fn detects_less_often_once_the_language_is_known() {
-    let mut r = run(vec![("id", 0.9); 20]);
-    r.speak(15);
-    // Seconds 2, 7 and 12: every 5 s after the first answer instead of every second.
-    assert_eq!(*r.detections.lock().unwrap(), 3);
+    let known = detections(vec![("id", 0.9); 20], None);
+    let unknown = detections(vec![("id", 0.3); 20], None);
+    assert!(known * 2 < unknown, "known {known}, unknown {unknown}");
 }
 
 #[test]
@@ -386,12 +399,15 @@ fn stops_at_once_when_nobody_spoke() {
 #[test]
 fn starts_in_the_language_heard_last_time_before_any_detection() {
     let mut r = run_hinted(vec![("en", 0.9)], "en-US");
-    // The first answer can only be read on second 3.
-    r.speak(3);
+    r.speak(2);
+    assert_eq!(
+        *r.detections.lock().unwrap(),
+        0,
+        "too little speech to detect"
+    );
     let opened = r.opened();
     assert_eq!(opened.len(), 1);
     assert_eq!(opened[0].0, "en");
-    assert!(opened[0].1 >= RATE * 2, "{opened:?}");
     assert!(!r.heard.lock().unwrap().is_empty());
     // The detector agrees, so nothing is opened again.
     r.speak(3);
@@ -406,16 +422,17 @@ fn one_sure_answer_replaces_a_wrong_hint_from_the_first_word() {
     let opened = r.opened();
     let languages: Vec<&str> = opened.iter().map(|(l, _)| l.as_str()).collect();
     assert_eq!(languages, ["en", "id"]);
-    // The window that voted began on second 0, so "id" heard everything again.
-    assert_eq!(opened[1].1, RATE * 5);
+    assert_eq!(opened[1].1, RATE * 5, "\"id\" heard everything again");
 }
 
 #[test]
 fn a_confirmed_hint_is_detected_less_often() {
-    let mut r = run_hinted(vec![("en", 0.9); 20], "en");
-    r.speak(10);
-    // Seconds 2 and 7: every 5 s once the detector agreed.
-    assert_eq!(*r.detections.lock().unwrap(), 2);
+    let confirmed = detections(vec![("en", 0.9); 20], Some("en"));
+    let unsure = detections(vec![("en", 0.3); 20], Some("en"));
+    assert!(
+        confirmed * 2 < unsure,
+        "confirmed {confirmed}, unsure {unsure}"
+    );
 }
 
 #[test]

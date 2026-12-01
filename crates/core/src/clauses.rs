@@ -266,14 +266,22 @@ mod tests {
 
     #[test]
     fn only_the_latest_segments_are_kept() {
+        let asked = RefCell::new(0);
+        let count = |s: &str| {
+            *asked.borrow_mut() += 1;
+            Ok(s.to_owned())
+        };
         let c = Clauses::default();
         let ids: Vec<_> = (0..=SEGMENTS_KEPT).map(|_| SegmentId::new()).collect();
         for id in &ids {
-            c.translate(*id, "Hi.", "id", false, |s| Ok(s.to_owned()))
-                .unwrap();
+            c.translate(*id, "Hi.", "id", false, count).unwrap();
         }
-        assert_eq!(c.get(ids[0], "Hi."), None);
-        assert_eq!(c.get(ids[SEGMENTS_KEPT], "Hi.").as_deref(), Some("Hi."));
+        *asked.borrow_mut() = 0;
+        c.translate(ids[SEGMENTS_KEPT], "Hi.", "id", false, count)
+            .unwrap();
+        assert_eq!(*asked.borrow(), 0, "the newest segment is known");
+        c.translate(ids[0], "Hi.", "id", false, count).unwrap();
+        assert_eq!(*asked.borrow(), 1, "the oldest segment was forgotten");
     }
 
     #[test]

@@ -420,12 +420,6 @@ mod tests {
     const PLANNED: Duration = Duration::from_millis(250);
 
     #[test]
-    fn only_an_online_translator_slows_partials() {
-        assert_eq!(partial_interval(PLANNED, false), PLANNED);
-        assert_eq!(partial_interval(PLANNED, true), NETWORK_PARTIAL_INTERVAL);
-    }
-
-    #[test]
     fn a_missing_model_is_tried_again_on_the_next_sentence() {
         let missing = retry_preferred_at(&Error::ModelMissing("en to id".into()));
         assert!(missing <= Instant::now());

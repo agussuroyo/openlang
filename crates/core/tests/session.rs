@@ -1569,7 +1569,7 @@ fn a_second_voice_at_once_gets_its_own_lane_from_where_it_began() {
 }
 
 #[test]
-fn separation_too_slow_for_real_time_stops_once_and_captions_go_on() {
+fn separation_too_slow_for_real_time_is_reported_at_most_once_and_captions_go_on() {
     let slow = Slow {
         overlap: Duration::ZERO,
         separator: Duration::from_millis(1600),
