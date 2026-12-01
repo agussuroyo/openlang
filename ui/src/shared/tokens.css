@@ -42,16 +42,11 @@
   --warn: #ffb340;
   /* Depth: a window that floats over other apps. Small, so it stays sharp on white. */
   --float: 0 0 0 1px rgb(255 255 255 / 0.06), 0 2px 8px rgb(0 0 0 / 0.35);
-  /* Subtitles: white text with a thin sharp outline, so it reads over any video.
-     A wide soft blur looks like a grey smudge on white backgrounds. */
+  /* Subtitles: white text with a thin even outline, so it reads over any video.
+     A stroke drawn under the letters, not offset copies, which left jagged edges on white. */
   --screen: #202326;
-  --sub-edge: 0.06em;
-  --sub-ink: rgb(0 0 0 / 0.9);
-  --sub-shadow:
-    calc(var(--sub-edge) * -1) calc(var(--sub-edge) * -1) 0 var(--sub-ink),
-    var(--sub-edge) calc(var(--sub-edge) * -1) 0 var(--sub-ink),
-    calc(var(--sub-edge) * -1) var(--sub-edge) 0 var(--sub-ink),
-    var(--sub-edge) var(--sub-edge) 0 var(--sub-ink), 0 0.05em 0.12em rgb(0 0 0 / 0.5);
+  --sub-stroke: 0.12em rgb(0 0 0 / 0.85);
+  --sub-shadow: 0 0.03em 0.08em rgb(0 0 0 / 0.45);
   /* Tint over the system blur behind subtitles (windows::backdrop), so white text holds on white video.
      Linux has no system blur; the tint alone is the panel there. Radius matches windows::BACKDROP_RADIUS. */
   --backdrop: rgb(0 0 0 / 0.25);
@@ -105,4 +100,11 @@
     outline: 2px solid var(--text);
     outline-offset: 2px;
   }
+}
+
+/* The subtitle outline, shared by the caption and the Settings preview. */
+@utility subtitle-ink {
+  -webkit-text-stroke: var(--sub-stroke);
+  paint-order: stroke fill;
+  text-shadow: var(--sub-shadow);
 }

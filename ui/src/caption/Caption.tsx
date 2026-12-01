@@ -141,7 +141,7 @@ export function Caption() {
   );
 
   return (
-    <main ref={main} className="subtitle quiet">
+    <main ref={main} className="subtitle quiet subtitle-ink">
       <TurnSlots />
       <TurnSlots />
     </main>

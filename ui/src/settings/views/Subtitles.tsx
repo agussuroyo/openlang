@@ -68,7 +68,7 @@ function Preview(props: { size: number; show: SubtitleShow; backdrop: boolean; s
       className="sticky top-0 z-10 flex aspect-16/6 items-end justify-center rounded-row bg-screen p-4"
     >
       <div
-        className={`flex flex-col items-start gap-[.5em] rounded-(--backdrop-radius) p-1.5 text-start leading-[1.3] font-semibold text-white [text-shadow:var(--sub-shadow)] ${props.backdrop ? 'bg-(--backdrop)' : ''}`}
+        className={`flex flex-col items-start gap-[.5em] rounded-(--backdrop-radius) p-1.5 text-start leading-[1.3] font-semibold text-white subtitle-ink ${props.backdrop ? 'bg-(--backdrop)' : ''}`}
         style={{ fontSize: `${props.size}px` }}
       >
         {turns.map((turn, i) => (
