@@ -1,11 +1,7 @@
 //! Two macOS voices, four turns and one 3 s overlap, heard as fast as possible.
 #![cfg(target_os = "macos")]
 
-use std::{
-    ops::Range,
-    sync::{Arc, OnceLock},
-    time::Instant,
-};
+use std::{ops::Range, sync::OnceLock, time::Instant};
 
 use openlang_contract::{make_ready, speak};
 use openlang_core::{
@@ -18,6 +14,7 @@ const GAP: usize = RATE * 3 / 10;
 const OVERLAP: usize = 3 * RATE;
 
 /// Each voice alone, on the same timeline as the mix.
+#[cfg_attr(not(separates), allow(dead_code))]
 struct Talk {
     samantha: Vec<f32>,
     daniel: Vec<f32>,
@@ -98,7 +95,9 @@ fn fixture() -> &'static Fixture {
         let job = Job::default();
         make_ready(registry.overlap.as_deref().unwrap(), &job);
         make_ready(registry.embedder.as_deref().unwrap(), &job);
-        make_ready(registry.separator.as_deref().unwrap(), &job);
+        if let Some(separator) = registry.separator.as_deref() {
+            make_ready(separator, &job);
+        }
         Fixture {
             registry,
             talk: talk(),
@@ -177,51 +176,57 @@ fn overlap_is_heard() {
     assert_eq!(frames[0].len(), OVERLAP_SPEAKERS);
 }
 
-/// Scale-invariant signal to distortion ratio in dB.
-fn si_sdr(estimate: &[f32], reference: &[f32]) -> f32 {
-    let dot: f32 = estimate.iter().zip(reference).map(|(e, r)| e * r).sum();
-    let power: f32 = reference.iter().map(|r| r * r).sum();
-    let scale = dot / power;
-    let target: f32 = reference.iter().map(|r| (scale * r).powi(2)).sum();
-    let noise: f32 = estimate
-        .iter()
-        .zip(reference)
-        .map(|(e, r)| (e - scale * r).powi(2))
-        .sum();
-    10.0 * (target / noise).log10()
-}
+/// Intel Macs have no separator: `separates` comes from this crate's build.rs.
+#[cfg(separates)]
+mod separation {
+    use super::*;
 
-fn lift(f: &Fixture, enrollment: Range<usize>, source: &[f32], name: &str) {
-    let separator: Arc<_> = f.registry.separator.clone().unwrap();
-    let started = Instant::now();
-    let mut session = separator.open(&source[enrollment]).unwrap();
-    report(&format!("{name} learnt"), started, RATE);
-    let started = Instant::now();
-    let mut out = Vec::with_capacity(f.talk.mix.len());
-    for chunk in f.talk.mix.chunks(512) {
-        out.extend(session.extract(chunk).unwrap());
-    }
-    report(&format!("{name} lifted"), started, f.talk.mix.len());
-    let late = session.delay();
-    let both = f.talk.both.clone();
-    let before = si_sdr(&f.talk.mix[both.clone()], &source[both.clone()]);
-    let after = si_sdr(&out[both.start + late..both.end + late], &source[both]);
-    println!("{name} in the overlap: mix {before:.1} dB, lifted {after:.1} dB");
-    assert!(after - before >= 10.0, "{name}: {before} to {after}");
-}
-
-#[test]
-fn separation_lifts_each_voice() {
-    let f = fixture();
-    let first = |voice| {
-        f.talk
-            .turns
+    /// Scale-invariant signal to distortion ratio in dB.
+    fn si_sdr(estimate: &[f32], reference: &[f32]) -> f32 {
+        let dot: f32 = estimate.iter().zip(reference).map(|(e, r)| e * r).sum();
+        let power: f32 = reference.iter().map(|r| r * r).sum();
+        let scale = dot / power;
+        let target: f32 = reference.iter().map(|r| (scale * r).powi(2)).sum();
+        let noise: f32 = estimate
             .iter()
-            .find(|(v, _)| *v == voice)
-            .unwrap()
-            .1
-            .clone()
-    };
-    lift(f, first("Samantha"), &f.talk.samantha, "Samantha");
-    lift(f, first("Daniel"), &f.talk.daniel, "Daniel");
+            .zip(reference)
+            .map(|(e, r)| (e - scale * r).powi(2))
+            .sum();
+        10.0 * (target / noise).log10()
+    }
+
+    fn lift(f: &Fixture, enrollment: Range<usize>, source: &[f32], name: &str) {
+        let separator = f.registry.separator.clone().unwrap();
+        let started = Instant::now();
+        let mut session = separator.open(&source[enrollment]).unwrap();
+        report(&format!("{name} learnt"), started, RATE);
+        let started = Instant::now();
+        let mut out = Vec::with_capacity(f.talk.mix.len());
+        for chunk in f.talk.mix.chunks(512) {
+            out.extend(session.extract(chunk).unwrap());
+        }
+        report(&format!("{name} lifted"), started, f.talk.mix.len());
+        let late = session.delay();
+        let both = f.talk.both.clone();
+        let before = si_sdr(&f.talk.mix[both.clone()], &source[both.clone()]);
+        let after = si_sdr(&out[both.start + late..both.end + late], &source[both]);
+        println!("{name} in the overlap: mix {before:.1} dB, lifted {after:.1} dB");
+        assert!(after - before >= 10.0, "{name}: {before} to {after}");
+    }
+
+    #[test]
+    fn separation_lifts_each_voice() {
+        let f = fixture();
+        let first = |voice| {
+            f.talk
+                .turns
+                .iter()
+                .find(|(v, _)| *v == voice)
+                .unwrap()
+                .1
+                .clone()
+        };
+        lift(f, first("Samantha"), &f.talk.samantha, "Samantha");
+        lift(f, first("Daniel"), &f.talk.daniel, "Daniel");
+    }
 }
