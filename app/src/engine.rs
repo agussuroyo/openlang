@@ -529,7 +529,7 @@ impl Engine {
     /// Changes the settings from their current value. Never call it on the main thread: replacing the
     /// shortcut may need that thread while another change waits here.
     pub fn update(&self, change: impl FnOnce(&mut Settings)) -> Result<()> {
-        let (old, new) = {
+        let (changes, new) = {
             let writing = self.settings.write();
             let old = writing.current();
             let mut new = old.clone();
@@ -537,27 +537,27 @@ impl Engine {
             if new == old {
                 return Ok(());
             }
-            let rekey = old.hotkey != new.hotkey;
-            if rekey {
+            let changes = old.changes(&new);
+            if changes.hotkey {
                 hotkey::replace(&self.app, Some(&old.hotkey), &new.hotkey)?;
             }
             if let Err(e) = writing.save(&new) {
                 // The shortcut in use must stay the one the settings name.
-                if rekey {
+                if changes.hotkey {
                     let _ = hotkey::replace(&self.app, Some(&new.hotkey), &old.hotkey);
                 }
                 return Err(e);
             }
             let _ = self.app.emit("settings", &new);
-            (old, new)
+            (changes, new)
         };
         // Outside the lock, placing windows may wait for the main thread; it reads the newest settings.
         windows::arrange(&self.app, &self.settings());
         // Each call adds or removes a native view, so only when the switch moved.
-        if old.subtitle.backdrop != new.subtitle.backdrop {
+        if changes.backdrop {
             windows::backdrop(&self.app, new.subtitle.backdrop);
         }
-        if old.pipeline_differs(&new) {
+        if changes.pipeline {
             self.reopen()?;
         }
         Ok(())

@@ -218,26 +218,86 @@ impl Settings {
         }
     }
 
-    /// True when a running session has to restart to honour the change.
-    pub fn pipeline_differs(&self, other: &Self) -> bool {
-        let look = |s: &Self| {
-            let d = Self::default();
-            Self {
-                heard_language: d.heard_language,
-                subtitle: d.subtitle,
-                click_through: d.click_through,
-                caption_place: d.caption_place,
-                caption_size: d.caption_size,
-                island_place: d.island_place,
-                island_mode: d.island_mode,
-                sound_bars: d.sound_bars,
-                hotkey: d.hotkey,
-                // Keeping is read at app start, saving by the history writer of each line.
-                history: d.history,
-                ..s.clone()
-            }
-        };
-        look(self) != look(other)
+    /// What changing to `new` asks for. Every field is named, so a new one must choose here.
+    pub fn changes(&self, new: &Self) -> Changes {
+        let Self {
+            sources,
+            source_language,
+            heard_language: _,
+            target_language,
+            stt,
+            translators,
+            options,
+            allow_network,
+            subtitle,
+            click_through: _,
+            caption_place: _,
+            caption_size: _,
+            island_place: _,
+            island_mode: _,
+            sound_bars: _,
+            hotkey,
+            speakers,
+            // Keeping is read at app start, saving by the history writer of each line.
+            history: _,
+        } = self;
+        Changes {
+            pipeline: *sources != new.sources
+                || *source_language != new.source_language
+                || *target_language != new.target_language
+                || *stt != new.stt
+                || *translators != new.translators
+                || *options != new.options
+                || *allow_network != new.allow_network
+                || *speakers != new.speakers,
+            hotkey: *hotkey != new.hotkey,
+            backdrop: subtitle.backdrop != new.subtitle.backdrop,
+        }
+    }
+
+    /// What the Settings window `sent`, except what the windows and the session own: a copy the
+    /// window read earlier never moves the windows back or forgets the language heard.
+    pub fn edited(&self, sent: Self) -> Self {
+        let Self {
+            sources,
+            source_language,
+            heard_language: _,
+            target_language,
+            stt,
+            translators,
+            options,
+            allow_network,
+            subtitle,
+            click_through,
+            caption_place: _,
+            caption_size: _,
+            island_place: _,
+            island_mode,
+            sound_bars,
+            hotkey,
+            speakers,
+            history,
+        } = sent;
+        Self {
+            sources,
+            source_language,
+            heard_language: self.heard_language.clone(),
+            target_language,
+            stt,
+            translators,
+            options,
+            allow_network,
+            subtitle,
+            click_through,
+            caption_place: self.caption_place.clone(),
+            caption_size: self.caption_size,
+            island_place: self.island_place.clone(),
+            island_mode,
+            sound_bars,
+            hotkey,
+            speakers,
+            history,
+        }
     }
 
     pub fn plan(&self, r: &Registry, secrets: &dyn SecretStore) -> Result<Plan> {
@@ -277,6 +337,16 @@ impl Settings {
         }
         Ok(options)
     }
+}
+
+/// What a settings change asks of the running app, beyond placing the windows again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Changes {
+    /// A running session has to restart to honour it.
+    pub pipeline: bool,
+    pub hotkey: bool,
+    /// The blur behind the caption was switched on or off.
+    pub backdrop: bool,
 }
 
 pub fn secret_key(provider: &str, field: &str) -> String {
@@ -412,7 +482,7 @@ mod tests {
     fn settings_survive_a_round_trip_and_drop_missing_modules() {
         let path = temp("round-trip");
         let file = SettingsFile(path.clone());
-        let registry = crate::modules::registry(&std::env::temp_dir());
+        let registry = Registry::default();
         let saved = Settings {
             target_language: "ja".into(),
             stt: vec!["gone".into()],
@@ -422,7 +492,7 @@ mod tests {
         let written = fs::read_to_string(&path).unwrap();
         let loaded = file.load(&registry);
         fs::remove_file(path).unwrap();
-        assert!(written.contains(r#""version": 3"#));
+        assert!(written.contains(&format!(r#""version": {SCHEMA}"#)));
         assert_eq!(loaded.target_language, "ja");
         assert!(!loaded.stt.contains(&"gone".into()));
     }
@@ -470,7 +540,7 @@ mod tests {
         let path = temp("broken");
         let backup = path.with_extension("json.bak");
         fs::write(&path, b"{ not json").unwrap();
-        let registry = crate::modules::registry(&std::env::temp_dir());
+        let registry = Registry::default();
         let loaded = SettingsFile(path.clone()).load(&registry);
         let kept = fs::read(&backup).unwrap();
         fs::remove_file(backup).unwrap();
@@ -480,52 +550,72 @@ mod tests {
     }
 
     #[test]
-    fn appearance_changes_do_not_restart_the_session() {
+    fn only_pipeline_fields_restart_the_session() {
         let a = Settings::default();
-        assert!(!a.pipeline_differs(&Settings {
-            subtitle: SubtitleStyle {
-                text_size: 40,
-                ..SubtitleStyle::default()
+        let changed = |edit: fn(&mut Settings)| {
+            let mut b = a.clone();
+            edit(&mut b);
+            assert_ne!(a, b, "the edit must change something");
+            a.changes(&b)
+        };
+        let restarts: [fn(&mut Settings); 8] = [
+            |s| s.sources = vec!["mic".into()],
+            |s| s.source_language = Some("en".into()),
+            |s| s.target_language = "ja".into(),
+            |s| s.stt = vec!["whisper".into()],
+            |s| s.translators = vec!["bergamot".into()],
+            |s| {
+                s.options.insert("whisper".into(), Options::new());
             },
-            ..a.clone()
-        }));
-        assert!(!a.pipeline_differs(&Settings {
-            sound_bars: false,
-            ..a.clone()
-        }));
-        assert!(!a.pipeline_differs(&Settings {
-            hotkey: "Ctrl+Alt+KeyT".into(),
-            ..a.clone()
-        }));
-        assert!(a.pipeline_differs(&Settings {
-            target_language: "ja".into(),
-            ..a.clone()
-        }));
+            |s| s.allow_network = true,
+            |s| s.speakers = Speakers::Off,
+        ];
+        for edit in restarts {
+            assert!(changed(edit).pipeline);
+        }
+        let keeps: [fn(&mut Settings); 13] = [
+            |s| s.heard_language = Some("en".into()),
+            |s| s.subtitle.text_size = 40,
+            |s| s.subtitle.backdrop = false,
+            |s| s.click_through = true,
+            |s| s.caption_place = Place::preset(Edge::Start, Edge::Start),
+            |s| s.caption_size = (600.0, 90.0),
+            |s| s.island_place = Place::preset(Edge::Start, Edge::Start),
+            |s| s.island_mode = IslandMode::Problems,
+            |s| s.sound_bars = false,
+            |s| s.hotkey = "Ctrl+Alt+KeyT".into(),
+            |s| s.history.save = false,
+            |s| s.history.keep_days = 7,
+            |s| s.subtitle.color = "#ffcc00".into(),
+        ];
+        for edit in keeps {
+            assert!(!changed(edit).pipeline);
+        }
+        assert!(changed(|s| s.hotkey = "Ctrl+Alt+KeyT".into()).hotkey);
+        assert!(changed(|s| s.subtitle.backdrop = false).backdrop);
+        assert!(!changed(|s| s.subtitle.text_size = 40).backdrop);
     }
 
     #[test]
-    fn history_changes_do_not_restart_the_session() {
-        let a = Settings::default();
-        let keep = |keep_days| HistorySettings {
-            keep_days,
-            ..a.history
+    fn an_edit_keeps_what_the_windows_and_session_own() {
+        let now = Settings {
+            heard_language: Some("en".into()),
+            caption_size: (600.0, 90.0),
+            ..Settings::default()
         };
-        assert!(!a.pipeline_differs(&Settings {
-            history: keep(7),
-            ..a.clone()
-        }));
-        assert!(!a.pipeline_differs(&Settings {
-            history: HistorySettings {
-                save: false,
-                ..a.history
-            },
-            ..a.clone()
-        }));
+        let sent = Settings {
+            target_language: "ja".into(),
+            ..Settings::default()
+        };
+        let edited = now.edited(sent);
+        assert_eq!(edited.target_language, "ja");
+        assert_eq!(edited.heard_language, now.heard_language);
+        assert_eq!(edited.caption_size, now.caption_size);
     }
 
     #[test]
     fn an_unusable_hotkey_falls_back_to_the_default() {
-        let registry = crate::modules::registry(&std::env::temp_dir());
+        let registry = Registry::default();
         let fitted = Settings {
             hotkey: "KeyL".into(),
             ..Settings::default()
@@ -536,8 +626,7 @@ mod tests {
 
     #[test]
     fn separate_voices_become_labels_without_a_separator() {
-        let mut registry = crate::modules::registry(&std::env::temp_dir());
-        registry.separator = None;
+        let registry = Registry::default();
         let fitted = Settings::default().fit(&registry);
         assert_eq!(fitted.speakers, Speakers::Labels);
         let off = Settings {

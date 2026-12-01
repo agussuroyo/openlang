@@ -116,23 +116,10 @@ pub fn current(engine: State<'_, Shared>) -> (Settings, Status) {
     (engine.settings(), engine.status())
 }
 
-/// Where the floating windows sit and how big the caption is belong to the windows themselves, so a
-/// copy the Settings window read earlier never moves them back.
 #[tauri::command]
 pub async fn save(engine: State<'_, Shared>, settings: Settings) -> Result<()> {
     let e = engine.inner().clone();
-    background(move || {
-        e.update(|s| {
-            *s = Settings {
-                caption_place: s.caption_place.clone(),
-                caption_size: s.caption_size,
-                island_place: s.island_place.clone(),
-                heard_language: s.heard_language.clone(),
-                ..settings
-            }
-        })
-    })
-    .await
+    background(move || e.update(|s| *s = s.edited(settings))).await
 }
 
 #[tauri::command]
