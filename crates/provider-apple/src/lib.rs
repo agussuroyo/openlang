@@ -33,12 +33,14 @@ impl Default for AppleSpeech {
     }
 }
 
-fn source(job: &Job) -> Result<&str> {
-    job.source.as_deref().ok_or_else(|| {
-        Error::Language(
-            "Apple Speech cannot detect the language; choose the spoken language".into(),
-        )
-    })
+const SPEECH_NEEDS_SOURCE: &str =
+    "Apple Speech cannot detect the language; choose the spoken language";
+const TRANSLATION_NEEDS_SOURCE: &str = "Apple Translate needs the spoken language";
+
+fn source<'a>(job: &'a Job, missing: &str) -> Result<&'a str> {
+    job.source
+        .as_deref()
+        .ok_or_else(|| Error::Language(missing.into()))
 }
 
 impl Provider for AppleSpeech {
@@ -55,23 +57,26 @@ impl Provider for AppleSpeech {
         }
     }
     fn readiness(&self, job: &Job) -> Readiness {
-        match source(job).map(|tag| (speech::status(tag), tag)) {
-            Ok((Status::Ready, _)) => Readiness::Ready,
-            Ok((Status::Downloadable, _)) => Readiness::NeedsDownload { bytes: None },
-            Ok((Status::Unsupported, tag)) => unsupported(format!("Apple has no model for {tag}")),
-            Err(Error::Language(message)) => unsupported(message),
-            Err(e) => unsupported(e.to_string()),
+        let Some(tag) = job.source.as_deref() else {
+            return unsupported(SPEECH_NEEDS_SOURCE);
+        };
+        match speech::status(tag) {
+            Status::Ready => Readiness::Ready,
+            Status::Downloadable => Readiness::NeedsDownload { bytes: None },
+            Status::Unsupported => unsupported(format!("Apple has no model for {tag}")),
         }
     }
     fn prepare(&self, job: &Job, progress: &Progress) -> Result<()> {
-        speech::install(source(job)?, &|done| progress.report(done))
+        let tag = source(job, SPEECH_NEEDS_SOURCE)?;
+        speech::install(tag, &|done| progress.report(done))
     }
 }
 
 impl SpeechToText for AppleSpeech {
     fn open(&self, job: &Job, out: SttOutput) -> Result<Box<dyn SttSession>> {
         self.readiness(job).into_result()?;
-        Ok(Box::new(Speech(speech::Session::open(source(job)?, out)?)))
+        let tag = source(job, SPEECH_NEEDS_SOURCE)?;
+        Ok(Box::new(Speech(speech::Session::open(tag, out)?)))
     }
 }
 
@@ -141,6 +146,8 @@ impl Offers {
     /// fine: translation then runs at the speed of what is installed.
     fn offer(&self, source: &str, target: &str) {
         if self.made().insert((source.to_owned(), target.to_owned())) {
+            // Its error, such as the user saying no, changes nothing: what is installed
+            // afterwards decides (`usable`, and sessions reopening).
             let _ = translation::install(source, target);
             self.finished.fetch_add(1, SeqCst);
         }
@@ -183,7 +190,7 @@ impl Provider for AppleTranslator {
         usable(source, &job.target)
     }
     fn prepare(&self, job: &Job, _: &Progress) -> Result<()> {
-        let source = source(job)?;
+        let source = source(job, TRANSLATION_NEEDS_SOURCE)?;
         self.offers.offer(source, &job.target);
         usable(source, &job.target).into_result()
     }
@@ -191,11 +198,12 @@ impl Provider for AppleTranslator {
 
 impl Translator for AppleTranslator {
     fn open(&self, job: &Job) -> Result<Box<dyn TranslatorSession>> {
-        let (source, target) = (source(job)?.to_owned(), job.target.clone());
+        let source = source(job, TRANSLATION_NEEDS_SOURCE)?.to_owned();
+        let target = job.target.clone();
         self.offers.offer_meanwhile(&source, &target);
         usable(&source, &target).into_result()?;
         Ok(Box::new(Translation {
-            warm: warm_up(&source, &target),
+            warm: Some(warm_up(&source, &target)),
             finished: self.offers.finished.load(SeqCst),
             offers: self.offers.clone(),
             source,
@@ -207,13 +215,13 @@ impl Translator for AppleTranslator {
 
 /// The first translation takes seconds while the system loads its model. Doing it before anyone
 /// speaks keeps the first caption fast.
-fn warm_up(source: &str, target: &str) -> Option<JoinHandle<translation::Session>> {
+fn warm_up(source: &str, target: &str) -> JoinHandle<translation::Session> {
     let mut session = translation::Session::open(source, target);
-    Some(std::thread::spawn(move || {
+    std::thread::spawn(move || {
         // A failure here shows up again, with its message, on the first real sentence.
         let _ = session.translate("OK");
         session
-    }))
+    })
 }
 
 /// Reopens when the spoken language changes, which happens with a detecting recognizer, and
