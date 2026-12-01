@@ -78,7 +78,8 @@ export function Island() {
   }, []);
 
   const startText = slowStart === status ? 'Check the macOS prompt' : 'Starting';
-  const downloading = download !== null;
+  // A failed download is only a note: captions go on without that model.
+  const downloading = download !== null && !download.error;
   const pair = settings ? `${short(settings.source_language)} to ${short(settings.target_language)}` : '';
 
   // Measured after React wrote the text, so a longer pair or message widens the island.
@@ -194,7 +195,7 @@ export function Island() {
   const progress = status.state === 'preparing' ? Math.max(0, Math.min(1, status.progress)) : 0;
   const model = status.state === 'preparing' ? status.name : '';
   const downloaded = download ? Math.max(0, Math.min(1, download.progress)) : 0;
-  const panelNote = download ? `Getting ${download.name}` : note;
+  const panelNote = download ? downloadNote(download) : note;
 
   return (
     <div ref={island} className="island" role="status" aria-live="polite">
@@ -228,12 +229,12 @@ export function Island() {
           <i />
           <i />
         </span>
-        {download && <Ring progress={downloaded} small />}
+        {downloading && <Ring progress={downloaded} small />}
         <b>{pair}</b>
         {status.state === 'listening' && <Clock key={startedAt} since={startedAt} />}
       </Content>
       <Content name="panel" view={view} className="w-[286px]">
-        <Text title={pair} detail={panelNote} amount={download ? percent(downloaded) : undefined} />
+        <Text title={pair} detail={panelNote} amount={downloading ? percent(downloaded) : undefined} />
         <IconButton label="History" icon="history" onClick={openHistory} />
         <IconButton label="Settings" icon="settings" onClick={openSettings} />
         <IconButton label="Stop" icon="stop" main onClick={() => void commands.stop()} />
@@ -296,6 +297,11 @@ function IconButton(props: {
       <Icon name={props.icon} />
     </button>
   );
+}
+
+function downloadNote(download: Download): string {
+  if (download.error) return `No speaker labels: ${explain(download.error).detail}`;
+  return `Getting ${download.name}`;
 }
 
 // The island is a live region: a percent that moves every 1 % is not read out each time.

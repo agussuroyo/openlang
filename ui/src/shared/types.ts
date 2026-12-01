@@ -64,10 +64,11 @@ export type Status =
   | { state: 'stopping' }
   | { state: 'error'; error: AppError };
 
-/** `app/src/engine.rs` `Download`: a model that downloads while captions go on */
+/** `app/src/engine.rs` `Download`: a model that downloads while captions go on, with `error` once it failed */
 export interface Download {
   name: string;
   progress: number;
+  error: AppError | null;
 }
 
 /** `crates/core/src/ports.rs` `Location`, `Descriptor`, `Field`, `FieldKind`, `Readiness`, `Languages` */
