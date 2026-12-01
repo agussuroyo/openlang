@@ -224,6 +224,8 @@ pub trait SeparatorSession: Send {
     fn extract(&mut self, samples: &[f32], voice: &mut Vec<f32>) -> Result<()>;
     /// Samples the voice comes out late; the first ones out are silence.
     fn delay(&self) -> usize;
+    /// The same voice, from no audio heard, able to run at the same time as this one.
+    fn fork(&self) -> Result<Box<dyn SeparatorSession>>;
 }
 
 pub trait Translator: Provider {

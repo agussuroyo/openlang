@@ -1445,6 +1445,14 @@ impl SeparatorSession for ToneSeparatorSession {
     fn delay(&self) -> usize {
         SEPARATOR_DELAY
     }
+
+    fn fork(&self) -> Result<Box<dyn SeparatorSession>> {
+        Ok(Box::new(ToneSeparatorSession {
+            hz: self.hz,
+            slow: self.slow,
+            late: VecDeque::from(vec![0.0; SEPARATOR_DELAY]),
+        }))
+    }
 }
 
 /// When the first words reached the screen.

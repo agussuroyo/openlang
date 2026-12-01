@@ -9,7 +9,7 @@ use openlang_core::Result;
 use ort::{
     environment::Environment,
     session::Session,
-    value::{DynValue, Tensor, TensorRef},
+    value::{DynValue, Shape, Tensor, TensorRef},
 };
 
 use crate::module::failed;
@@ -27,7 +27,8 @@ fn environment() -> Result<&'static Environment> {
 
 pub struct Model {
     enroll: Arc<Mutex<Session>>,
-    chunk: Arc<Mutex<Session>>,
+    /// Two, so the audio kept from before a voice was known is lifted alongside the live audio.
+    chunks: [Arc<Mutex<Session>>; 2],
 }
 
 impl Model {
@@ -44,7 +45,7 @@ impl Model {
         };
         Ok(Self {
             enroll: open(enroll)?,
-            chunk: open(chunk)?,
+            chunks: [open(chunk)?, open(chunk)?],
         })
     }
 
@@ -56,36 +57,62 @@ impl Model {
         let outputs = enroll
             .run(ort::inputs!["enroll" => audio])
             .map_err(failed)?;
-        let voice: Vec<DynValue> = outputs.into_iter().map(|(_, v)| v).collect();
-        let voice = <[DynValue; 3]>::try_from(voice)
+        let voice = outputs
+            .into_iter()
+            .map(|(_, v)| {
+                let (shape, numbers) = v.try_extract_tensor::<f32>().map_err(failed)?;
+                Ok((shape.clone(), numbers.to_vec()))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let voice = <[(Shape, Vec<f32>); 3]>::try_from(voice)
             .map_err(|v| failed(format!("enrollment gave {} outputs", v.len())))?;
-        let zero = || -> Result<DynValue> {
-            let state = Tensor::from_array((STATE, vec![0.0f32; STATE.iter().product()]));
-            Ok(state.map_err(failed)?.into_dyn())
-        };
-        Ok(Runner {
-            chunk: self.chunk.clone(),
-            voice,
-            memory: [zero()?, zero()?],
-        })
+        Runner::new(self.chunks[0].clone(), Arc::new(voice))
+    }
+
+    /// The chunk session other than `chunk`.
+    fn beside(&self, chunk: &Arc<Mutex<Session>>) -> Arc<Mutex<Session>> {
+        let other = usize::from(Arc::ptr_eq(chunk, &self.chunks[0]));
+        self.chunks[other].clone()
     }
 }
 
 const STATE: [usize; 3] = [6, 32, 256];
 
+fn view((shape, numbers): &(Shape, Vec<f32>)) -> Result<TensorRef<'_, f32>> {
+    TensorRef::from_array_view((shape.clone(), numbers.as_slice())).map_err(failed)
+}
+
 /// One learnt voice and the model's memory of the audio heard so far.
 pub struct Runner {
     chunk: Arc<Mutex<Session>>,
-    voice: [DynValue; 3],
+    voice: Arc<[(Shape, Vec<f32>); 3]>,
     memory: [DynValue; 2],
 }
 
 impl Runner {
+    fn new(chunk: Arc<Mutex<Session>>, voice: Arc<[(Shape, Vec<f32>); 3]>) -> Result<Self> {
+        let zero = || -> Result<DynValue> {
+            let state = Tensor::from_array((STATE, vec![0.0f32; STATE.iter().product()]));
+            Ok(state.map_err(failed)?.into_dyn())
+        };
+        Ok(Self {
+            chunk,
+            voice,
+            memory: [zero()?, zero()?],
+        })
+    }
+
+    /// The same voice, from no audio heard, on the other chunk session so both can run at once.
+    pub fn fork(&self, model: &Model) -> Result<Self> {
+        Runner::new(model.beside(&self.chunk), self.voice.clone())
+    }
+
     /// Hears `audio` after what it heard before; adds the voice's frames, one after another, to
     /// `frames`.
     pub fn run(&mut self, audio: &[f32], frames: &mut Vec<f32>) -> Result<()> {
         let wav = TensorRef::from_array_view(([1, audio.len()], audio)).map_err(failed)?;
-        let [enroll, k, v] = &self.voice;
+        let [enroll, k, v] = &*self.voice;
+        let (enroll, k, v) = (view(enroll)?, view(k)?, view(v)?);
         let [h, c] = &self.memory;
         let mut chunk = self.chunk.lock().unwrap_or_else(|e| e.into_inner());
         let outputs = chunk

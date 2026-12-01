@@ -180,6 +180,7 @@ fn overlap_is_heard() {
 #[cfg(separates)]
 mod separation {
     use super::*;
+    use openlang_core::ports::SeparatorSession;
 
     /// Scale-invariant signal to distortion ratio in dB.
     fn si_sdr(estimate: &[f32], reference: &[f32]) -> f32 {
@@ -200,12 +201,26 @@ mod separation {
         let started = Instant::now();
         let mut session = separator.open(&source[enrollment]).unwrap();
         report(&format!("{name} learnt"), started, RATE);
+        // A fork lifts the same voice at the same time, as kept audio is lifted beside live.
+        let mut fork = session.fork().unwrap();
         let started = Instant::now();
-        let mut out = Vec::with_capacity(f.talk.mix.len());
-        for chunk in f.talk.mix.chunks(512) {
-            session.extract(chunk, &mut out).unwrap();
-        }
-        report(&format!("{name} lifted"), started, f.talk.mix.len());
+        let lift_all = |session: &mut Box<dyn SeparatorSession>| {
+            let mut out = Vec::with_capacity(f.talk.mix.len());
+            for chunk in f.talk.mix.chunks(512) {
+                session.extract(chunk, &mut out).unwrap();
+            }
+            out
+        };
+        let (out, forked) = std::thread::scope(|scope| {
+            let forked = scope.spawn(|| lift_all(&mut fork));
+            (lift_all(&mut session), forked.join().unwrap())
+        });
+        report(
+            &format!("{name} lifted twice at once"),
+            started,
+            f.talk.mix.len(),
+        );
+        assert!(out == forked, "{name}: a fork lifts differently");
         let late = session.delay();
         let both = f.talk.both.clone();
         let before = si_sdr(&f.talk.mix[both.clone()], &source[both.clone()]);

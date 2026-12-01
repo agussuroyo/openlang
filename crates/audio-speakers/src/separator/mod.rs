@@ -55,10 +55,13 @@ impl Kind for Separator {
             &Self::FILES[0].path(directory),
             &Self::FILES[1].path(directory),
         )?);
-        let mut warm = Lift::new(&model, &[0.0; ENROLLMENT])?;
-        // Not live lifting: the loading thread keeps its priority.
-        warm.raised = true;
-        warm.extract(&[0.0; 2 * ADVANCE], &mut Vec::new())?;
+        let learnt = Lift::new(&model, &[0.0; ENROLLMENT])?;
+        let fork = Lift::with(learnt.runner.fork(&model)?, &model);
+        for mut warm in [learnt, fork] {
+            // Not live lifting: the loading thread keeps its priority.
+            warm.raised = true;
+            warm.extract(&[0.0; 2 * ADVANCE], &mut Vec::new())?;
+        }
         Ok(model)
     }
 }
@@ -75,8 +78,8 @@ impl VoiceSeparator for Module<Separator> {
 
 struct Lift {
     runner: Runner,
-    /// Kept loaded while this lifts.
-    _model: Arc<Model>,
+    /// Kept loaded while this lifts; a fork runs on its other chunk session.
+    model: Arc<Model>,
     window: Vec<f32>,
     /// The mirrored start and the samples not run yet.
     heard: Vec<f32>,
@@ -94,10 +97,14 @@ struct Lift {
 
 impl Lift {
     fn new(model: &Arc<Model>, target: &[f32]) -> Result<Self> {
+        Ok(Self::with(model.learn(loudest(target)?)?, model))
+    }
+
+    fn with(runner: Runner, model: &Arc<Model>) -> Self {
         let hann = |i: usize| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / FFT as f32).cos();
-        Ok(Self {
-            runner: model.learn(loudest(target)?)?,
-            _model: model.clone(),
+        Self {
+            runner,
+            model: model.clone(),
             window: (0..FFT).map(|i| hann(i).powi(2)).collect(),
             heard: Vec::with_capacity(RUN + ADVANCE),
             started: false,
@@ -107,7 +114,7 @@ impl Lift {
             skip: PAD,
             ready: VecDeque::from(vec![0.0; DELAY]),
             raised: false,
-        })
+        }
     }
 
     fn run(&mut self) -> Result<()> {
@@ -193,5 +200,10 @@ impl SeparatorSession for Lift {
 
     fn delay(&self) -> usize {
         DELAY
+    }
+
+    fn fork(&self) -> Result<Box<dyn SeparatorSession>> {
+        let runner = self.runner.fork(&self.model)?;
+        Ok(Box::new(Lift::with(runner, &self.model)))
     }
 }
