@@ -13,20 +13,22 @@ use crate::{
 
 pub struct Embedder;
 
+const MODEL: File = File {
+    name: "3dspeaker-campplus-zh-en-advanced.onnx",
+    url: "https://huggingface.co/csukuangfj/speaker-embedding-models/resolve/a8055d6daef723a6a4ecf4de233708575bf4994f/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx",
+    bytes: 28_281_165,
+    sha256: "53cab20ba8f2eb2f6e2d89ecc18e88ef3222169b61b4419cbc13666744a4574b",
+};
+
 impl Kind for Embedder {
     const ID: &'static str = "campplus";
     const NAME: &'static str = "Voice prints";
     const SUMMARY: &'static str = "Tells one voice from another, on this computer.";
-    const FILES: &'static [File] = &[File {
-        name: "3dspeaker-campplus-zh-en-advanced.onnx",
-        url: "https://huggingface.co/csukuangfj/speaker-embedding-models/resolve/a8055d6daef723a6a4ecf4de233708575bf4994f/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx",
-        bytes: 28_281_165,
-        sha256: "53cab20ba8f2eb2f6e2d89ecc18e88ef3222169b61b4419cbc13666744a4574b",
-    }];
+    const FILES: &'static [File] = &[MODEL];
     type Loaded = TypedRunnableModel;
 
     fn load(directory: &Path) -> Result<Plan> {
-        let plan = load(&Self::FILES[0].path(directory), &[])?;
+        let plan = load(&MODEL.path(directory), &[])?;
         Embed::new(plan.clone()).embed(&[0.0; SPEECH_RATE])?;
         Ok(plan)
     }

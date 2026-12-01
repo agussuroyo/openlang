@@ -18,20 +18,22 @@ const STEP: usize = 270;
 /// Powerset classes: nobody, each speaker alone, then each pair.
 const CLASSES: [&[usize]; 7] = [&[], &[0], &[1], &[2], &[0, 1], &[0, 2], &[1, 2]];
 
+const MODEL: File = File {
+    name: "pyannote-segmentation-3.0.onnx",
+    url: "https://huggingface.co/csukuangfj/sherpa-onnx-pyannote-segmentation-3-0/resolve/9403a6902bb58e3d5ae8c7e77c3422de279db2e0/model.onnx",
+    bytes: 5_992_913,
+    sha256: "220ad67ca923bef2fa91f2390c786097bf305bceb5e261d4af67b38e938e1079",
+};
+
 impl Kind for Overlap {
     const ID: &'static str = "pyannote-segmentation";
     const NAME: &'static str = "Overlapping voices";
     const SUMMARY: &'static str = "Hears when two people talk at once, on this computer.";
-    const FILES: &'static [File] = &[File {
-        name: "pyannote-segmentation-3.0.onnx",
-        url: "https://huggingface.co/csukuangfj/sherpa-onnx-pyannote-segmentation-3-0/resolve/9403a6902bb58e3d5ae8c7e77c3422de279db2e0/model.onnx",
-        bytes: 5_992_913,
-        sha256: "220ad67ca923bef2fa91f2390c786097bf305bceb5e261d4af67b38e938e1079",
-    }];
+    const FILES: &'static [File] = &[MODEL];
     type Loaded = TypedRunnableModel;
 
     fn load(directory: &Path) -> Result<Plan> {
-        let plan = load(&Self::FILES[0].path(directory), &[&[1, 1, WINDOW]])?;
+        let plan = load(&MODEL.path(directory), &[&[1, 1, WINDOW]])?;
         Listen::new(plan.clone())?.activity(&[0.0; WINDOW])?;
         Ok(plan)
     }

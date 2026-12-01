@@ -82,7 +82,6 @@ impl Fbank {
         }
     }
 
-    /// Frames that fit whole in `samples`.
     pub fn frames(samples: usize) -> usize {
         if samples < LENGTH {
             return 0;
