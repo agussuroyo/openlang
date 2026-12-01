@@ -2,6 +2,7 @@
 
 mod enhance;
 mod sink;
+mod speaker;
 mod stt;
 mod transform;
 mod translate;
@@ -9,6 +10,7 @@ mod voice;
 
 pub use enhance::EnhanceNode;
 pub use sink::SinkNode;
+pub use speaker::SpeakerNode;
 pub use stt::SttNode;
 pub use transform::TransformNode;
 pub use translate::{TranslateNode, primary, same_language, traditional_chinese};
