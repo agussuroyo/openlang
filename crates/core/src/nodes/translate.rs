@@ -263,6 +263,8 @@ pub struct TranslateNode {
     interval: Duration,
     next: Option<Instant>,
     out: Option<Emitter>,
+    /// Opens on the first transcript instead of at start.
+    lazy: bool,
 }
 
 impl TranslateNode {
@@ -281,7 +283,22 @@ impl TranslateNode {
             interval,
             next: None,
             out: None,
+            lazy: false,
         }
+    }
+
+    /// Opens its translators on the first transcript, so a lane that never speaks costs nothing.
+    pub fn lazy(mut self) -> Self {
+        self.lazy = true;
+        self
+    }
+
+    fn open(&mut self) -> Result<()> {
+        self.finals.warm_up();
+        let (chain, clauses) = (self.finals.twin(), self.clauses.clone());
+        let out = started(&self.out)?.clone();
+        self.partials = Some(PartialWorker::start(chain, clauses, out));
+        Ok(())
     }
 
     /// The translation of a final told again with the same words.
@@ -333,13 +350,17 @@ impl Node for TranslateNode {
         self.next
     }
     fn start(&mut self, out: Emitter) -> Result<()> {
-        self.finals.warm_up();
-        let (chain, clauses) = (self.finals.twin(), self.clauses.clone());
-        self.partials = Some(PartialWorker::start(chain, clauses, out.clone()));
         self.out = Some(out);
-        Ok(())
+        if self.lazy {
+            return Ok(());
+        }
+        self.open()
     }
     fn handle(&mut self, packet: Packet) -> Result<()> {
+        if self.lazy && matches!(packet, Packet::Transcript(_)) {
+            self.lazy = false;
+            self.open()?;
+        }
         let (Packet::Transcript(t), Some(partials)) = (packet, &self.partials) else {
             return Ok(());
         };

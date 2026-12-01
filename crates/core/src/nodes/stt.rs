@@ -106,6 +106,9 @@ pub struct SttNode {
     push_failed: bool,
     /// The speaker the recognizer was last told about, and from when.
     told: Option<(Duration, Speaker)>,
+    output: Option<SttOutput>,
+    /// Opens on the first sound instead of at start.
+    lazy: bool,
 }
 
 impl SttNode {
@@ -137,7 +140,16 @@ impl SttNode {
             out: None,
             push_failed: false,
             told: None,
+            output: None,
+            lazy: false,
         }
+    }
+
+    /// Opens on the first sound, so a lane silent until two voices talk at once costs nothing
+    /// before.
+    pub fn lazy(mut self) -> Self {
+        self.lazy = true;
+        self
     }
 
     fn segmenter(&self) -> std::sync::MutexGuard<'_, Segmenter> {
@@ -174,6 +186,29 @@ impl SttNode {
         self.told = Some((from, speaker));
         session.talker(from.saturating_sub(offset), speaker);
         Ok(())
+    }
+
+    /// Tries providers in order until one opens; each failure is reported.
+    fn open_first(&mut self) -> Result<()> {
+        let out = started(&self.out)?.clone();
+        let output = self
+            .output
+            .clone()
+            .ok_or_else(|| Error::Graph("node used before start".into()))?;
+        let mut last = Error::Config("no speech recognizer selected".into());
+        for (provider, job) in &self.providers {
+            match self.open(provider, job, output.clone()) {
+                Ok(session) => {
+                    self.session = Some(session);
+                    return Ok(());
+                }
+                Err(e) => {
+                    out.report(e.clone());
+                    last = e;
+                }
+            }
+        }
+        Err(last)
     }
 
     fn open(
@@ -223,20 +258,11 @@ impl Node for SttNode {
             }
             Err(e) => emit.report(e),
         });
-        let mut last = Error::Config("no speech recognizer selected".into());
-        for (provider, job) in &self.providers {
-            match self.open(provider, job, output.clone()) {
-                Ok(session) => {
-                    self.session = Some(session);
-                    return Ok(());
-                }
-                Err(e) => {
-                    out.report(e.clone());
-                    last = e;
-                }
-            }
+        self.output = Some(output);
+        if self.lazy {
+            return Ok(());
         }
-        Err(last)
+        self.open_first()
     }
     fn handle(&mut self, packet: Packet) -> Result<()> {
         let chunk = match packet {
@@ -244,10 +270,20 @@ impl Node for SttNode {
             Packet::Talkers(said) => return self.hear_talkers(said),
             _ => return Ok(()),
         };
-        self.segmenter().offset.get_or_insert(chunk.at);
+        if self.lazy && chunk.samples.iter().any(|s| *s != 0.0) {
+            self.lazy = false;
+            // Already reported; the lane then stays without a recognizer.
+            let _ = self.open_first();
+        }
         let Some(session) = &mut self.session else {
             return Ok(());
         };
+        // Times from the recognizer start at the first audio it heard.
+        let segmenter = self.segmenter.lock();
+        segmenter
+            .unwrap_or_else(PoisonError::into_inner)
+            .offset
+            .get_or_insert(chunk.at);
         // One bad chunk must not end recognition for the rest of the session.
         match session.push(&chunk) {
             Ok(()) => self.push_failed = false,

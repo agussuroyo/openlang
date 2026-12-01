@@ -68,32 +68,29 @@ struct Speech {
 }
 
 impl Speech {
-    /// Wires recognition, translation and the sinks after `from`. Returns the transcript and
-    /// translation nodes.
+    /// Wires recognition, translation and the sinks after `from`. A `lazy` lane opens its
+    /// recognizer and translators on its first sound. Returns the transcript and translation
+    /// nodes.
     fn lane(
         &self,
         b: &mut GraphBuilder,
         from: Port,
+        lazy: bool,
         origin: Origin,
         sinks: &[Arc<dyn EventSink>],
         session: SessionId,
     ) -> Result<(NodeId, NodeId)> {
-        let transcript = b.add_from(
-            Box::new(SttNode::new(
-                self.stt.clone(),
-                self.detection.clone(),
-                origin,
-            )),
-            &[from],
-        )?;
-        let translation = b.add(
-            Box::new(TranslateNode::new(
-                self.translators.clone(),
-                self.target_language.clone(),
-                self.partial_interval,
-            )),
-            &[transcript],
-        )?;
+        let mut stt = SttNode::new(self.stt.clone(), self.detection.clone(), origin);
+        let mut translate = TranslateNode::new(
+            self.translators.clone(),
+            self.target_language.clone(),
+            self.partial_interval,
+        );
+        if lazy {
+            (stt, translate) = (stt.lazy(), translate.lazy());
+        }
+        let transcript = b.add_from(Box::new(stt), &[from])?;
+        let translation = b.add(Box::new(translate), &[transcript])?;
         for sink in sinks {
             b.add(
                 Box::new(SinkNode::new(sink.clone(), session)),
@@ -258,8 +255,11 @@ impl Session {
             };
             let voice = b.add(Box::new(VoiceNode::new(registry.voice.clone())), &[audio])?;
             let mut lanes = Vec::new();
-            for from in speech_lanes(&mut b, speaker_stage(registry, plan, origin), voice)? {
-                lanes.push(speech.lane(&mut b, from, origin, &session.sinks, session.id)?);
+            let starts = speech_lanes(&mut b, speaker_stage(registry, plan, origin), voice)?;
+            // Lane B is silent until two voices talk at once.
+            for (i, from) in starts.into_iter().enumerate() {
+                let lazy = i > 0;
+                lanes.push(speech.lane(&mut b, from, lazy, origin, &session.sinks, session.id)?);
             }
             let (transcript, translation) = lanes[0];
             let taps = Taps {

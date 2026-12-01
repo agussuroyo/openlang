@@ -1,6 +1,10 @@
 use std::{
     collections::VecDeque,
-    sync::{Arc, Mutex, mpsc},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering::SeqCst},
+        mpsc,
+    },
     time::{Duration, Instant},
 };
 
@@ -1297,10 +1301,12 @@ impl AudioSource for Tape {
 /// Says which tones it heard, as a partial for every chunk and a final when the session ends.
 struct ToneStt {
     base: Base,
+    opened: Arc<AtomicUsize>,
 }
 provider!(ToneStt);
 impl SpeechToText for ToneStt {
     fn open(&self, _: &Job, out: SttOutput) -> Result<Box<dyn SttSession>> {
+        self.opened.fetch_add(1, SeqCst);
         Ok(Box::new(ToneSttSession {
             out,
             one: false,
@@ -1470,6 +1476,7 @@ fn speakers_registry(audio: Vec<f32>, slow: Slow) -> Registry {
     }));
     r.stt.push(Arc::new(ToneStt {
         base: base("tones"),
+        opened: Arc::default(),
     }));
     r.voice = Some(Arc::new(voice(true, usize::MAX)));
     r.overlap = Some(Arc::new(ToneOverlap {
@@ -1584,6 +1591,33 @@ fn separation_too_slow_for_real_time_stops_once_and_captions_go_on() {
     assert_eq!(failed(&rec), ["separate"]);
     let spoken = spoken(&rec);
     assert!(spoken.iter().any(|t| t.text == "one two"), "{spoken:?}");
+}
+
+#[test]
+fn the_second_lane_opens_a_recognizer_only_once_two_voices_talk() {
+    let alone = conversation(&[(0.0, 3.0)], &[], 3.0);
+    for (audio, opened) in [(alone, 1), (two_at_once(), 2)] {
+        let slow = Slow {
+            overlap: Duration::ZERO,
+            separator: Duration::ZERO,
+        };
+        let mut registry = speakers_registry(audio, slow);
+        let opens = Arc::new(AtomicUsize::new(0));
+        registry.stt = vec![Arc::new(ToneStt {
+            base: Base {
+                d: descriptor("tones"),
+                location: Location::OnDevice,
+            },
+            opened: opens.clone(),
+        })];
+        let mut p = plan(&["tones"], &["good"]);
+        p.sources = vec!["recording".into()];
+        p.speakers = Speakers::Separate;
+        let s = Session::start(&registry, &p, vec![], &[]).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        s.stop();
+        assert_eq!(opens.load(SeqCst), opened);
+    }
 }
 
 /// Which sources the session says it tells apart, for `speakers`.
