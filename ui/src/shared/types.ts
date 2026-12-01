@@ -17,7 +17,7 @@ export type Place =
 /** `app/src/windows.rs` `Floating` */
 export type Floating = 'caption' | 'island';
 
-/** `app/src/settings.rs` `SubtitleShow`, `SubtitleStyle`, `IslandMode`, `Settings` */
+/** `app/src/settings.rs` `SubtitleShow`, `SubtitleStyle`, `IslandMode`, `HistorySettings`, `Settings` */
 export type SubtitleShow = 'both' | 'translation' | 'original';
 export interface SubtitleStyle {
   show: SubtitleShow;
@@ -27,6 +27,10 @@ export interface SubtitleStyle {
   backdrop: boolean;
 }
 export type IslandMode = 'always' | 'hide_listening' | 'problems';
+export interface HistorySettings {
+  save: boolean;
+  keep_days: number;
+}
 export interface Settings {
   sources: string[];
   source_language: string | null;
@@ -44,7 +48,12 @@ export interface Settings {
   island_mode: IslandMode;
   sound_bars: boolean;
   hotkey: string;
+  speakers: Speakers;
+  history: HistorySettings;
 }
+
+/** `openlang_core::domain::Speakers` */
+export type Speakers = 'off' | 'labels' | 'separate';
 
 /** `app/src/engine.rs` `Status` */
 export type Status =
@@ -54,6 +63,13 @@ export type Status =
   | { state: 'listening' }
   | { state: 'stopping' }
   | { state: 'error'; error: AppError };
+
+/** `app/src/engine.rs` `Download`: a model that downloads while captions go on, with `error` once it failed */
+export interface Download {
+  name: string;
+  progress: number;
+  error: AppError | null;
+}
 
 /** `crates/core/src/ports.rs` `Location`, `Descriptor`, `Field`, `FieldKind`, `Readiness`, `Languages` */
 export type Location = 'on_device' | 'network';
@@ -98,6 +114,7 @@ export interface Snapshot {
   sources: SourceInfo[];
   stt: ProviderInfo[];
   translators: ProviderInfo[];
+  separates: boolean;
 }
 export type PrivacyPane = 'system_audio' | 'microphone';
 export interface Platform {
@@ -105,11 +122,12 @@ export interface Platform {
   privacy: PrivacyPane[];
 }
 
-/** `crates/core/src/domain.rs` `SessionEvent`, `EventBody` (EVENT_SCHEMA 3). Only the fields the windows read. */
+/** `crates/core/src/domain.rs` `SessionEvent`, `EventBody` (EVENT_SCHEMA 5). Only the fields the windows read. */
 export type Origin = 'system' | 'microphone';
+export type Speaker = { kind: 'you' } | { kind: 'person'; number: number };
 interface Segment {
   id: string;
-  origin: Origin;
+  speaker: Speaker | null;
   is_final: boolean;
 }
 export type EventBody =
@@ -125,4 +143,25 @@ export interface SessionEvent {
   schema: number;
   session: string;
   body: EventBody;
+}
+
+/** `app/src/history/store.rs` `Entry`, `Summary`; `app/src/history/mod.rs` `Saved` */
+export interface HistoryLine {
+  /** Unix milliseconds. */
+  at: number;
+  speaker: Speaker | null;
+  language: string;
+  text: string;
+  translation: string | null;
+}
+export interface HistorySession {
+  id: string;
+  started_at: number;
+  length_ms: number;
+  lines: number;
+  problem: string | null;
+}
+export interface SavedLine {
+  session: string;
+  line: HistoryLine;
 }

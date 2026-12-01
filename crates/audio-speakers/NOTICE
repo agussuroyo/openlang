@@ -1,0 +1,22 @@
+This crate downloads and runs three models. They are not part of this repository.
+
+VoxLock v2, voice separation (onnx/v2/enroll.onnx, onnx/v2/chunk_int8.onnx)
+https://huggingface.co/arbazsiddiqui/voxlock, Apache License 2.0.
+Its NOTICE, as published:
+
+    VoxLock
+    Copyright 2026 Arbaz Siddiqui
+
+    The VoxLock model weights are fine-tuned from the REAL-TSE tfmap_context_causal_100 baseline
+    checkpoint, trained by Ke Zhang and released through the REAL-TSE WeSep project
+    (https://github.com/REAL-TSE/wesep-real-tse). Ke Zhang has confirmed that the inference code
+    he wrote and the parameters he trained are available under Apache-2.0. This notice is
+    attribution only and does not imply endorsement by the REAL-TSE organizers.
+
+3D-Speaker CAM++, voice prints (3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx)
+https://github.com/modelscope/3D-Speaker, Apache License 2.0. ONNX export by sherpa-onnx
+(https://huggingface.co/csukuangfj/speaker-embedding-models).
+
+pyannote segmentation 3.0, overlapping voices
+https://huggingface.co/pyannote/segmentation-3.0, MIT License, Copyright (c) 2022 CNRS.
+ONNX export by sherpa-onnx (https://huggingface.co/csukuangfj/sherpa-onnx-pyannote-segmentation-3-0).

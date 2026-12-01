@@ -5,7 +5,7 @@
 
 use std::collections::VecDeque;
 
-use crate::{Result, domain::AudioFormat, ports::VoiceSession};
+use crate::{Result, domain::SPEECH_RATE, ports::VoiceSession};
 
 /// 32 ms at 16 kHz, the window voice detectors such as Silero work in.
 pub const FRAME: usize = 512;
@@ -16,8 +16,6 @@ pub const SPEAKING: f32 = 0.5;
 pub const QUIET: f32 = 0.35;
 /// Quieter than this is never speech, whatever the noise floor.
 pub const FLOOR: f32 = 0.004;
-
-const RATE: usize = AudioFormat::SPEECH.sample_rate as usize;
 
 /// Root mean square.
 pub fn level(samples: &[f32]) -> f32 {
@@ -31,7 +29,7 @@ pub fn level(samples: &[f32]) -> f32 {
 pub fn has_speech(samples: &[f32]) -> bool {
     let (frames, _) = samples.as_chunks::<FRAME>();
     let loud = frames.iter().filter(|f| level(*f) > FLOOR).count();
-    loud * FRAME >= RATE
+    loud * FRAME >= SPEECH_RATE
 }
 
 /// Whether the latest frame is speech, from each frame's chance of speech.
@@ -51,7 +49,7 @@ impl Speaking {
 
 /// The noise floor rises to the quietest frame of this stretch, so steady sound becomes
 /// background.
-const NOISE_WINDOW: usize = RATE * 3 / 2 / FRAME;
+const NOISE_WINDOW: usize = SPEECH_RATE * 3 / 2 / FRAME;
 
 /// Loud is speech: what stands clearly above a slowly adapting noise floor. It cannot tell a
 /// voice from music, so it serves only when no voice detector can.
@@ -94,6 +92,11 @@ impl VoiceSession for Energy {
     }
     fn flush(&mut self) -> Result<Vec<f32>> {
         Ok(Vec::new())
+    }
+    fn silence(&mut self, frames: usize) {
+        for _ in 0..frames {
+            self.chance(&[0.0; FRAME]);
+        }
     }
 }
 
@@ -150,6 +153,21 @@ impl Framer {
             return Ok(self.answer(chances));
         }
         let chances = self.session.flush()?;
+        Ok(self.answer(chances))
+    }
+
+    /// As `push`, for exact silence, which is never speech: its whole frames are answered 0
+    /// without the session hearing them, once the frames before are answered.
+    pub fn silence(&mut self, samples: &[f32]) -> Result<Vec<Heard>> {
+        if !self.partial.is_empty() || !samples.len().is_multiple_of(FRAME) {
+            return self.push(samples);
+        }
+        let frames = samples.len() / FRAME;
+        self.asked
+            .extend(samples.chunks(FRAME).map(<[f32]>::to_vec));
+        let mut chances = self.session.flush()?;
+        self.session.silence(frames);
+        chances.extend(std::iter::repeat_n(0.0, frames));
         Ok(self.answer(chances))
     }
 
@@ -242,6 +260,27 @@ mod tests {
     }
 
     #[test]
+    fn exact_silence_is_answered_without_the_session_hearing_it() {
+        // Hearing a fourth frame fails.
+        let mut f = Framer::new(Box::new(Late {
+            heard: 0,
+            answered: 0,
+            fail_at: 4,
+        }));
+        let loud = vec![0.3; FRAME * 3];
+        let mut heard = f.push(&loud).unwrap();
+        heard.extend(f.silence(&[0.0; FRAME * 10]).unwrap());
+        let chances: Vec<f32> = heard.iter().map(|(_, c)| *c).collect();
+        assert_eq!(chances, [[0.9; 3].as_slice(), &[0.0; 10]].concat());
+        let samples: Vec<f32> = heard.iter().flat_map(|(s, _)| s.clone()).collect();
+        assert_eq!(samples, [loud, vec![0.0; FRAME * 10]].concat());
+        assert!(
+            f.silence(&[0.0; FRAME + 100]).is_err(),
+            "part of a frame is heard"
+        );
+    }
+
+    #[test]
     fn speaking_holds_between_the_two_thresholds() {
         let mut s = Speaking::default();
         let heard: Vec<bool> = [0.4, 0.6, 0.4, 0.3, 0.4]
@@ -253,8 +292,8 @@ mod tests {
 
     #[test]
     fn speech_needs_one_loud_second() {
-        let voice = |ms: usize| vec![0.3; RATE * ms / 1000];
-        let silence = |ms: usize| vec![0.0005; RATE * ms / 1000];
+        let voice = |ms: usize| vec![0.3; SPEECH_RATE * ms / 1000];
+        let silence = |ms: usize| vec![0.0005; SPEECH_RATE * ms / 1000];
         assert!(has_speech(&[silence(2000), voice(1100)].concat()));
         assert!(!has_speech(&[silence(2000), voice(900)].concat()));
     }

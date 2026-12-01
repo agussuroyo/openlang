@@ -1,5 +1,3 @@
-//! Thin graph nodes around the ports.
-
 use std::{
     collections::VecDeque,
     sync::{
@@ -10,424 +8,14 @@ use std::{
     time::{Duration, Instant},
 };
 
+use super::started;
 use crate::{
     Error, Result,
-    auto_language::{AutoLanguage, Detection, needs_detector},
     clauses::Clauses,
     domain::*,
     graph::{Emitter, Node, QueuePolicy, lock},
     ports::*,
-    voice::{Framer, Heard},
 };
-
-fn started(out: &Option<Emitter>) -> Result<&Emitter> {
-    out.as_ref()
-        .ok_or_else(|| Error::Graph("node used before start".into()))
-}
-
-pub struct TransformNode {
-    transform: Box<dyn AudioTransform>,
-    out: Option<Emitter>,
-}
-
-impl TransformNode {
-    pub fn new(transform: Box<dyn AudioTransform>) -> Self {
-        Self {
-            transform,
-            out: None,
-        }
-    }
-
-    fn send(&self, chunk: Option<AudioChunk>) -> Result<()> {
-        if let Some(c) = chunk {
-            started(&self.out)?.emit(Packet::Audio(Arc::new(c)));
-        }
-        Ok(())
-    }
-}
-
-impl Node for TransformNode {
-    fn name(&self) -> String {
-        "transform".into()
-    }
-    fn accepts(&self) -> &'static [PacketKind] {
-        &[PacketKind::Audio]
-    }
-    fn emits(&self) -> &'static [PacketKind] {
-        &[PacketKind::Audio]
-    }
-    fn start(&mut self, out: Emitter) -> Result<()> {
-        self.out = Some(out);
-        Ok(())
-    }
-    fn handle(&mut self, packet: Packet) -> Result<()> {
-        if let Packet::Audio(chunk) = packet {
-            let converted = self.transform.process(&chunk)?;
-            self.send(converted)?;
-        }
-        Ok(())
-    }
-    fn finish(&mut self) -> Result<()> {
-        let rest = self.transform.flush()?;
-        self.send(rest)
-    }
-}
-
-/// Lifts voices out of music and effects. A failing enhancer is reported once; the audio then
-/// passes as it came.
-pub struct EnhanceNode {
-    enhancer: Arc<dyn Enhancer>,
-    session: Option<Box<dyn EnhanceSession>>,
-    /// Audio given to the session and not returned yet, sent on as it came if the session fails.
-    held: VecDeque<f32>,
-    /// Where the next sample sits in the session.
-    at: Option<Duration>,
-    out: Option<Emitter>,
-}
-
-impl EnhanceNode {
-    pub fn new(enhancer: Arc<dyn Enhancer>) -> Self {
-        Self {
-            enhancer,
-            session: None,
-            held: VecDeque::new(),
-            at: None,
-            out: None,
-        }
-    }
-
-    fn send(&mut self, samples: Vec<f32>) -> Result<()> {
-        if samples.is_empty() {
-            return Ok(());
-        }
-        let format = self.enhancer.format();
-        let at = self.at.unwrap_or_default();
-        self.at = Some(
-            at + Duration::from_secs_f64(samples.len() as f64 / f64::from(format.sample_rate)),
-        );
-        started(&self.out)?.emit(Packet::Audio(Arc::new(AudioChunk {
-            format,
-            samples,
-            at,
-            segment: None,
-            speech: None,
-        })));
-        Ok(())
-    }
-
-    /// The enhanced audio, or after a failure, which is reported once, the audio it still held
-    /// and then all audio as it came.
-    fn lift(
-        &mut self,
-        result: impl FnOnce(&mut dyn EnhanceSession) -> Result<Vec<f32>>,
-        raw: &[f32],
-    ) -> Result<Vec<f32>> {
-        let Some(session) = self.session.as_deref_mut() else {
-            return Ok(raw.to_vec());
-        };
-        self.held.extend(raw);
-        match result(session) {
-            Ok(samples) => {
-                self.held.drain(..samples.len().min(self.held.len()));
-                Ok(samples)
-            }
-            Err(e) => {
-                self.session = None;
-                started(&self.out)?.report(e);
-                Ok(self.held.drain(..).collect())
-            }
-        }
-    }
-}
-
-impl Node for EnhanceNode {
-    fn name(&self) -> String {
-        "enhance".into()
-    }
-    fn accepts(&self) -> &'static [PacketKind] {
-        &[PacketKind::Audio]
-    }
-    fn emits(&self) -> &'static [PacketKind] {
-        &[PacketKind::Audio]
-    }
-    fn start(&mut self, out: Emitter) -> Result<()> {
-        match self.enhancer.open() {
-            Ok(session) => self.session = Some(session),
-            Err(e) => out.report(e),
-        }
-        self.out = Some(out);
-        Ok(())
-    }
-    fn handle(&mut self, packet: Packet) -> Result<()> {
-        if let Packet::Audio(chunk) = packet {
-            self.at.get_or_insert(chunk.at);
-            let samples = self.lift(|s| s.process(&chunk.samples), &chunk.samples)?;
-            self.send(samples)?;
-        }
-        Ok(())
-    }
-    fn finish(&mut self) -> Result<()> {
-        let rest = self.lift(|s| s.flush(), &[])?;
-        self.send(rest)
-    }
-}
-
-/// Marks each frame of speech audio with its chance of speech, for every recognizer after it.
-pub struct VoiceNode {
-    detector: Option<Arc<dyn VoiceDetector>>,
-    framer: Framer,
-    /// Where the next frame sits in the session.
-    at: Option<Duration>,
-    out: Option<Emitter>,
-}
-
-impl VoiceNode {
-    /// Without a detector, loudness decides.
-    pub fn new(detector: Option<Arc<dyn VoiceDetector>>) -> Self {
-        Self {
-            detector,
-            framer: Framer::energy(),
-            at: None,
-            out: None,
-        }
-    }
-
-    fn send(&mut self, heard: Vec<Heard>) -> Result<()> {
-        let out = started(&self.out)?;
-        let rate = f64::from(AudioFormat::SPEECH.sample_rate);
-        for (samples, chance) in heard {
-            let at = self.at.unwrap_or_default();
-            self.at = Some(at + Duration::from_secs_f64(samples.len() as f64 / rate));
-            out.emit(Packet::Audio(Arc::new(AudioChunk {
-                format: AudioFormat::SPEECH,
-                samples,
-                at,
-                segment: None,
-                speech: Some(chance),
-            })));
-        }
-        Ok(())
-    }
-
-    /// A failed detector is reported once; loudness decides for the rest of the session.
-    fn heard(&mut self, result: Result<Vec<Heard>>) -> Result<()> {
-        let heard = match result {
-            Ok(heard) => heard,
-            Err(e) => {
-                started(&self.out)?.report(e);
-                self.framer.fall_back()
-            }
-        };
-        self.send(heard)
-    }
-}
-
-impl Node for VoiceNode {
-    fn name(&self) -> String {
-        "voice".into()
-    }
-    fn accepts(&self) -> &'static [PacketKind] {
-        &[PacketKind::Audio]
-    }
-    fn emits(&self) -> &'static [PacketKind] {
-        &[PacketKind::Audio]
-    }
-    fn start(&mut self, out: Emitter) -> Result<()> {
-        if let Some(detector) = &self.detector {
-            match detector.open() {
-                Ok(session) => self.framer = Framer::new(session),
-                Err(e) => out.report(e),
-            }
-        }
-        self.out = Some(out);
-        Ok(())
-    }
-    fn handle(&mut self, packet: Packet) -> Result<()> {
-        if let Packet::Audio(chunk) = packet {
-            self.at.get_or_insert(chunk.at);
-            let heard = self.framer.push(&chunk.samples);
-            self.heard(heard)?;
-        }
-        Ok(())
-    }
-    fn finish(&mut self) -> Result<()> {
-        let heard = self.framer.flush();
-        self.heard(heard)
-    }
-}
-
-/// Gives provider updates a stable identity, so no provider has to manage segments itself.
-struct Segmenter {
-    id: SegmentId,
-    revision: u32,
-    origin: Origin,
-    language: String,
-    offset: Option<Duration>,
-    /// Text of the last partial, to close the segment when its final comes back empty.
-    last: String,
-}
-
-impl Segmenter {
-    /// An empty final ends the utterance: a shown partial becomes final, otherwise nothing shows.
-    fn close(&mut self, u: SttUpdate) -> Option<Transcript> {
-        if self.revision == 0 {
-            return None;
-        }
-        let text = std::mem::take(&mut self.last);
-        Some(self.transcript(SttUpdate { text, ..u }))
-    }
-
-    fn transcript(&mut self, u: SttUpdate) -> Transcript {
-        let offset = self.offset.unwrap_or_default();
-        let t = Transcript {
-            segment: Segment {
-                id: self.id,
-                revision: self.revision,
-                origin: self.origin,
-                start: offset + u.start,
-                end: offset + u.end,
-                is_final: u.is_final,
-            },
-            language: u.language.unwrap_or_else(|| self.language.clone()),
-            text: u.text,
-        };
-        self.revision += 1;
-        if u.is_final {
-            self.id = SegmentId::new();
-            self.revision = 0;
-            self.last.clear();
-        } else {
-            self.last.clone_from(&t.text);
-        }
-        t
-    }
-}
-
-pub struct SttNode {
-    providers: Vec<(Arc<dyn SpeechToText>, Job)>,
-    detection: Option<Detection>,
-    segmenter: Arc<Mutex<Segmenter>>,
-    session: Option<Box<dyn SttSession>>,
-    out: Option<Emitter>,
-    /// The last push failed and was reported, so the same trouble is not reported again.
-    push_failed: bool,
-}
-
-impl SttNode {
-    /// Providers are tried in order until one opens. `detection` serves those that cannot detect.
-    pub fn new(
-        providers: Vec<(Arc<dyn SpeechToText>, Job)>,
-        detection: Option<Detection>,
-        origin: Origin,
-    ) -> Self {
-        let language = providers
-            .first()
-            .and_then(|(_, j)| j.source.clone())
-            .unwrap_or_else(|| "und".into());
-        let segmenter = Segmenter {
-            id: SegmentId::new(),
-            revision: 0,
-            origin,
-            language,
-            offset: None,
-            last: String::new(),
-        };
-        Self {
-            providers,
-            detection,
-            segmenter: Arc::new(Mutex::new(segmenter)),
-            session: None,
-            out: None,
-            push_failed: false,
-        }
-    }
-
-    fn open(
-        &self,
-        provider: &Arc<dyn SpeechToText>,
-        job: &Job,
-        out: SttOutput,
-    ) -> Result<Box<dyn SttSession>> {
-        let Some(detection) = self
-            .detection
-            .as_ref()
-            .filter(|_| needs_detector(provider.as_ref(), job))
-        else {
-            return provider.open(job, out);
-        };
-        let auto = AutoLanguage::open(provider.clone(), job.clone(), detection, out)?;
-        Ok(Box::new(auto))
-    }
-}
-
-impl Node for SttNode {
-    fn name(&self) -> String {
-        "stt".into()
-    }
-    fn accepts(&self) -> &'static [PacketKind] {
-        &[PacketKind::Audio]
-    }
-    fn emits(&self) -> &'static [PacketKind] {
-        &[PacketKind::Transcript]
-    }
-    fn start(&mut self, out: Emitter) -> Result<()> {
-        self.out = Some(out.clone());
-        let segmenter = self.segmenter.clone();
-        let emit = out.clone();
-        let output: SttOutput = Arc::new(move |update| match update {
-            Ok(u) if u.text.trim().is_empty() && !u.is_final => {}
-            Ok(u) => {
-                let mut s = segmenter.lock().unwrap_or_else(PoisonError::into_inner);
-                let transcript = if u.text.trim().is_empty() {
-                    s.close(u)
-                } else {
-                    Some(s.transcript(u))
-                };
-                if let Some(t) = transcript {
-                    emit.emit(Packet::Transcript(Arc::new(t)));
-                }
-            }
-            Err(e) => emit.report(e),
-        });
-        let mut last = Error::Config("no speech recognizer selected".into());
-        for (provider, job) in &self.providers {
-            match self.open(provider, job, output.clone()) {
-                Ok(session) => {
-                    self.session = Some(session);
-                    return Ok(());
-                }
-                Err(e) => {
-                    out.report(e.clone());
-                    last = e;
-                }
-            }
-        }
-        Err(last)
-    }
-    fn handle(&mut self, packet: Packet) -> Result<()> {
-        let (Packet::Audio(chunk), Some(session)) = (packet, &mut self.session) else {
-            return Ok(());
-        };
-        self.segmenter
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .offset
-            .get_or_insert(chunk.at);
-        // One bad chunk must not end recognition for the rest of the session.
-        match session.push(&chunk) {
-            Ok(()) => self.push_failed = false,
-            Err(e) if !self.push_failed => {
-                self.push_failed = true;
-                started(&self.out)?.report(e);
-            }
-            Err(_) => {}
-        }
-        Ok(())
-    }
-    fn finish(&mut self) -> Result<()> {
-        self.session.take().map_or(Ok(()), |mut s| s.finish())
-    }
-}
 
 /// Translators in order of preference: a failing one hands the text to the next.
 struct TranslatorChain {
@@ -669,9 +257,14 @@ pub struct TranslateNode {
     last_call: Duration,
     clauses: Arc<Clauses>,
     partials: Option<PartialWorker>,
+    /// Recent finals and their translations, so a final told again with its speaker is not
+    /// translated twice.
+    translated: VecDeque<(Arc<Transcript>, String)>,
     interval: Duration,
     next: Option<Instant>,
     out: Option<Emitter>,
+    /// Opens on the first transcript instead of at start.
+    lazy: bool,
 }
 
 impl TranslateNode {
@@ -686,10 +279,37 @@ impl TranslateNode {
             last_call: Duration::MAX,
             clauses: Arc::default(),
             partials: None,
+            translated: VecDeque::new(),
             interval,
             next: None,
             out: None,
+            lazy: false,
         }
+    }
+
+    /// Opens its translators on the first transcript, so a lane that never speaks costs nothing.
+    pub fn lazy(mut self) -> Self {
+        self.lazy = true;
+        self
+    }
+
+    fn open(&mut self) -> Result<()> {
+        self.finals.warm_up();
+        let (chain, clauses) = (self.finals.twin(), self.clauses.clone());
+        let out = started(&self.out)?.clone();
+        self.partials = Some(PartialWorker::start(chain, clauses, out));
+        Ok(())
+    }
+
+    /// The translation of a final told again with the same words.
+    fn translated_before(&self, t: &Transcript) -> Option<String> {
+        if !t.segment.is_final {
+            return None;
+        }
+        self.translated
+            .iter()
+            .find(|(before, _)| before.segment.id == t.segment.id && before.text == t.text)
+            .map(|(_, text)| text.clone())
     }
 }
 
@@ -730,16 +350,25 @@ impl Node for TranslateNode {
         self.next
     }
     fn start(&mut self, out: Emitter) -> Result<()> {
-        self.finals.warm_up();
-        let (chain, clauses) = (self.finals.twin(), self.clauses.clone());
-        self.partials = Some(PartialWorker::start(chain, clauses, out.clone()));
         self.out = Some(out);
-        Ok(())
+        if self.lazy {
+            return Ok(());
+        }
+        self.open()
     }
     fn handle(&mut self, packet: Packet) -> Result<()> {
+        if self.lazy && matches!(packet, Packet::Transcript(_)) {
+            self.lazy = false;
+            self.open()?;
+        }
         let (Packet::Transcript(t), Some(partials)) = (packet, &self.partials) else {
             return Ok(());
         };
+        if let Some(text) = self.translated_before(&t) {
+            let out = started(&self.out)?;
+            out.emit(translation(&t, &self.finals.target, text));
+            return Ok(());
+        }
         if !t.segment.is_final {
             self.next =
                 Some(Instant::now() + partial_interval(self.interval, self.finals.online()));
@@ -768,6 +397,12 @@ impl Node for TranslateNode {
         };
         // Already reported. The original text closes the segment, so no stale partial
         // translation stays on screen.
+        if let Ok(text) = &translated {
+            self.translated.push_back((t.clone(), text.clone()));
+            if self.translated.len() > ENDED_KEPT {
+                self.translated.pop_front();
+            }
+        }
         let text = translated.unwrap_or_else(|_| t.text.clone());
         partials.final_ended(t.segment.id);
         out.emit(translation(&t, &target, text));
@@ -778,44 +413,6 @@ impl Node for TranslateNode {
             partials.close();
         }
         Ok(())
-    }
-}
-
-pub struct SinkNode {
-    sink: Arc<dyn EventSink>,
-    session: SessionId,
-}
-
-impl SinkNode {
-    pub fn new(sink: Arc<dyn EventSink>, session: SessionId) -> Self {
-        Self { sink, session }
-    }
-}
-
-impl Node for SinkNode {
-    fn name(&self) -> String {
-        "sink".into()
-    }
-    fn accepts(&self) -> &'static [PacketKind] {
-        &[PacketKind::Transcript, PacketKind::Translation]
-    }
-    fn emits(&self) -> &'static [PacketKind] {
-        &[]
-    }
-    fn queue(&self) -> QueuePolicy {
-        QueuePolicy::Coalesce
-    }
-    fn handle(&mut self, packet: Packet) -> Result<()> {
-        let body = match packet {
-            Packet::Audio(_) => return Ok(()),
-            Packet::Transcript(p) => EventBody::Transcript((*p).clone()),
-            Packet::Translation(p) => EventBody::Translation((*p).clone()),
-        };
-        self.sink.accept(&SessionEvent {
-            schema: EVENT_SCHEMA,
-            session: self.session,
-            body,
-        })
     }
 }
 
@@ -846,5 +443,95 @@ mod tests {
         assert!(missing <= Instant::now());
         let down = retry_preferred_at(&Error::Provider("down".into()));
         assert!(down > Instant::now() + RETRY_PREFERRED / 2);
+    }
+
+    /// Counts its calls; answers with the text in capitals.
+    struct Counting(Arc<std::sync::atomic::AtomicUsize>);
+    impl Provider for Counting {
+        fn descriptor(&self) -> &Descriptor {
+            unimplemented!()
+        }
+        fn location(&self, _: &Options) -> Location {
+            Location::OnDevice
+        }
+        fn languages(&self) -> Languages {
+            unimplemented!()
+        }
+        fn readiness(&self, _: &Job) -> Readiness {
+            Readiness::Ready
+        }
+        fn prepare(&self, _: &Job, _: &dyn Fn(f32)) -> Result<()> {
+            Ok(())
+        }
+    }
+    impl Translator for Counting {
+        fn open(&self, _: &Job) -> Result<Box<dyn TranslatorSession>> {
+            Ok(Box::new(Counting(self.0.clone())))
+        }
+    }
+    impl TranslatorSession for Counting {
+        fn translate(&mut self, text: &str, _: &str) -> Result<String> {
+            self.0.fetch_add(1, Relaxed);
+            Ok(text.to_uppercase())
+        }
+    }
+
+    struct Translations(Arc<Mutex<Vec<Translation>>>);
+    impl Node for Translations {
+        fn name(&self) -> String {
+            "translations".into()
+        }
+        fn accepts(&self) -> &'static [PacketKind] {
+            &[PacketKind::Translation]
+        }
+        fn emits(&self) -> &'static [PacketKind] {
+            &[]
+        }
+        fn handle(&mut self, packet: Packet) -> Result<()> {
+            if let Packet::Translation(t) = packet {
+                lock(&self.0).push((*t).clone());
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_final_told_again_with_its_speaker_is_not_translated_twice() {
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let translator: Arc<dyn Translator> = Arc::new(Counting(calls.clone()));
+        let node = TranslateNode::new(vec![(translator, Job::default())], "id".into(), PLANNED);
+        let mut graph = crate::graph::GraphBuilder::default();
+        let translate = graph.root(Box::new(node)).unwrap();
+        let sink = Translations(Arc::default());
+        let got = sink.0.clone();
+        graph
+            .add_from(Box::new(sink), &[translate.output(0)])
+            .unwrap();
+        let graph = graph.start(Arc::new(|_, _| {})).unwrap();
+        let first = Transcript {
+            segment: Segment {
+                id: SegmentId::new(),
+                revision: 0,
+                origin: Origin::System,
+                speaker: None,
+                start: Duration::ZERO,
+                end: Duration::from_secs(1),
+                is_final: true,
+            },
+            language: "en".into(),
+            text: "hello there".into(),
+        };
+        let mut again = first.clone();
+        again.segment.revision = 1;
+        again.segment.speaker = Some(Speaker::Person { number: 2 });
+        for t in [&first, &again] {
+            graph.input().emit(Packet::Transcript(Arc::new(t.clone())));
+        }
+        graph.finish();
+        let got = lock(&got);
+        assert_eq!(calls.load(Relaxed), 1);
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert_eq!(got[1].text, "HELLO THERE");
+        assert_eq!(got[1].segment, again.segment);
     }
 }

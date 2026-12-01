@@ -2,7 +2,8 @@
   "bundle": {
     "targets": ["nsis"],
     "resources": {
-      "vulkan-1.dll": "vulkan-1.dll"
+      "vulkan-1.dll": "vulkan-1.dll",
+      "DirectML.dll": "DirectML.dll"
     }
   }
 }

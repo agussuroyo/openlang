@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 /// Bump when a serialized event changes shape, so stored history stays readable.
-pub const EVENT_SCHEMA: u32 = 3;
+pub const EVENT_SCHEMA: u32 = 5;
 
 macro_rules! id {
     ($name:ident) => {
@@ -30,6 +30,34 @@ pub enum Origin {
     Microphone,
 }
 
+/// Who said a segment. Known voices remembered across sessions are planned as another variant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Speaker {
+    /// The microphone's user.
+    You,
+    /// A voice told apart in this session, numbered from 1 in the order first heard.
+    Person { number: u8 },
+}
+
+/// How much work goes into telling voices apart; each level loads only the models it needs.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Speakers {
+    Off,
+    Labels,
+    /// Labels, and two voices at once are lifted apart before they are recognized.
+    #[default]
+    Separate,
+}
+
+impl Speaker {
+    /// Who is known from the audio source alone.
+    pub fn of(origin: Origin) -> Option<Self> {
+        (origin == Origin::Microphone).then_some(Self::You)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AudioFormat {
     pub sample_rate: u32,
@@ -41,6 +69,14 @@ impl AudioFormat {
         sample_rate: 16_000,
         channels: 1,
     };
+}
+
+/// Samples in one second of `AudioFormat::SPEECH`.
+pub const SPEECH_RATE: usize = AudioFormat::SPEECH.sample_rate as usize;
+
+/// How long `samples` of `AudioFormat::SPEECH` last.
+pub fn speech_duration(samples: usize) -> Duration {
+    Duration::from_secs_f64(samples as f64 / SPEECH_RATE as f64)
 }
 
 /// Interleaved PCM. Used for captured audio and, with `segment` set, for synthesized speech.
@@ -62,6 +98,8 @@ pub struct Segment {
     pub id: SegmentId,
     pub revision: u32,
     pub origin: Origin,
+    /// `None` while not known, or when speakers are not told apart.
+    pub speaker: Option<Speaker>,
     pub start: Duration,
     pub end: Duration,
     pub is_final: bool,
@@ -82,9 +120,28 @@ pub struct Translation {
     pub text: String,
 }
 
+/// One voice talking, and what finds it in a mix of voices.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Talker {
+    pub speaker: Speaker,
+    /// 16 kHz mono of this voice alone, up to 3 s: what a separator learns it from.
+    pub enrollment: Arc<Vec<f32>>,
+}
+
+/// Who talks in a stretch of a lane's audio, the one who talked first first; empty while nobody
+/// known does. It follows the audio it tells about, and replaces what came before about the
+/// same time.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Talkers {
+    pub from: Duration,
+    pub to: Duration,
+    pub talkers: Vec<Talker>,
+}
+
 #[derive(Debug, Clone)]
 pub enum Packet {
     Audio(Arc<AudioChunk>),
+    Talkers(Arc<Talkers>),
     Transcript(Arc<Transcript>),
     Translation(Arc<Translation>),
 }
@@ -92,6 +149,7 @@ pub enum Packet {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PacketKind {
     Audio,
+    Talkers,
     Transcript,
     Translation,
 }
@@ -100,6 +158,7 @@ impl Packet {
     pub fn kind(&self) -> PacketKind {
         match self {
             Self::Audio(_) => PacketKind::Audio,
+            Self::Talkers(_) => PacketKind::Talkers,
             Self::Transcript(_) => PacketKind::Transcript,
             Self::Translation(_) => PacketKind::Translation,
         }
@@ -107,7 +166,7 @@ impl Packet {
 
     pub fn segment(&self) -> Option<&Segment> {
         match self {
-            Self::Audio(_) => None,
+            Self::Audio(_) | Self::Talkers(_) => None,
             Self::Transcript(p) => Some(&p.segment),
             Self::Translation(p) => Some(&p.segment),
         }
@@ -164,4 +223,6 @@ pub struct SessionInfo {
     pub target_language: String,
     pub stt: Vec<String>,
     pub translators: Vec<String>,
+    /// Sources whose voices are told apart, so their lines may still get a speaker.
+    pub told_apart: Vec<Origin>,
 }

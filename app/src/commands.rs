@@ -41,10 +41,12 @@ pub struct Snapshot {
     sources: Vec<SourceInfo>,
     stt: Vec<ProviderInfo>,
     translators: Vec<ProviderInfo>,
+    /// True when two voices talking at once can be lifted apart on this computer.
+    separates: bool,
 }
 
 /// Runs blocking work off the main thread.
-async fn background<T: Send + 'static>(
+pub async fn background<T: Send + 'static>(
     f: impl FnOnce() -> Result<T> + Send + 'static,
 ) -> Result<T> {
     tauri::async_runtime::spawn_blocking(f)
@@ -114,6 +116,7 @@ pub async fn snapshot(app: AppHandle, engine: State<'_, Shared>) -> Result<Snaps
                 .iter()
                 .map(|p| info(&e, &s, p.as_ref(), None))
                 .collect(),
+            separates: e.registry.separator.is_some(),
             settings: s,
         })
     })
@@ -176,6 +179,11 @@ pub async fn stop(engine: State<'_, Shared>) -> Result<()> {
 #[tauri::command]
 pub async fn show_settings(app: AppHandle) -> Result<()> {
     windows::show_settings(&app)
+}
+
+#[tauri::command]
+pub async fn show_history(app: AppHandle) -> Result<()> {
+    windows::show_history(&app)
 }
 
 #[tauri::command]

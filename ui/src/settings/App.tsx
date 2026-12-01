@@ -1,11 +1,13 @@
 // The settings window: a labelled sidebar, the chosen view beside it.
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
-import { explain, usePlatform } from '../shared/platform';
+import { useBlendedChrome } from '../shared/chrome';
+import { explain } from '../shared/platform';
 import { commands } from '../shared/tauri';
 import { Heading } from './components/Layout';
 import { StoreContext, useSettingsStore } from './useSettings';
 import { Controls } from './views/Controls';
 import { Engines } from './views/Engines';
+import { History } from './views/History';
 import { Listen } from './views/Listen';
 import { Subtitles } from './views/Subtitles';
 import { Translate } from './views/Translate';
@@ -63,6 +65,13 @@ const VIEWS: View[] = [
     icon: icon('M7 8h10a4 4 0 0 1 0 8H7a4 4 0 0 1 0-8zM8 12h.01'),
   },
   {
+    id: 'history',
+    title: 'History',
+    text: 'What was said, kept on this computer.',
+    Body: History,
+    icon: icon('M3.5 12a8.5 8.5 0 1 0 2.5-6L3.5 8.5M3.5 4v4.5H8M12 7.5V12l3 2'),
+  },
+  {
     id: 'engines',
     title: 'Engines',
     text: 'The engines that hear and translate.',
@@ -92,17 +101,13 @@ function useHashView() {
 }
 
 export function App() {
-  const { isMac } = usePlatform();
   const store = useSettingsStore();
   const index = useHashView();
   const view = VIEWS[index] ?? VIEWS[0];
   const main = useRef<HTMLElement>(null);
   const links = useRef<(HTMLAnchorElement | null)[]>([]);
 
-  // macOS draws the window buttons over the page, so the sidebar and the strip above the view make room.
-  useEffect(() => {
-    if (isMac) document.documentElement.dataset.chrome = 'blend';
-  }, [isMac]);
+  useBlendedChrome();
 
   const preview = !!view?.preview;
   useEffect(() => {

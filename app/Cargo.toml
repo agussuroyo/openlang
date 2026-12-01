@@ -6,7 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [features]
-default = ["apple", "bergamot", "coreaudio", "cpal", "dialogue", "openai", "whisper"]
+default = ["apple", "bergamot", "coreaudio", "cpal", "dialogue", "openai", "speakers", "whisper"]
 openai = ["dep:openlang-provider-openai"]
 whisper = ["dep:openlang-provider-whisper"]
 apple = ["dep:openlang-provider-apple"]
@@ -14,6 +14,7 @@ bergamot = ["dep:openlang-provider-bergamot"]
 coreaudio = ["dep:openlang-audio-coreaudio"]
 cpal = ["dep:openlang-audio-cpal"]
 dialogue = ["dep:openlang-audio-dialogue"]
+speakers = ["dep:openlang-audio-speakers"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -23,6 +24,7 @@ openlang-core.workspace = true
 openlang-audio-dsp.workspace = true
 openlang-audio-cpal = { workspace = true, optional = true }
 openlang-audio-dialogue = { workspace = true, optional = true }
+openlang-audio-speakers = { workspace = true, optional = true }
 openlang-provider-bergamot = { workspace = true, optional = true }
 openlang-provider-openai = { workspace = true, optional = true }
 openlang-provider-whisper = { workspace = true, optional = true }

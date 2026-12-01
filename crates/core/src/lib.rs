@@ -2,6 +2,7 @@
 
 pub mod auto_language;
 mod clauses;
+mod clock;
 pub mod cpu;
 pub mod domain;
 pub mod error;
@@ -11,6 +12,9 @@ pub mod ports;
 pub mod realtime;
 pub mod registry;
 pub mod session;
+pub mod speakers;
+pub mod timeline;
+pub mod utterance;
 pub mod voice;
 
 pub use error::{Error, Result};

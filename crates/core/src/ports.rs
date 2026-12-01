@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use crate::{
     Error, Result,
-    domain::{AudioChunk, AudioFormat, Origin, SessionEvent},
+    domain::{AudioChunk, AudioFormat, Origin, SessionEvent, Speaker},
     realtime::AudioReader,
 };
 
@@ -127,6 +127,9 @@ pub trait SpeechToText: Provider {
 
 pub trait SttSession: Send {
     fn push(&mut self, chunk: &AudioChunk) -> Result<()>;
+    /// Who talks from `at` on, an offset like `SttUpdate::start`. A recognizer that cuts the
+    /// stream ends an utterance there; others need not care.
+    fn talker(&mut self, _at: Duration, _speaker: Speaker) {}
     /// Returns after the last final update was delivered.
     fn finish(&mut self) -> Result<()>;
 }
@@ -173,8 +176,59 @@ pub trait VoiceSession: Send {
     /// 16 kHz mono in whole `voice::FRAME`s, in order. Returns the chance of speech, from 0 to
     /// 1, of the oldest frames not answered yet; the rest are answered by later calls.
     fn hear(&mut self, samples: &[f32]) -> Result<Vec<f32>>;
-    /// Answers every frame still waiting.
+    /// Answers every frame still waiting; hearing may go on after.
     fn flush(&mut self) -> Result<Vec<f32>>;
+    /// `frames` whole frames of exact silence, after every frame before was answered, which the
+    /// caller answers 0 without hearing them. A session that keeps what it heard takes them in.
+    fn silence(&mut self, _frames: usize) {}
+}
+
+/// Tells how many people speak at once, for up to `OVERLAP_SPEAKERS` voices.
+pub trait OverlapDetector: Provider {
+    fn open(&self) -> Result<Box<dyn OverlapSession>>;
+}
+
+pub const OVERLAP_SPEAKERS: usize = 3;
+
+pub trait OverlapSession: Send {
+    /// Length of one answered frame.
+    fn frame_seconds(&self) -> f32;
+    /// 16 kHz mono window. For each frame, the chance each local speaker talks, from 0 to 1.
+    fn activity(&mut self, samples: &[f32]) -> Result<Vec<[f32; OVERLAP_SPEAKERS]>>;
+}
+
+/// Turns one person's speech into a vector; close vectors mean the same voice.
+pub trait SpeakerEmbedder: Provider {
+    fn open(&self) -> Result<Box<dyn SpeakerSession>>;
+}
+
+pub trait SpeakerSession: Send {
+    /// 16 kHz mono of a single speaker.
+    fn embed(&mut self, samples: &[f32]) -> Result<Vec<f32>>;
+}
+
+/// Keeps a model loaded while held.
+pub type Warm = Box<dyn Send>;
+
+/// Lifts one known voice out of several talking at once.
+pub trait VoiceSeparator: Provider {
+    /// Loads the model and runs it once, so a later `open` only learns the voice. The model stays
+    /// loaded while the answer is held.
+    fn warm(&self) -> Result<Warm> {
+        Ok(Box::new(()))
+    }
+    /// `enrollment` is 16 kHz mono of the wanted voice alone, about 3 s.
+    fn open(&self, enrollment: &[f32]) -> Result<Box<dyn SeparatorSession>>;
+}
+
+pub trait SeparatorSession: Send {
+    /// 16 kHz mono, in order; state carries over between calls. Adds the target voice alone to
+    /// `voice`, as many samples as given, `delay` samples late.
+    fn extract(&mut self, samples: &[f32], voice: &mut Vec<f32>) -> Result<()>;
+    /// Samples the voice comes out late; the first ones out are silence.
+    fn delay(&self) -> usize;
+    /// The same voice, from no audio heard, able to run at the same time as this one.
+    fn fork(&self) -> Result<Box<dyn SeparatorSession>>;
 }
 
 pub trait Translator: Provider {

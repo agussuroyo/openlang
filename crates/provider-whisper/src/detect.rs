@@ -3,9 +3,9 @@
 use std::path::PathBuf;
 
 use openlang_core::{Result, ports::*, voice::has_speech};
-use whisper_rs::{WhisperState, get_lang_id};
+use whisper_rs::get_lang_id;
 
-use crate::{detect_language, load, models};
+use crate::{Loaded, detect_language, load, models};
 
 /// The base model tells languages apart well, and Whisper speech shares the file.
 const MODEL: &models::Model = &models::ALL[0];
@@ -55,14 +55,14 @@ impl LanguageDetector for WhisperDetector {
     fn open(&self, allowed: Vec<String>) -> Result<Box<dyn DetectorSession>> {
         self.readiness(&Job::default()).into_result()?;
         Ok(Box::new(Detect {
-            state: load(&MODEL.path(&self.models))?,
+            loaded: load(&MODEL.path(&self.models))?,
             allowed: allowed.iter().filter_map(|tag| get_lang_id(tag)).collect(),
         }))
     }
 }
 
 struct Detect {
-    state: WhisperState,
+    loaded: Loaded,
     allowed: Vec<i32>,
 }
 
@@ -71,6 +71,6 @@ impl DetectorSession for Detect {
         if !has_speech(samples) {
             return Ok(None);
         }
-        detect_language(&mut self.state, samples, &self.allowed, THREADS)
+        detect_language(&mut self.loaded.state, samples, &self.allowed, THREADS)
     }
 }

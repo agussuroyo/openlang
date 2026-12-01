@@ -11,10 +11,10 @@ use crate::{
     Error, Result,
     auto_language::Detection,
     domain::*,
-    graph::{Graph, GraphBuilder, NodeId, Reporter},
+    graph::{Graph, GraphBuilder, NodeId, Port, Reporter},
     nodes::*,
     ports::*,
-    registry::{Registry, check_consent},
+    registry::{Registry, SpeakerStage, check_consent},
 };
 
 #[derive(Debug, Clone)]
@@ -35,9 +35,11 @@ pub struct Plan {
     pub target_language: String,
     pub allow_network: bool,
     pub partial_interval: Duration,
+    pub speakers: Speakers,
 }
 
-/// Where an extension can connect.
+/// Where an extension can connect. Transcript and translation are lane A's only: lane B, the
+/// second voice in an overlap, is not tapped yet.
 pub struct Taps {
     pub session: SessionId,
     pub origin: Origin,
@@ -54,6 +56,95 @@ pub trait Extension: Send + Sync {
 struct Lane {
     graph: Graph,
     pump: JoinHandle<()>,
+}
+
+/// What every speech lane of a session shares.
+struct Speech {
+    stt: Vec<(Arc<dyn SpeechToText>, Job)>,
+    translators: Vec<(Arc<dyn Translator>, Job)>,
+    detection: Option<Detection>,
+    target_language: String,
+    partial_interval: Duration,
+}
+
+impl Speech {
+    /// Wires recognition, translation and the sinks after `from`. A `lazy` lane opens its
+    /// recognizer and translators on its first sound. Returns the transcript and translation
+    /// nodes.
+    fn lane(
+        &self,
+        b: &mut GraphBuilder,
+        from: Port,
+        lazy: bool,
+        origin: Origin,
+        sinks: &[Arc<dyn EventSink>],
+        session: SessionId,
+    ) -> Result<(NodeId, NodeId)> {
+        let mut stt = SttNode::new(self.stt.clone(), self.detection.clone(), origin);
+        let mut translate = TranslateNode::new(
+            self.translators.clone(),
+            self.target_language.clone(),
+            self.partial_interval,
+        );
+        if lazy {
+            (stt, translate) = (stt.lazy(), translate.lazy());
+        }
+        let transcript = b.add_from(Box::new(stt), &[from])?;
+        let translation = b.add(Box::new(translate), &[transcript])?;
+        for sink in sinks {
+            b.add(
+                Box::new(SinkNode::new(sink.clone(), session)),
+                &[transcript, translation],
+            )?;
+        }
+        Ok((transcript, translation))
+    }
+}
+
+/// True when the voices of `origin` are told apart in a session of `plan`.
+pub fn tells_apart(registry: &Registry, plan: &Plan, origin: Origin) -> bool {
+    speaker_stage(registry, plan, origin).is_some()
+}
+
+/// How the voices of `origin` are told apart, if at all. The only place that reads
+/// `Plan::speakers`.
+fn speaker_stage<'a>(
+    registry: &'a Registry,
+    plan: &Plan,
+    origin: Origin,
+) -> Option<SpeakerStage<'a>> {
+    // The microphone's user is known without listening.
+    if Speaker::of(origin).is_some() {
+        return None;
+    }
+    registry.speaker_stage(plan.speakers)
+}
+
+/// Where each speech lane starts after `voice`, from how voices are told apart.
+fn speech_lanes(
+    b: &mut GraphBuilder,
+    stage: Option<SpeakerStage>,
+    voice: NodeId,
+    detector: Option<Arc<dyn VoiceDetector>>,
+) -> Result<Vec<Port>> {
+    let Some(stage) = stage else {
+        return Ok(vec![voice.into()]);
+    };
+    let speakers = b.add(
+        Box::new(SpeakerNode::new(
+            stage.overlap.clone(),
+            stage.embedder.clone(),
+        )),
+        &[voice],
+    )?;
+    let Some(separator) = stage.separator else {
+        return Ok(vec![speakers.into()]);
+    };
+    let separate = b.add(
+        Box::new(SeparateNode::new(separator.clone(), detector)),
+        &[speakers],
+    )?;
+    Ok(vec![separate.output(LANE_A), separate.output(LANE_B)])
 }
 
 pub struct Session {
@@ -134,12 +225,23 @@ impl Session {
                 target_language: plan.target_language.clone(),
                 stt: plan.stt.iter().map(|c| c.id.clone()).collect(),
                 translators: plan.translators.iter().map(|c| c.id.clone()).collect(),
+                told_apart: sources
+                    .iter()
+                    .map(|s| s.origin())
+                    .filter(|&o| tells_apart(registry, plan, o))
+                    .collect(),
             }),
         );
-        let detection = registry.detector.clone().map(|detector| Detection {
-            detector,
-            hint: plan.language_hint.clone(),
-        });
+        let speech = Speech {
+            stt,
+            translators,
+            detection: registry.detector.clone().map(|detector| Detection {
+                detector,
+                hint: plan.language_hint.clone(),
+            }),
+            target_language: plan.target_language.clone(),
+            partial_interval: plan.partial_interval,
+        };
         // One clock for all lanes keeps the conversation in order.
         let clock = Instant::now();
         for source in sources {
@@ -161,24 +263,15 @@ impl Session {
                 )))?,
             };
             let voice = b.add(Box::new(VoiceNode::new(registry.voice.clone())), &[audio])?;
-            let transcript = b.add(
-                Box::new(SttNode::new(stt.clone(), detection.clone(), origin)),
-                &[voice],
-            )?;
-            let translation = b.add(
-                Box::new(TranslateNode::new(
-                    translators.clone(),
-                    plan.target_language.clone(),
-                    plan.partial_interval,
-                )),
-                &[transcript],
-            )?;
-            for sink in &session.sinks {
-                b.add(
-                    Box::new(SinkNode::new(sink.clone(), session.id)),
-                    &[transcript, translation],
-                )?;
+            let mut lanes = Vec::new();
+            let stage = speaker_stage(registry, plan, origin);
+            let starts = speech_lanes(&mut b, stage, voice, registry.voice.clone())?;
+            // Lane B is silent until two voices talk at once.
+            for (i, from) in starts.into_iter().enumerate() {
+                let lazy = i > 0;
+                lanes.push(speech.lane(&mut b, from, lazy, origin, &session.sinks, session.id)?);
             }
+            let (transcript, translation) = lanes[0];
             let taps = Taps {
                 session: session.id,
                 origin,

@@ -2,6 +2,7 @@ use std::{collections::BTreeMap, fs, io::ErrorKind, path::PathBuf};
 
 use openlang_core::{
     Error, Result,
+    domain::Speakers,
     ports::{Descriptor, FieldKind, Options, SecretStore},
     registry::Registry,
     session::{Choice, Plan},
@@ -36,6 +37,26 @@ pub struct Settings {
     pub sound_bars: bool,
     /// Starts and stops from any app, in the format of `hotkey::parse`.
     pub hotkey: String,
+    pub speakers: Speakers,
+    pub history: HistorySettings,
+}
+
+/// Finished lines saved on this computer, never sent anywhere.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HistorySettings {
+    pub save: bool,
+    /// Sessions older than this are removed when the app starts.
+    pub keep_days: u32,
+}
+
+impl Default for HistorySettings {
+    fn default() -> Self {
+        Self {
+            save: true,
+            keep_days: 30,
+        }
+    }
 }
 
 /// How subtitles look. The caption window turns each field into CSS.
@@ -133,6 +154,8 @@ impl Default for Settings {
             island_mode: IslandMode::Always,
             sound_bars: true,
             hotkey: crate::hotkey::DEFAULT.into(),
+            speakers: Speakers::default(),
+            history: HistorySettings::default(),
         }
     }
 }
@@ -171,8 +194,12 @@ impl Settings {
                 .collect::<Vec<_>>(),
         );
         self.subtitle = self.subtitle.fit();
+        self.history.keep_days = self.history.keep_days.clamp(1, 3650);
         if crate::hotkey::parse(&self.hotkey).is_err() {
             self.hotkey = crate::hotkey::DEFAULT.into();
+        }
+        if self.speakers == Speakers::Separate && r.separator.is_none() {
+            self.speakers = Speakers::Labels;
         }
         self
     }
@@ -205,6 +232,8 @@ impl Settings {
                 island_mode: d.island_mode,
                 sound_bars: d.sound_bars,
                 hotkey: d.hotkey,
+                // Keeping is read at app start, saving by the history writer of each line.
+                history: d.history,
                 ..s.clone()
             }
         };
@@ -235,6 +264,7 @@ impl Settings {
             target_language: self.target_language.clone(),
             allow_network: self.allow_network,
             partial_interval: Duration::from_millis(250),
+            speakers: self.speakers,
         })
     }
 
@@ -474,6 +504,26 @@ mod tests {
     }
 
     #[test]
+    fn history_changes_do_not_restart_the_session() {
+        let a = Settings::default();
+        let keep = |keep_days| HistorySettings {
+            keep_days,
+            ..a.history
+        };
+        assert!(!a.pipeline_differs(&Settings {
+            history: keep(7),
+            ..a.clone()
+        }));
+        assert!(!a.pipeline_differs(&Settings {
+            history: HistorySettings {
+                save: false,
+                ..a.history
+            },
+            ..a.clone()
+        }));
+    }
+
+    #[test]
     fn an_unusable_hotkey_falls_back_to_the_default() {
         let registry = crate::modules::registry(&std::env::temp_dir());
         let fitted = Settings {
@@ -482,6 +532,19 @@ mod tests {
         }
         .fit(&registry);
         assert_eq!(fitted.hotkey, crate::hotkey::DEFAULT);
+    }
+
+    #[test]
+    fn separate_voices_become_labels_without_a_separator() {
+        let mut registry = crate::modules::registry(&std::env::temp_dir());
+        registry.separator = None;
+        let fitted = Settings::default().fit(&registry);
+        assert_eq!(fitted.speakers, Speakers::Labels);
+        let off = Settings {
+            speakers: Speakers::Off,
+            ..Settings::default()
+        };
+        assert_eq!(off.fit(&registry).speakers, Speakers::Off);
     }
 
     #[test]

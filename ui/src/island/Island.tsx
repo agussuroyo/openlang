@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { explain, short, usePlatform, type Explained } from '../shared/platform';
 import { commands } from '../shared/tauri';
-import type { AppError, Edge, SessionEvent, Settings, Status } from '../shared/types';
+import type { AppError, Download, Edge, SessionEvent, Settings, Status } from '../shared/types';
 import { useDrag } from '../shared/useDrag';
 import { useTauriEvents } from '../shared/useTauriEvents';
 import { soundBars, type SoundBars } from './bars';
@@ -29,6 +29,7 @@ export function Island() {
   const [view, setView] = useState<View>('idle');
   const [problem, setProblem] = useState<Explained | null>(null);
   const [note, setNote] = useState(LISTENING);
+  const [download, setDownload] = useState<Download | null>(null);
   // The status still starting after a while, when the macOS dialog is the likely wait.
   const [slowStart, setSlowStart] = useState<Status | null>(null);
   const [startedAt, setStartedAt] = useState(0);
@@ -77,12 +78,14 @@ export function Island() {
   }, []);
 
   const startText = slowStart === status ? 'Check the macOS prompt' : 'Starting';
+  // A failed download is only a note: captions go on without that model.
+  const downloading = download !== null && !download.error;
   const pair = settings ? `${short(settings.source_language)} to ${short(settings.target_language)}` : '';
 
   // Measured after React wrote the text, so a longer pair or message widens the island.
   useLayoutEffect(() => {
     shapeRef.current?.go(view);
-  }, [view, pair, problem, startText]);
+  }, [view, pair, problem, startText, downloading]);
 
   const state = status.state;
   const mode = settings?.island_mode;
@@ -118,6 +121,8 @@ export function Island() {
     if (live && !listening.current) {
       setStartedAt(Date.now());
       setNote(LISTENING);
+      // A failure of an earlier session is old news; a new one arrives as its own event.
+      setDownload((last) => (last?.error ? null : last));
     }
     listening.current = live;
     setStatus(next);
@@ -151,6 +156,7 @@ export function Island() {
     {
       settings: setSettings,
       status: applyStatus,
+      download: setDownload,
       session: onSession,
       edges: ([h, v]: [Edge, Edge]) => {
         document.body.dataset.h = h;
@@ -179,6 +185,7 @@ export function Island() {
     setView(back);
   };
   const openSettings = () => void commands.showSettings();
+  const openHistory = () => void commands.showHistory();
 
   // The system's privacy page when it has one for this capture, otherwise Settings.
   const pane = problem && /microphone/i.test(problem.detail) ? 'microphone' : 'system_audio';
@@ -189,11 +196,16 @@ export function Island() {
 
   const progress = status.state === 'preparing' ? Math.max(0, Math.min(1, status.progress)) : 0;
   const model = status.state === 'preparing' ? status.name : '';
+  const downloaded = download ? Math.max(0, Math.min(1, download.progress)) : 0;
+  // A note about the session itself, such as no sound yet, matters more than the speaker model.
+  const showsDownload = download !== null && note === LISTENING;
+  const panelNote = showsDownload ? downloadNote(download) : note;
 
   return (
     <div ref={island} className="island" role="status" aria-live="polite">
       <Content name="idle" view={view} className="gap-1.5 pl-2">
         <b className="mr-0.5">{pair}</b>
+        <IconButton label="History" icon="history" onClick={openHistory} />
         <IconButton label="Settings" icon="settings" onClick={openSettings} />
         <IconButton
           label="Start"
@@ -221,18 +233,26 @@ export function Island() {
           <i />
           <i />
         </span>
+        {downloading && <Ring progress={downloaded} small />}
         <b>{pair}</b>
         {status.state === 'listening' && <Clock key={startedAt} since={startedAt} />}
       </Content>
       <Content name="panel" view={view} className="w-[286px]">
-        <Text title={pair} detail={note} />
+        <Text
+          title={pair}
+          detail={panelNote}
+          amount={showsDownload && downloading ? percent(downloaded) : undefined}
+        />
+        <IconButton label="History" icon="history" onClick={openHistory} />
         <IconButton label="Settings" icon="settings" onClick={openSettings} />
         <IconButton label="Stop" icon="stop" main onClick={() => void commands.stop()} />
       </Content>
       <Content name="preparing" view={view} className="w-[224px]">
         <Ring progress={progress} />
         <Text title="Downloading model" detail={model} />
-        <span className="font-semibold text-live tabular-nums">{Math.round(progress * 100)}%</span>
+        <span className="font-semibold text-live tabular-nums" aria-live="off">
+          {percent(progress)}
+        </span>
       </Content>
       <Content name="error" view={view} className="w-[320px]">
         <Text title={problem?.title ?? ''} detail={problem?.detail ?? ''} warn />
@@ -271,7 +291,7 @@ function Content({ name, view, className = '', children, as = 'div', onClick, la
 
 function IconButton(props: {
   label: string;
-  icon: 'settings' | 'start' | 'stop' | 'close';
+  icon: 'settings' | 'history' | 'start' | 'stop' | 'close';
   main?: boolean;
   onClick: () => void;
 }) {
@@ -287,21 +307,38 @@ function IconButton(props: {
   );
 }
 
-function Text({ title, detail, warn = false }: { title: string; detail: string; warn?: boolean }) {
+function downloadNote(download: Download): string {
+  if (download.error) return `No speaker labels: ${explain(download.error).detail}`;
+  return `Getting ${download.name}`;
+}
+
+// The island is a live region: a percent that moves every 1 % is not read out each time.
+const percent = (progress: number) => `${Math.round(progress * 100)}%`;
+
+function Text(props: { title: string; detail: string; amount?: string; warn?: boolean }) {
+  const { title, detail, amount, warn = false } = props;
   return (
     <span className="min-w-0 flex-1 text-left leading-[1.3]">
       <b className={`block truncate ${warn ? 'text-warn' : ''}`}>{title}</b>
-      <span className="block truncate text-[11px] text-text-2" title={detail}>
+      <span
+        className="block truncate text-[11px] text-text-2"
+        title={amount ? `${detail} ${amount}` : detail}
+      >
         {detail}
+        {amount && <span aria-live="off"> {amount}</span>}
       </span>
     </span>
   );
 }
 
 const RING = 81.7; // circumference of r=13
-function Ring({ progress }: { progress: number }) {
+function Ring({ progress, small = false }: { progress: number; small?: boolean }) {
   return (
-    <svg className="size-6 flex-none -rotate-90" viewBox="0 0 32 32" aria-hidden="true">
+    <svg
+      className={`${small ? 'size-4' : 'size-6'} flex-none -rotate-90`}
+      viewBox="0 0 32 32"
+      aria-hidden="true"
+    >
       <circle className="fill-none stroke-fill-3" strokeWidth={3.5} cx="16" cy="16" r="13" />
       <circle
         className="fill-none stroke-live [stroke-linecap:round]"

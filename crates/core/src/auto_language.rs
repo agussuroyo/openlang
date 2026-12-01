@@ -17,7 +17,7 @@ use std::{
 
 use crate::{
     Result,
-    domain::{AudioChunk, AudioFormat},
+    domain::{AudioChunk, AudioFormat, Speaker},
     nodes::primary,
     ports::*,
 };
@@ -497,6 +497,13 @@ impl SttSession for AutoLanguage {
         self.listen(chunk);
         self.feed();
         Ok(())
+    }
+
+    fn talker(&mut self, at: Duration, speaker: Speaker) {
+        let start = lock(&self.current).start;
+        if let Some(recognizer) = &mut self.recognizer {
+            recognizer.talker(at.saturating_sub(start), speaker);
+        }
     }
 
     /// The detector thread ends by itself once its last request is done. A recognizer still

@@ -6,7 +6,7 @@ mod voice;
 
 use std::{
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex, PoisonError, Weak},
     time::Duration,
 };
 
@@ -93,27 +93,51 @@ fn failed(e: whisper_rs::WhisperError) -> Error {
     Error::Provider(format!("whisper: {e}"))
 }
 
-fn load(model: &Path) -> Result<WhisperState> {
+/// A session's own state on a model file loaded once for every session using it at the time.
+struct Loaded {
+    state: WhisperState,
+    /// Keeps the model shared while this session lives.
+    _model: Arc<WhisperContext>,
+}
+
+/// Models in use, by file. Two lanes and the language detector share one copy.
+static MODELS: Mutex<Vec<(PathBuf, Weak<WhisperContext>)>> = Mutex::new(Vec::new());
+
+fn load(model: &Path) -> Result<Loaded> {
     openlang_core::cpu::check(openlang_core::cpu::Baseline::Ggml)?;
-    let mut params = WhisperContextParameters::default();
-    params.flash_attn(true);
-    WhisperContext::new_with_params(model, params)
-        .map_err(failed)?
-        .create_state()
-        .map_err(failed)
+    let mut models = MODELS.lock().unwrap_or_else(PoisonError::into_inner);
+    models.retain(|(_, shared)| shared.strong_count() > 0);
+    let found = models
+        .iter()
+        .find(|(path, _)| path == model)
+        .and_then(|(_, shared)| shared.upgrade());
+    let shared = match found {
+        Some(shared) => shared,
+        None => {
+            let mut params = WhisperContextParameters::default();
+            params.flash_attn(true);
+            let shared = Arc::new(WhisperContext::new_with_params(model, params).map_err(failed)?);
+            models.push((model.to_owned(), Arc::downgrade(&shared)));
+            shared
+        }
+    };
+    Ok(Loaded {
+        state: shared.create_state().map_err(failed)?,
+        _model: shared,
+    })
 }
 
 impl SpeechToText for Whisper {
     fn open(&self, job: &Job, out: SttOutput) -> Result<Box<dyn SttSession>> {
         self.readiness(job).into_result()?;
-        let state = load(&self.model(&job.options)?.path(&self.models))?;
+        let loaded = load(&self.model(&job.options)?.path(&self.models))?;
         let language = job
             .source
             .as_deref()
             .map(|tag| openlang_core::nodes::primary(tag).to_owned());
         Ok(Box::new(ChunkedSession::new(
             Listen {
-                state,
+                loaded,
                 language,
                 utterance: None,
                 heard: None,
@@ -130,7 +154,7 @@ impl SpeechToText for Whisper {
 }
 
 struct Listen {
-    state: WhisperState,
+    loaded: Loaded,
     language: Option<String>,
     /// With Auto, the current utterance's own language, when it is not the session's.
     utterance: Option<String>,
@@ -250,7 +274,8 @@ impl Listen {
     /// Names the utterance's language from enough of it; a final also votes on the session's.
     fn detect(&mut self, samples: &[f32], is_final: bool) -> Result<()> {
         self.checked = true;
-        let Some(found) = detect_language(&mut self.state, samples, &self.languages, THREADS)?
+        let Some(found) =
+            detect_language(&mut self.loaded.state, samples, &self.languages, THREADS)?
         else {
             return Ok(());
         };
@@ -303,10 +328,10 @@ impl Listen {
         p.set_print_progress(false);
         p.set_print_realtime(false);
         p.set_print_timestamps(false);
-        self.state.full(p, samples).map_err(failed)?;
+        self.loaded.state.full(p, samples).map_err(failed)?;
         let mut text = String::new();
         let mut chances = Vec::new();
-        for s in self.state.as_iter() {
+        for s in self.loaded.state.as_iter() {
             let words = s.to_string();
             let kept = before_loop(&words);
             let whole = kept.len() == words.len() && !looping(&s);
@@ -363,7 +388,9 @@ impl Recognizer for Listen {
         let language = match (&self.language, known) {
             (Some(_), _) => None,
             (None, Some(heard)) => Some(heard),
-            (None, None) => get_lang_str(self.state.full_lang_id_from_state()).map(str::to_owned),
+            (None, None) => {
+                get_lang_str(self.loaded.state.full_lang_id_from_state()).map(str::to_owned)
+            }
         };
         if is_final {
             self.utterance = None;

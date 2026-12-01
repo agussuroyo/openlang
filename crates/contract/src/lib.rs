@@ -476,6 +476,7 @@ fn play(engines: &Engines, job: &Job, samples: &[f32], stress: bool) -> (Instant
         target_language: job.target.clone(),
         allow_network: false,
         partial_interval: Duration::from_millis(250),
+        speakers: openlang_core::domain::Speakers::Off,
     };
     registry.stt.push(engines.stt.clone());
     registry.translators.push(engines.translator.clone());

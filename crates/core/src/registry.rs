@@ -2,9 +2,10 @@ use std::sync::Arc;
 
 use crate::{
     Error, Result,
+    domain::Speakers,
     ports::{
-        AudioSource, Enhancer, LanguageDetector, Location, Options, Provider, SpeechToText,
-        TransformFactory, Translator, VoiceDetector,
+        AudioSource, Enhancer, LanguageDetector, Location, Options, OverlapDetector, Provider,
+        SpeakerEmbedder, SpeechToText, TransformFactory, Translator, VoiceDetector, VoiceSeparator,
     },
 };
 
@@ -20,6 +21,11 @@ pub struct Registry {
     pub voice: Option<Arc<dyn VoiceDetector>>,
     /// Without one, recognizers hear the audio as it came.
     pub enhancer: Option<Arc<dyn Enhancer>>,
+    /// Speakers are told apart only with both an overlap detector and an embedder.
+    pub overlap: Option<Arc<dyn OverlapDetector>>,
+    pub embedder: Option<Arc<dyn SpeakerEmbedder>>,
+    /// Without one, two voices at once are heard as they came.
+    pub separator: Option<Arc<dyn VoiceSeparator>>,
 }
 
 fn find<'a, T: ?Sized>(
@@ -32,7 +38,46 @@ fn find<'a, T: ?Sized>(
         .ok_or_else(|| Error::Config(format!("module `{id}` is not installed")))
 }
 
+/// The models that tell voices apart in a session.
+pub struct SpeakerStage<'a> {
+    pub overlap: &'a Arc<dyn OverlapDetector>,
+    pub embedder: &'a Arc<dyn SpeakerEmbedder>,
+    /// Only at `Speakers::Separate`, when one is installed.
+    pub separator: Option<&'a Arc<dyn VoiceSeparator>>,
+}
+
 impl Registry {
+    /// How a session at `level` tells voices apart: not at all when it is off or a model is
+    /// missing. The only place that decides which speaker models a level uses.
+    pub fn speaker_stage(&self, level: Speakers) -> Option<SpeakerStage<'_>> {
+        let (Some(overlap), Some(embedder)) = (&self.overlap, &self.embedder) else {
+            return None;
+        };
+        if level == Speakers::Off {
+            return None;
+        }
+        Some(SpeakerStage {
+            overlap,
+            embedder,
+            separator: self
+                .separator
+                .as_ref()
+                .filter(|_| level == Speakers::Separate),
+        })
+    }
+
+    /// The models a session at `level` tells voices apart with, so they can be prepared first.
+    pub fn speaker_models(&self, level: Speakers) -> Vec<&dyn Provider> {
+        let Some(stage) = self.speaker_stage(level) else {
+            return vec![];
+        };
+        let mut models: Vec<&dyn Provider> = vec![stage.overlap.as_ref(), stage.embedder.as_ref()];
+        if let Some(separator) = stage.separator {
+            models.push(separator.as_ref());
+        }
+        models
+    }
+
     pub fn source(&self, id: &str) -> Result<&Arc<dyn AudioSource>> {
         find(&self.sources, id, |x| x.descriptor().id)
     }
