@@ -2,17 +2,15 @@ use std::{
     collections::VecDeque,
     sync::{
         Arc,
-        mpsc::{
-            Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError, TrySendError, channel,
-            sync_channel,
-        },
+        mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, TrySendError, channel},
     },
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use super::started;
 use crate::{
     Result,
+    clock::{Clock, Feed, Inbox},
     domain::*,
     graph::{Emitter, Node},
     ports::*,
@@ -48,7 +46,7 @@ pub struct SpeakerNode {
     spoke: bool,
     /// Where the last `Talkers` ended.
     told: Duration,
-    looks: Option<SyncSender<Look>>,
+    looks: Option<Feed<Look>>,
     /// Looks the listener has not answered yet.
     asking: usize,
     /// Windows the listener is done with, to fill again. Disconnected once the listener ended.
@@ -57,6 +55,7 @@ pub struct SpeakerNode {
     unsent: Vec<f32>,
     /// Told once the listener opened its models.
     opened: Option<Receiver<()>>,
+    clock: Clock,
     out: Option<Emitter>,
 }
 
@@ -67,6 +66,14 @@ struct Look {
 
 impl SpeakerNode {
     pub fn new(overlap: Arc<dyn OverlapDetector>, embedder: Arc<dyn SpeakerEmbedder>) -> Self {
+        Self::timed(overlap, embedder, Clock::default())
+    }
+
+    fn timed(
+        overlap: Arc<dyn OverlapDetector>,
+        embedder: Arc<dyn SpeakerEmbedder>,
+        clock: Clock,
+    ) -> Self {
         Self {
             overlap,
             embedder,
@@ -80,6 +87,7 @@ impl SpeakerNode {
             spare: None,
             unsent: Vec::new(),
             opened: None,
+            clock,
             out: None,
         }
     }
@@ -98,7 +106,7 @@ impl SpeakerNode {
         samples.clear();
         samples.extend(&self.window);
         let from = end.saturating_sub(speech_duration(samples.len()));
-        match looks.try_send(Look { samples, from }) {
+        match looks.send(Look { samples, from }) {
             Ok(()) => {
                 self.asking += 1;
                 self.spoke = false;
@@ -164,9 +172,9 @@ impl SpeakerNode {
         if self.listener_opening() {
             return false;
         }
-        let deadline = Instant::now() + LAST_LOOK;
+        let deadline = self.clock.now() + LAST_LOOK;
         loop {
-            match spare.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            match self.clock.recv_until(&spare, deadline) {
                 Ok(_) => continue,
                 Err(RecvTimeoutError::Disconnected) => return true,
                 Err(RecvTimeoutError::Timeout) => return false,
@@ -194,12 +202,12 @@ impl Node for SpeakerNode {
     /// The models load and open on the listener's thread, so audio passes meanwhile. A model
     /// that cannot open is reported; nobody is known after that.
     fn start(&mut self, out: Emitter) -> Result<()> {
-        let (looks, wanted) = sync_channel(1);
+        let (looks, wanted) = self.clock.sync_channel(1);
         let (spare, done) = channel();
         let (opened, open) = channel();
         let (overlap, embedder) = (self.overlap.clone(), self.embedder.clone());
         let emitter = out.clone();
-        std::thread::spawn(move || {
+        self.clock.spawn(move || {
             match Listener::open(overlap.as_ref(), embedder.as_ref(), emitter.clone(), spare) {
                 Ok(listener) => {
                     let _ = opened.send(());
@@ -335,8 +343,8 @@ impl Listener {
     }
 
     /// A model that fails is reported once; nobody is known after that.
-    fn run(mut self, looks: &Receiver<Look>) {
-        while let Ok(look) = looks.recv() {
+    fn run(mut self, looks: &Inbox<Look>) {
+        while let Some(look) = looks.recv() {
             if let Err(e) = self.look(&look) {
                 self.out.report(e);
                 return;
@@ -535,6 +543,7 @@ fn talker_runs(active: &[u8], known: &[Option<Speaker>]) -> Vec<Run> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::graph::Probe;
 
     const ONE: Option<Speaker> = Some(Speaker::Person { number: 1 });
     const TWO: Option<Speaker> = Some(Speaker::Person { number: 2 });
@@ -619,6 +628,7 @@ mod tests {
         open: Duration,
         first: Duration,
         later: Duration,
+        clock: Clock,
     }
     impl Provider for Models {
         fn descriptor(&self) -> &Descriptor {
@@ -639,9 +649,10 @@ mod tests {
     }
     impl OverlapDetector for Models {
         fn open(&self) -> Result<Box<dyn OverlapSession>> {
-            std::thread::sleep(self.open);
+            self.clock.sleep(self.open);
             Ok(Box::new(Nobody {
                 waits: vec![self.first, self.later],
+                clock: self.clock.clone(),
             }))
         }
     }
@@ -658,6 +669,7 @@ mod tests {
     }
     struct Nobody {
         waits: Vec<Duration>,
+        clock: Clock,
     }
     impl OverlapSession for Nobody {
         fn frame_seconds(&self) -> f32 {
@@ -668,138 +680,129 @@ mod tests {
                 1 => self.waits[0],
                 _ => self.waits.remove(0),
             };
-            std::thread::sleep(wait);
+            self.clock.sleep(wait);
             Ok(vec![[0.0; OVERLAP_SPEAKERS]; samples.len() / 256])
         }
     }
 
-    /// Where each `Talkers` ends, in the order they came.
-    struct Told(Arc<std::sync::Mutex<Vec<Duration>>>);
-    impl Node for Told {
-        fn name(&self) -> String {
-            "told".into()
-        }
-        fn accepts(&self) -> &'static [PacketKind] {
-            &[PacketKind::Audio, PacketKind::Talkers]
-        }
-        fn emits(&self) -> &'static [PacketKind] {
-            &[]
-        }
-        fn handle(&mut self, packet: Packet) -> Result<()> {
-            if let Packet::Talkers(said) = packet {
-                self.0.lock().unwrap().push(said.to);
+    const FRAME: usize = 512;
+
+    /// A node started against a manual clock, and what it emits.
+    fn started(models: impl FnOnce(&Clock) -> Models) -> (SpeakerNode, Clock, Probe) {
+        let clock = Clock::manual();
+        let models = Arc::new(models(&clock));
+        let mut node = SpeakerNode::timed(models.clone(), models, clock.clone());
+        let (probe, out) = Probe::new(1, Arc::new(|_, _| {}));
+        node.start(out).unwrap();
+        (node, clock, probe)
+    }
+
+    /// What the node emitted, and how long its end took.
+    struct Heard {
+        packets: Vec<Packet>,
+        ending: Duration,
+    }
+
+    /// Feeds the node on this thread against a manual clock, frame by frame: in real time when
+    /// `paced`, otherwise all at once. Frames before `speech_until` have speech.
+    fn hear(
+        models: impl FnOnce(&Clock) -> Models,
+        frames: usize,
+        speech_until: usize,
+        paced: bool,
+    ) -> Heard {
+        let (mut node, clock, probe) = started(models);
+        let mut due = clock.now();
+        for i in 0..frames {
+            node.handle(Packet::Audio(Arc::new(AudioChunk {
+                format: AudioFormat::SPEECH,
+                samples: vec![0.1; FRAME],
+                at: speech_duration(i * FRAME),
+                segment: None,
+                speech: Some(if i < speech_until { 1.0 } else { 0.0 }),
+            })))
+            .unwrap();
+            if paced {
+                due += speech_duration(FRAME);
             }
-            Ok(())
+            clock.advance_to(due);
+        }
+        let ending = clock.now();
+        node.finish().unwrap();
+        let ending = clock.now() - ending;
+        Heard {
+            packets: probe.take(0),
+            ending,
         }
     }
 
     #[test]
     fn who_talks_is_told_in_time_order_while_a_look_is_slow() {
-        let models = Arc::new(Models {
+        let models = |clock: &Clock| Models {
             open: Duration::ZERO,
             first: Duration::from_millis(700),
             later: Duration::from_millis(80),
-        });
-        let mut graph = crate::graph::GraphBuilder::default();
-        let speakers = graph
-            .root(Box::new(SpeakerNode::new(models.clone(), models)))
-            .unwrap();
-        let told = Told(Arc::default());
-        let order = told.0.clone();
-        graph.add(Box::new(told), &[speakers]).unwrap();
-        let graph = graph.start(Arc::new(|_, _| {})).unwrap();
-        let input = graph.input();
-        const FRAME: usize = 512;
-        // Half a second of speech, then a second of quiet, in real time.
-        for i in 0..48 {
-            input.emit(Packet::Audio(Arc::new(AudioChunk {
-                format: AudioFormat::SPEECH,
-                samples: vec![0.1; FRAME],
-                at: speech_duration(i * FRAME),
-                segment: None,
-                speech: Some(if i < 16 { 1.0 } else { 0.0 }),
-            })));
-            std::thread::sleep(speech_duration(FRAME));
-        }
-        graph.finish();
-        let order = order.lock().unwrap().clone();
-        assert!(order.len() >= 2, "{order:?}");
-        assert!(order.is_sorted(), "out of order: {order:?}");
+            clock: clock.clone(),
+        };
+        // Half a second of speech, then a second of quiet.
+        let packets = hear(models, 48, 16, true).packets;
+        let told: Vec<Duration> = packets
+            .iter()
+            .filter_map(|p| match p {
+                Packet::Talkers(said) => Some(said.to),
+                _ => None,
+            })
+            .collect();
+        assert!(told.len() >= 2, "{told:?}");
+        assert!(told.is_sorted(), "out of order: {told:?}");
     }
 
     #[test]
     fn a_session_starts_while_the_models_load() {
-        let models = Arc::new(Models {
-            open: Duration::from_millis(800),
-            first: Duration::ZERO,
-            later: Duration::ZERO,
+        let mut began = None;
+        let (mut node, clock, probe) = started(|clock| {
+            began = Some(clock.now());
+            Models {
+                open: Duration::from_millis(800),
+                first: Duration::ZERO,
+                later: Duration::ZERO,
+                clock: clock.clone(),
+            }
         });
-        let mut graph = crate::graph::GraphBuilder::default();
-        graph
-            .root(Box::new(SpeakerNode::new(models.clone(), models)))
-            .unwrap();
-        let began = std::time::Instant::now();
-        let graph = graph.start(Arc::new(|_, _| {})).unwrap();
-        assert!(began.elapsed() < Duration::from_millis(200), "{began:?}");
-        graph.finish();
+        node.handle(Packet::Audio(Arc::new(AudioChunk {
+            format: AudioFormat::SPEECH,
+            samples: vec![0.1; FRAME],
+            at: Duration::ZERO,
+            segment: None,
+            speech: Some(1.0),
+        })))
+        .unwrap();
+        assert_eq!(probe.take(0).len(), 1);
+        assert_eq!(Some(clock.now()), began);
     }
 
     #[test]
     fn stop_never_waits_for_the_voice_print_model_to_open() {
         // As measured: the voice-print model takes 3 s to open.
-        let models = Arc::new(Models {
+        let models = |clock: &Clock| Models {
             open: Duration::from_secs(3),
             first: Duration::from_millis(70),
             later: Duration::from_millis(70),
-        });
-        let mut graph = crate::graph::GraphBuilder::default();
-        graph
-            .root(Box::new(SpeakerNode::new(models.clone(), models)))
-            .unwrap();
-        let graph = graph.start(Arc::new(|_, _| {})).unwrap();
-        let input = graph.input();
-        for i in 0..16 {
-            input.emit(Packet::Audio(Arc::new(AudioChunk {
-                format: AudioFormat::SPEECH,
-                samples: vec![0.1; 512],
-                at: speech_duration(i * 512),
-                segment: None,
-                speech: Some(1.0),
-            })));
-        }
-        let stopping = std::time::Instant::now();
-        graph.finish();
-        let took = stopping.elapsed();
-        assert!(took < Duration::from_millis(300), "{took:?}");
+            clock: clock.clone(),
+        };
+        assert_eq!(hear(models, 16, 16, false).ending, Duration::ZERO);
     }
 
     #[test]
     fn stop_waits_for_looks_at_most_once() {
-        let models = Arc::new(Models {
+        let models = |clock: &Clock| Models {
             open: Duration::ZERO,
             first: Duration::from_millis(900),
             later: Duration::from_millis(900),
-        });
-        let mut graph = crate::graph::GraphBuilder::default();
-        graph
-            .root(Box::new(SpeakerNode::new(models.clone(), models)))
-            .unwrap();
-        let graph = graph.start(Arc::new(|_, _| {})).unwrap();
-        let input = graph.input();
+            clock: clock.clone(),
+        };
         // Three seconds of speech at once: one look runs, another waits.
-        for i in 0..96 {
-            input.emit(Packet::Audio(Arc::new(AudioChunk {
-                format: AudioFormat::SPEECH,
-                samples: vec![0.1; 512],
-                at: speech_duration(i * 512),
-                segment: None,
-                speech: Some(1.0),
-            })));
-        }
-        let stopping = std::time::Instant::now();
-        graph.finish();
-        let took = stopping.elapsed();
-        assert!(took < LAST_LOOK + Duration::from_millis(200), "{took:?}");
+        assert_eq!(hear(models, 96, 96, false).ending, LAST_LOOK);
     }
 
     #[test]

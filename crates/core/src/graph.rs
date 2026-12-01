@@ -174,6 +174,51 @@ impl Emitter {
     }
 }
 
+/// Packets a node emitted, kept by output until taken, so a test can run the node on its own
+/// thread.
+#[cfg(test)]
+pub(crate) struct Probe(Vec<Arc<Queue>>);
+
+#[cfg(test)]
+impl Probe {
+    pub(crate) fn new(outputs: usize, reporter: Reporter) -> (Self, Emitter) {
+        const EVERY: &[PacketKind] = &[
+            PacketKind::Audio,
+            PacketKind::Talkers,
+            PacketKind::Transcript,
+            PacketKind::Translation,
+        ];
+        let queues: Vec<Arc<Queue>> = (0..outputs)
+            .map(|_| {
+                Arc::new(Queue {
+                    policy: QueuePolicy::Block(usize::MAX),
+                    state: Mutex::new(QueueState {
+                        items: VecDeque::new(),
+                        open_inputs: 1,
+                    }),
+                    changed: Condvar::new(),
+                    cancelled: Arc::default(),
+                })
+            })
+            .collect();
+        let targets = queues.iter().enumerate().map(|(output, queue)| Target {
+            output,
+            accepts: EVERY,
+            queue: queue.clone(),
+        });
+        let out = Emitter {
+            name: "probed".into(),
+            targets: targets.collect(),
+            reporter,
+        };
+        (Self(queues), out)
+    }
+
+    pub(crate) fn take(&self, output: usize) -> Vec<Packet> {
+        lock(&self.0[output].state).items.drain(..).collect()
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NodeId(usize);
 

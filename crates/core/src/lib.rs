@@ -2,6 +2,7 @@
 
 pub mod auto_language;
 mod clauses;
+mod clock;
 pub mod cpu;
 pub mod domain;
 pub mod error;

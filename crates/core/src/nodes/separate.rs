@@ -10,6 +10,7 @@ use std::{
 use super::{started, voice::Marker};
 use crate::{
     Error, Result,
+    clock::{Clock, Feed, Inbox},
     domain::*,
     graph::{Emitter, Node},
     ports::*,
@@ -107,6 +108,7 @@ pub struct SeparateNode {
     /// Separation failed or fell behind; voices pass as they came for the rest of the session.
     gave_up: bool,
     began: Instant,
+    arrivals: Arrivals,
     clock: Clock,
     out: Option<Emitter>,
 }
@@ -116,6 +118,14 @@ impl SeparateNode {
     pub fn new(
         separator: Arc<dyn VoiceSeparator>,
         detector: Option<Arc<dyn VoiceDetector>>,
+    ) -> Self {
+        Self::timed(separator, detector, Clock::default())
+    }
+
+    fn timed(
+        separator: Arc<dyn VoiceSeparator>,
+        detector: Option<Arc<dyn VoiceDetector>>,
+        clock: Clock,
     ) -> Self {
         Self {
             separator,
@@ -134,14 +144,15 @@ impl SeparateNode {
             backlog: None,
             after_backlog: Vec::new(),
             gave_up: false,
-            began: Instant::now(),
-            clock: Clock::default(),
+            began: clock.now(),
+            arrivals: Arrivals::default(),
+            clock,
             out: None,
         }
     }
 
     fn hear(&mut self, chunk: Arc<AudioChunk>) -> Result<()> {
-        self.clock.heard(self.began.elapsed(), end(&chunk));
+        self.arrivals.heard(self.since_began(), end(&chunk));
         self.kept.push_back(chunk.clone());
         self.forget_old()?;
         self.take_lifted()?;
@@ -155,6 +166,10 @@ impl SeparateNode {
         }
         self.send_a(&chunk, Packet::Audio(chunk.clone()))?;
         self.opened()
+    }
+
+    fn since_began(&self) -> Duration {
+        self.clock.now() - self.began
     }
 
     /// Audio older than `KEEP` is let go; lane B, once begun, hears it as silence. While a
@@ -265,7 +280,7 @@ impl SeparateNode {
         for talker in &said.talkers {
             let first = *self.first_voice.get_or_insert(talker.speaker);
             if first != talker.speaker {
-                self.opener = Some(Opener::start(self.separator.clone()));
+                self.opener = Some(Opener::start(self.separator.clone(), &self.clock));
                 return;
             }
         }
@@ -277,7 +292,7 @@ impl SeparateNode {
         let ask = (self.asked, talker.enrollment.clone());
         let opener = self
             .opener
-            .get_or_insert_with(|| Opener::start(self.separator.clone()));
+            .get_or_insert_with(|| Opener::start(self.separator.clone(), &self.clock));
         if opener.asks.send(ask).is_err() {
             return self.give_up(Error::Graph("voice separation stopped".into()));
         }
@@ -306,8 +321,7 @@ impl SeparateNode {
     /// At the end, the session asked for is waited for, as audio may come faster than real time.
     fn last_opened(&mut self, deadline: Instant) -> Result<()> {
         while let Some(opener) = self.opening.as_ref().and(self.opener.as_ref()) {
-            let left = deadline.saturating_duration_since(Instant::now());
-            let Ok(answer) = opener.opened.recv_timeout(left) else {
+            let Ok(answer) = self.clock.recv_until(&opener.opened, deadline) else {
                 return Ok(());
             };
             self.answered(answer)?;
@@ -354,15 +368,15 @@ impl SeparateNode {
                 Err(e) => return self.give_up(e),
             },
         };
-        let since = self.began.elapsed();
-        let mut backlog = Lifter::start(session, opening.speaker, since);
+        let since = self.since_began();
+        let mut backlog = Lifter::start(session, opening.speaker, since, &self.clock);
         let until = opening.until.unwrap_or(Duration::MAX);
         for chunk in self.kept.iter().filter(|c| c.at >= from && end(c) <= until) {
             backlog.feed(chunk);
         }
         backlog.end();
         self.backlog = Some(backlog);
-        self.lifting = live.map(|live| Lifter::start(live, opening.speaker, since));
+        self.lifting = live.map(|live| Lifter::start(live, opening.speaker, since, &self.clock));
         Ok(())
     }
 
@@ -417,10 +431,9 @@ impl SeparateNode {
 
     /// Waits for the separator to answer what was fed, though never longer than `LATEST`.
     fn wait_lifted(&mut self) -> Result<()> {
-        let deadline = Instant::now() + LATEST;
+        let deadline = self.clock.now() + LATEST;
         while let Some(lifter) = self.lifting.as_ref().filter(|l| l.unanswered > 0) {
-            let left = deadline.saturating_duration_since(Instant::now());
-            let Ok(answer) = lifter.answers.recv_timeout(left) else {
+            let Ok(answer) = self.clock.recv_until(&lifter.answers, deadline) else {
                 return Ok(());
             };
             self.lifted(answer)?;
@@ -433,11 +446,10 @@ impl SeparateNode {
         if let Some(lifter) = self.lifting.as_mut().filter(|l| !l.ending) {
             lifter.end();
         }
-        let left = || deadline.saturating_duration_since(Instant::now());
         while let Some(answer) = self
             .backlog
             .as_ref()
-            .map(|l| l.answers.recv_timeout(left()))
+            .map(|l| self.clock.recv_until(&l.answers, deadline))
         {
             let Ok(answer) = answer else {
                 return self.pass_waiting();
@@ -447,7 +459,7 @@ impl SeparateNode {
         while let Some(answer) = self
             .lifting
             .as_ref()
-            .map(|l| l.answers.recv_timeout(left()))
+            .map(|l| self.clock.recv_until(&l.answers, deadline))
         {
             let Ok(answer) = answer else {
                 return self.pass_waiting();
@@ -507,8 +519,8 @@ impl SeparateNode {
             // Lane A already has it: only lane B waits, so it is never too late.
             let served = end(&lifted.chunk) <= self.a_until;
             let late = self
-                .clock
-                .late(self.began.elapsed(), end(&lifted.chunk) + delay, since);
+                .arrivals
+                .late(self.since_began(), end(&lifted.chunk) + delay, since);
             if late > LATEST && !served {
                 self.send_a(&lifted.chunk, Packet::Audio(lifted.chunk.clone()))?;
                 self.quiet_b(&lifted.chunk)?;
@@ -672,7 +684,7 @@ impl Node for SeparateNode {
         }
     }
     fn finish(&mut self) -> Result<()> {
-        let deadline = Instant::now() + LAST;
+        let deadline = self.clock.now() + LAST;
         self.last_opened(deadline)?;
         self.drop_opening()?;
         self.last_lifted(deadline)?;
@@ -693,23 +705,25 @@ struct Opening {
     until: Option<Duration>,
 }
 
+/// A session asked for, and the voice it lifts.
+type Ask = (u64, Arc<Vec<f32>>);
 type Opened = (u64, Result<Box<dyn SeparatorSession>>);
 
 /// Loads the separator, then opens each session asked for, on its own thread. It ends once the
 /// node is gone.
 struct Opener {
-    asks: Sender<(u64, Arc<Vec<f32>>)>,
+    asks: Feed<Ask>,
     opened: Receiver<Opened>,
 }
 
 impl Opener {
-    fn start(separator: Arc<dyn VoiceSeparator>) -> Self {
-        let (asks, wanted) = channel::<(u64, Arc<Vec<f32>>)>();
+    fn start(separator: Arc<dyn VoiceSeparator>, clock: &Clock) -> Self {
+        let (asks, wanted) = clock.channel::<Ask>();
         let (answer, opened) = channel();
-        std::thread::spawn(move || {
+        clock.spawn(move || {
             // A model that fails to load fails `open` too, which reports it.
             let _loaded = separator.warm();
-            for (ask, enrollment) in wanted {
+            while let Some((ask, enrollment)) = wanted.recv() {
                 if answer.send((ask, separator.open(&enrollment))).is_err() {
                     return;
                 }
@@ -733,7 +747,7 @@ type Answer = Result<Vec<Lifted>>;
 /// this is dropped.
 struct Lifter {
     speaker: Speaker,
-    fed: Sender<Fed>,
+    fed: Feed<Fed>,
     answers: Receiver<Answer>,
     /// Frames fed and not lifted yet, oldest first.
     waiting: VecDeque<Arc<AudioChunk>>,
@@ -748,12 +762,17 @@ struct Lifter {
 }
 
 impl Lifter {
-    fn start(session: Box<dyn SeparatorSession>, speaker: Speaker, since: Duration) -> Self {
-        let lifting = Lifting::new(session);
+    fn start(
+        session: Box<dyn SeparatorSession>,
+        speaker: Speaker,
+        since: Duration,
+        clock: &Clock,
+    ) -> Self {
+        let lifting = Lifting::new(session, clock.clone());
         let delay = lifting.delay;
-        let (fed, wanted) = channel();
+        let (fed, wanted) = clock.channel();
         let (answer, answers) = channel();
-        std::thread::spawn(move || lifting.run(&wanted, &answer));
+        clock.spawn(move || lifting.run(&wanted, &answer));
         Self {
             speaker,
             fed,
@@ -801,6 +820,7 @@ struct Lifting {
     delay: Duration,
     /// Time spent separating beyond the length of the audio separated.
     behind: Duration,
+    clock: Clock,
 }
 
 /// One frame of each lane.
@@ -811,7 +831,7 @@ struct Lifted {
 }
 
 impl Lifting {
-    fn new(session: Box<dyn SeparatorSession>) -> Self {
+    fn new(session: Box<dyn SeparatorSession>, clock: Clock) -> Self {
         Self {
             late: session.delay(),
             delay: speech_duration(session.delay()),
@@ -822,13 +842,14 @@ impl Lifting {
             voice: Vec::new(),
             gain: Gain::default(),
             behind: Duration::ZERO,
+            clock,
         }
     }
 
     /// Answers each message, frame by frame so a separator too slow for real time is soon
     /// known, until `Fed::End`, a failure, or the node is gone.
-    fn run(mut self, wanted: &Receiver<Fed>, answers: &Sender<Answer>) {
-        for fed in wanted {
+    fn run(mut self, wanted: &Inbox<Fed>, answers: &Sender<Answer>) {
+        while let Some(fed) = wanted.recv() {
             let all = match fed {
                 Fed::Frame(chunk) => {
                     self.feed(&chunk);
@@ -864,7 +885,7 @@ impl Lifting {
 
     /// Separates what was fed; with `all` also pushes the separator's last samples out.
     fn separate(&mut self, all: bool) -> Result<()> {
-        let began = Instant::now();
+        let began = self.clock.now();
         let length = self.mix.len() - self.fed;
         if length > 0 {
             let known = self.voice.len();
@@ -884,7 +905,8 @@ impl Lifting {
         if all {
             self.voice.resize(self.mix.len(), 0.0);
         }
-        self.behind = (self.behind + began.elapsed()).saturating_sub(speech_duration(length));
+        let took = self.clock.now() - began;
+        self.behind = (self.behind + took).saturating_sub(speech_duration(length));
         Ok(())
     }
 
@@ -921,7 +943,7 @@ impl Lifting {
 /// before it. Audio time counts samples, so it falls behind real time when the source reopens,
 /// samples are lost or the clocks drift: the window lets that settle.
 #[derive(Default)]
-struct Clock {
+struct Arrivals {
     /// Where each recent frame ends and when it was due, in seconds since the node began.
     due: VecDeque<(Duration, f64)>,
     /// Real time minus where the audio heard ends, over `LEAD_WINDOW`; each one less than all
@@ -929,7 +951,7 @@ struct Clock {
     leads: VecDeque<(Duration, f64)>,
 }
 
-impl Clock {
+impl Arrivals {
     /// Audio ending at `end` arrived `now`, both since the node began.
     fn heard(&mut self, now: Duration, end: Duration) {
         let lead = now.as_secs_f64() - end.as_secs_f64();
@@ -1010,8 +1032,10 @@ fn split(said: &Talkers) -> (Talkers, Talkers) {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+
     use super::*;
-    use crate::voice::SPEAKING;
+    use crate::{graph::Probe, voice::SPEAKING};
 
     fn tone(hz: f32, length: usize) -> Vec<f32> {
         (0..length)
@@ -1048,44 +1072,44 @@ mod tests {
 
     #[test]
     fn audio_is_late_by_how_far_it_fell_behind_its_steadiest_arrival() {
-        let mut clock = Clock::default();
-        assert_eq!(clock.late(ms(500), ms(0), ms(0)), ms(0));
-        clock.heard(ms(1100), ms(1000));
-        clock.heard(ms(1132), ms(1032));
-        assert_eq!(clock.late(ms(1150), ms(1032), ms(0)), ms(18));
+        let mut arrivals = Arrivals::default();
+        assert_eq!(arrivals.late(ms(500), ms(0), ms(0)), ms(0));
+        arrivals.heard(ms(1100), ms(1000));
+        arrivals.heard(ms(1132), ms(1032));
+        assert_eq!(arrivals.late(ms(1150), ms(1032), ms(0)), ms(18));
         // Held up 300 ms: what it needed came at 1.164 s.
-        clock.heard(ms(1464), ms(1064));
-        assert_eq!(clock.late(ms(1464), ms(1064), ms(0)), ms(300));
+        arrivals.heard(ms(1464), ms(1064));
+        assert_eq!(arrivals.late(ms(1464), ms(1064), ms(0)), ms(300));
         // Kept audio lifted late, but only due since lifting began.
-        assert_eq!(clock.late(ms(1480), ms(1000), ms(1460)), ms(20));
+        assert_eq!(arrivals.late(ms(1480), ms(1000), ms(1460)), ms(20));
     }
 
     #[test]
     fn a_recording_faster_than_real_time_is_never_late() {
-        let mut clock = Clock::default();
-        clock.heard(ms(1), ms(32));
-        clock.heard(ms(2), ms(64));
-        clock.heard(ms(3), ms(4000));
+        let mut arrivals = Arrivals::default();
+        arrivals.heard(ms(1), ms(32));
+        arrivals.heard(ms(2), ms(64));
+        arrivals.heard(ms(3), ms(4000));
         // What it needed came at 2 ms.
-        assert!(clock.late(ms(10), ms(64), ms(0)) <= ms(8));
+        assert!(arrivals.late(ms(10), ms(64), ms(0)) <= ms(8));
     }
 
     #[test]
     fn a_gap_in_the_audio_is_late_only_until_the_lead_settles() {
-        let heard = |clock: &mut Clock, from: u64, to: u64, gap: u64| {
+        let heard = |arrivals: &mut Arrivals, from: u64, to: u64, gap: u64| {
             for t in (from..to).step_by(32) {
-                clock.heard(ms(t + gap + 100), ms(t));
+                arrivals.heard(ms(t + gap + 100), ms(t));
             }
         };
-        let mut clock = Clock::default();
-        heard(&mut clock, 0, 2000, 0);
+        let mut arrivals = Arrivals::default();
+        heard(&mut arrivals, 0, 2000, 0);
         // The source reopened: audio time 500 ms behind real time from here.
-        heard(&mut clock, 2000, 3000, 500);
-        assert!(clock.late(ms(3500 + 100), ms(2968), ms(0)) >= ms(400));
+        heard(&mut arrivals, 2000, 3000, 500);
+        assert!(arrivals.late(ms(3500 + 100), ms(2968), ms(0)) >= ms(400));
         let later = 2000 + LEAD_WINDOW.as_millis() as u64 + 500;
-        heard(&mut clock, 3000, later, 500);
+        heard(&mut arrivals, 3000, later, 500);
         let end = 2000 + LEAD_WINDOW.as_millis() as u64 + 468;
-        assert!(clock.late(ms(end + 500 + 100), ms(end), ms(0)) < LATEST);
+        assert!(arrivals.late(ms(end + 500 + 100), ms(end), ms(0)) < LATEST);
     }
 
     #[test]
@@ -1139,7 +1163,7 @@ mod tests {
     #[test]
     fn lanes_wait_only_for_the_separator_and_line_up_with_the_mix() {
         let echo = Echo(VecDeque::from(vec![0.0; LATE]));
-        let mut lifting = Lifting::new(Box::new(echo));
+        let mut lifting = Lifting::new(Box::new(echo), Clock::default());
         let mix = tone(330.0, 512 * 6);
         let mut sent = Vec::new();
         for (i, samples) in mix.chunks(512).enumerate() {
@@ -1175,11 +1199,12 @@ mod tests {
         assert_eq!(second(&[talker(1), talker(2)]), Some(&talker(2)));
     }
 
-    /// Gives the mix back as the voice, at once, but opening takes `open` and the first call
-    /// `first`.
+    /// Gives the mix back as the voice, at once, but opening takes `open` and each session's
+    /// first call `first`.
     struct Slow {
         open: Duration,
         first: Duration,
+        clock: Clock,
     }
     impl Provider for Slow {
         fn descriptor(&self) -> &Descriptor {
@@ -1200,15 +1225,21 @@ mod tests {
     }
     impl VoiceSeparator for Slow {
         fn open(&self, _: &[f32]) -> Result<Box<dyn SeparatorSession>> {
-            std::thread::sleep(self.open);
-            Ok(Box::new(SlowSession(Some(self.first))))
+            self.clock.sleep(self.open);
+            Ok(Box::new(SlowSession {
+                first: Some(self.first),
+                clock: self.clock.clone(),
+            }))
         }
     }
-    struct SlowSession(Option<Duration>);
+    struct SlowSession {
+        first: Option<Duration>,
+        clock: Clock,
+    }
     impl SeparatorSession for SlowSession {
         fn extract(&mut self, samples: &[f32], voice: &mut Vec<f32>) -> Result<()> {
-            if let Some(wait) = self.0.take() {
-                std::thread::sleep(wait);
+            if let Some(wait) = self.first.take() {
+                self.clock.sleep(wait);
             }
             voice.extend(samples);
             Ok(())
@@ -1217,55 +1248,149 @@ mod tests {
             0
         }
         fn fork(&self) -> Result<Box<dyn SeparatorSession>> {
-            Ok(Box::new(SlowSession(None)))
+            Ok(Box::new(SlowSession {
+                first: self.first,
+                clock: self.clock.clone(),
+            }))
         }
     }
 
-    /// One chunk a lane got, and when.
+    /// One chunk a lane got, and when since playing began.
     #[derive(Debug)]
     struct Heard {
         at: Duration,
         end: Duration,
-        when: Instant,
+        when: Duration,
         sound: bool,
         speech: Option<f32>,
     }
 
-    struct Lane(Arc<std::sync::Mutex<Vec<Heard>>>);
-    impl Node for Lane {
-        fn name(&self) -> String {
-            "lane".into()
-        }
-        fn accepts(&self) -> &'static [PacketKind] {
-            &[PacketKind::Audio]
-        }
-        fn emits(&self) -> &'static [PacketKind] {
-            &[]
-        }
-        fn handle(&mut self, packet: Packet) -> Result<()> {
-            if let Packet::Audio(chunk) = packet {
-                self.0.lock().unwrap().push(Heard {
+    type Lanes = Arc<Mutex<[Vec<Heard>; 2]>>;
+
+    /// Dates what each lane got since it was last looked at.
+    fn record(probe: &Probe, lanes: &Lanes, when: Duration) {
+        let mut lanes = lanes.lock().unwrap();
+        for (output, lane) in lanes.iter_mut().enumerate() {
+            for packet in probe.take(output) {
+                let Packet::Audio(chunk) = packet else {
+                    continue;
+                };
+                lane.push(Heard {
                     at: chunk.at,
                     end: end(&chunk),
-                    when: Instant::now(),
+                    when,
                     sound: chunk.samples.iter().any(|s| *s != 0.0),
                     speech: chunk.speech,
                 });
             }
-            Ok(())
         }
     }
 
-    /// Plays 30 frames in real time; after the tenth, two voices are known to talk since the
-    /// start. Returns what each lane got.
-    fn play(separator: Slow) -> (Vec<Heard>, Vec<Heard>) {
-        play_told(separator, 30, &[(9, said(0, 10, &[1, 2]))])
+    /// Feeds the node on this thread as a capture does, against a manual clock: the separator's
+    /// work takes the time it is given, however busy the machine is.
+    struct Player {
+        node: SeparateNode,
+        clock: Clock,
+        began: Instant,
+        /// When the next frame comes.
+        due: Instant,
+        probe: Arc<Probe>,
+        lanes: Lanes,
+        reports: Arc<Mutex<Vec<Duration>>>,
+    }
+
+    /// What each lane got, when each report came, and how long the end took.
+    struct Played {
+        a: Vec<Heard>,
+        b: Vec<Heard>,
+        reports: Vec<Duration>,
+        ending: Duration,
+    }
+
+    impl Player {
+        fn new<S: VoiceSeparator + 'static>(separator: impl FnOnce(&Clock) -> S) -> Self {
+            let clock = Clock::manual();
+            let began = clock.now();
+            let reports: Arc<Mutex<Vec<Duration>>> = Arc::default();
+            let (reported, now) = (reports.clone(), clock.clone());
+            let (probe, out) = Probe::new(
+                2,
+                Arc::new(move |_: &str, _| reported.lock().unwrap().push(now.now() - began)),
+            );
+            let (probe, lanes) = (Arc::new(probe), Lanes::default());
+            let (seen, heard) = (probe.clone(), lanes.clone());
+            clock.on_advance(move |now| record(&seen, &heard, now - began));
+            let separator = Arc::new(separator(&clock));
+            let mut node = SeparateNode::timed(separator, None, clock.clone());
+            node.start(out).unwrap();
+            Self {
+                node,
+                clock,
+                began,
+                due: began,
+                probe,
+                lanes,
+                reports,
+            }
+        }
+
+        /// Plays `frames` in real time; each `Talkers` comes after the frame given with it.
+        /// After `pause`'s frame real time goes on its gap longer than the audio, as when the
+        /// source reopens.
+        fn play(
+            &mut self,
+            frames: std::ops::Range<usize>,
+            told: &[(usize, Talkers)],
+            pause: Option<(usize, Duration)>,
+        ) {
+            for i in frames {
+                let audio = frame(i * FRAME, tone(330.0, FRAME));
+                self.node.handle(Packet::Audio(audio)).unwrap();
+                for (_, said) in told.iter().filter(|(after, _)| *after == i) {
+                    let said = Packet::Talkers(Arc::new(said.clone()));
+                    self.node.handle(said).unwrap();
+                }
+                self.due += speech_duration(FRAME);
+                if let Some((_, gap)) = pause.filter(|(after, _)| *after == i) {
+                    self.due += gap;
+                }
+                self.clock.advance_to(self.due);
+            }
+        }
+
+        fn end(mut self) -> Played {
+            let ending = self.clock.now();
+            self.node.finish().unwrap();
+            let ended = self.clock.now();
+            record(&self.probe, &self.lanes, ended - self.began);
+            let [a, b] = std::mem::take(&mut *self.lanes.lock().unwrap());
+            let reports = std::mem::take(&mut *self.reports.lock().unwrap());
+            Played {
+                a,
+                b,
+                reports,
+                ending: ended - ending,
+            }
+        }
+    }
+
+    /// Plays `frames`; each `Talkers` comes after the frame given with it.
+    fn play<S: VoiceSeparator + 'static>(
+        separator: impl FnOnce(&Clock) -> S,
+        frames: usize,
+        told: &[(usize, Talkers)],
+    ) -> Played {
+        let mut player = Player::new(separator);
+        player.play(0..frames, told, None);
+        player.end()
+    }
+
+    /// Plays 30 frames; after the tenth, two voices are known to talk since the start.
+    fn two_voices<S: VoiceSeparator + 'static>(separator: impl FnOnce(&Clock) -> S) -> Played {
+        play(separator, 30, &[(9, said(0, 10, &[1, 2]))])
     }
 
     const FRAME: usize = 512;
-    /// How much later a busy machine may run a thread (a CI Mac's lane A waited 182 ms where
-    /// 150 ms were due). Less than any wait the tests look for: a voice learnt, kept audio lifted.
-    const NOISE: Duration = Duration::from_millis(150);
 
     /// Who talks from frame `from` to frame `to`.
     fn said(from: usize, to: usize, numbers: &[u8]) -> Talkers {
@@ -1276,87 +1401,31 @@ mod tests {
         }
     }
 
-    /// Plays `frames` in real time, as a capture does; each `Talkers` comes after the frame
-    /// given with it.
-    fn play_told(
-        separator: impl VoiceSeparator + 'static,
-        frames: usize,
-        told: &[(usize, Talkers)],
-    ) -> (Vec<Heard>, Vec<Heard>) {
-        let (a, b, _) = play_paused(separator, frames, told, None);
-        (a, b)
-    }
-
-    /// Which node reported, and when.
-    type Reports = Vec<(String, Instant)>;
-
-    /// As `play_told`, though after the frame given with it real time goes on `gap` longer than
-    /// the audio, as when the source reopens. Also returns what was reported.
-    fn play_paused(
-        separator: impl VoiceSeparator + 'static,
-        frames: usize,
-        told: &[(usize, Talkers)],
-        pause: Option<(usize, Duration)>,
-    ) -> (Vec<Heard>, Vec<Heard>, Reports) {
-        let mut graph = crate::graph::GraphBuilder::default();
-        let separate = graph
-            .root(Box::new(SeparateNode::new(Arc::new(separator), None)))
-            .unwrap();
-        let (a, b) = (Lane(Arc::default()), Lane(Arc::default()));
-        let (a_lane, b_lane) = (a.0.clone(), b.0.clone());
-        graph
-            .add_from(Box::new(a), &[separate.output(LANE_A)])
-            .unwrap();
-        graph
-            .add_from(Box::new(b), &[separate.output(LANE_B)])
-            .unwrap();
-        let reports: Arc<std::sync::Mutex<Reports>> = Arc::default();
-        let reported = reports.clone();
-        let graph = graph
-            .start(Arc::new(move |node: &str, _| {
-                reported.lock().unwrap().push((node.into(), Instant::now()));
-            }))
-            .unwrap();
-        let input = graph.input();
-        let mut began = Instant::now();
-        for i in 0..frames {
-            input.emit(Packet::Audio(frame(i * FRAME, tone(330.0, FRAME))));
-            for (_, said) in told.iter().filter(|(after, _)| *after == i) {
-                input.emit(Packet::Talkers(Arc::new(said.clone())));
-            }
-            if let Some((_, gap)) = pause.filter(|(after, _)| *after == i) {
-                began += gap;
-            }
-            let next = began + speech_duration((i + 1) * FRAME);
-            std::thread::sleep(next.saturating_duration_since(Instant::now()));
-        }
-        graph.finish();
-        let take =
-            |lane: Arc<std::sync::Mutex<Vec<Heard>>>| std::mem::take(&mut *lane.lock().unwrap());
-        let reports = std::mem::take(&mut *reports.lock().unwrap());
-        (take(a_lane), take(b_lane), reports)
-    }
-
-    /// Lifted audio too late passes as silence, which a busy machine (a CI virtual Mac) may do
-    /// now and then: most frames still have sound.
-    fn assert_mostly_sound(frames: &[&Heard]) {
-        let sound = frames.iter().filter(|c| c.sound).count();
-        assert!(sound * 5 >= frames.len() * 4, "silent: {frames:?}");
-    }
-
     fn assert_no_time_lost(lane: &[Heard]) {
         for pair in lane.windows(2) {
             assert_eq!(pair[0].end, pair[1].at, "a lane lost time: {lane:?}");
         }
     }
 
+    /// The longest lane A went without a frame.
+    fn longest_wait(a: &[Heard]) -> Duration {
+        let waits = a.windows(2).map(|pair| pair[1].when - pair[0].when);
+        waits.max().unwrap()
+    }
+
     #[test]
     fn lane_b_loses_no_time_when_lifted_audio_comes_too_late() {
-        // The first lift is so slow its audio passes as it came.
-        let (a, b) = play(Slow {
+        let mut player = Player::new(|clock| Slow {
             open: Duration::ZERO,
             first: Duration::from_millis(300),
+            clock: clock.clone(),
         });
+        // The live lift of frame 11 takes 300 ms; after a pause, it comes before frame 12, late.
+        let pause = Some((11, Duration::from_millis(500)));
+        player.play(0..30, &[(9, said(0, 10, &[1, 2]))], pause);
+        let Played { a, b, .. } = player.end();
+        let late = b.iter().find(|c| !c.sound).map(|c| c.at);
+        assert_eq!(late, Some(speech_duration(11 * FRAME)), "{b:?}");
         assert_eq!(b.first().map(|c| c.at), Some(Duration::ZERO), "{b:?}");
         assert_no_time_lost(&b);
         assert_eq!(b.last().map(|c| c.end), a.last().map(|c| c.end));
@@ -1368,6 +1437,7 @@ mod tests {
         open: Duration,
         pace: f64,
         voice: f32,
+        clock: Clock,
     }
     impl Provider for Paced {
         fn descriptor(&self) -> &Descriptor {
@@ -1388,55 +1458,42 @@ mod tests {
     }
     impl VoiceSeparator for Paced {
         fn open(&self, _: &[f32]) -> Result<Box<dyn SeparatorSession>> {
-            std::thread::sleep(self.open);
-            Ok(Box::new(PacedSession::new(self.pace, self.voice)))
+            self.clock.sleep(self.open);
+            Ok(Box::new(PacedSession(
+                self.pace,
+                self.voice,
+                self.clock.clone(),
+            )))
         }
     }
-    /// A sleep may last longer than asked, much longer on a busy or virtual machine: the next
-    /// calls take that much less, so separating keeps its pace.
-    struct PacedSession {
-        pace: f64,
-        voice: f32,
-        overslept: Duration,
-    }
-    impl PacedSession {
-        fn new(pace: f64, voice: f32) -> Self {
-            Self {
-                pace,
-                voice,
-                overslept: Duration::ZERO,
-            }
-        }
-    }
+    struct PacedSession(f64, f32, Clock);
     impl SeparatorSession for PacedSession {
         fn extract(&mut self, samples: &[f32], voice: &mut Vec<f32>) -> Result<()> {
-            let work = speech_duration(samples.len()).mul_f64(self.pace);
-            let wait = work.saturating_sub(self.overslept);
-            self.overslept = self.overslept.saturating_sub(work);
-            let began = Instant::now();
-            std::thread::sleep(wait);
-            self.overslept += began.elapsed() - wait;
-            voice.extend(samples.iter().map(|s| s * self.voice));
+            self.2.sleep(speech_duration(samples.len()).mul_f64(self.0));
+            voice.extend(samples.iter().map(|s| s * self.1));
             Ok(())
         }
         fn delay(&self) -> usize {
             0
         }
         fn fork(&self) -> Result<Box<dyn SeparatorSession>> {
-            Ok(Box::new(PacedSession::new(self.pace, self.voice)))
+            Ok(Box::new(PacedSession(self.0, self.1, self.2.clone())))
         }
     }
 
-    const PACED: Paced = Paced {
-        open: Duration::from_millis(200),
-        pace: 0.25,
-        voice: 1.0,
-    };
+    fn paced(clock: &Clock) -> Paced {
+        Paced {
+            open: Duration::from_millis(200),
+            pace: 0.25,
+            voice: 1.0,
+            clock: clock.clone(),
+        }
+    }
 
     #[test]
     fn lane_b_hears_the_second_voice_from_where_it_began_after_a_long_catch_up() {
         // A second voice since frame 16, known at 2 s: 1.5 s kept take 0.4 s to separate.
-        let (_, b) = play_told(PACED, 90, &[(61, said(16, 62, &[1, 2]))]);
+        let b = play(paced, 90, &[(61, said(16, 62, &[1, 2]))]).b;
         let began = speech_duration(16 * FRAME);
         let backlog: Vec<&Heard> = b
             .iter()
@@ -1474,19 +1531,21 @@ mod tests {
 
     #[test]
     fn a_separator_that_dies_while_opening_is_reported_once() {
-        let (a, _, reports) = play_paused(Broken, 30, &[(9, said(0, 10, &[1, 2]))], None);
-        let nodes: Vec<&str> = reports.iter().map(|(node, _)| node.as_str()).collect();
-        assert_eq!(nodes, ["separate"]);
-        assert_no_time_lost(&a);
-        assert_eq!(a.last().map(|c| c.end), Some(speech_duration(30 * FRAME)));
+        let played = two_voices(|_| Broken);
+        assert_eq!(played.reports.len(), 1, "{:?}", played.reports);
+        assert_no_time_lost(&played.a);
+        let heard = played.a.last().map(|c| c.end);
+        assert_eq!(heard, Some(speech_duration(30 * FRAME)));
     }
 
     /// Loads, though no voice opens; tells when the model loaded is let go.
-    struct Unopened(Arc<std::sync::Mutex<Option<Instant>>>);
-    struct Loaded(Arc<std::sync::Mutex<Option<Instant>>>);
-    impl Drop for Loaded {
+    struct Unopened(LetGo);
+    #[derive(Clone)]
+    struct LetGo(Arc<Mutex<Option<Instant>>>, Clock);
+    impl Drop for LetGo {
         fn drop(&mut self) {
-            *self.0.lock().unwrap() = Some(Instant::now());
+            let now = self.1.now();
+            self.0.lock().unwrap().get_or_insert(now);
         }
     }
     impl Provider for Unopened {
@@ -1508,7 +1567,7 @@ mod tests {
     }
     impl VoiceSeparator for Unopened {
         fn warm(&self) -> Result<Warm> {
-            Ok(Box::new(Loaded(self.0.clone())))
+            Ok(Box::new(self.0.clone()))
         }
         fn open(&self, _: &[f32]) -> Result<Box<dyn SeparatorSession>> {
             Err(Error::Provider("no voice".into()))
@@ -1517,48 +1576,44 @@ mod tests {
 
     #[test]
     fn the_model_is_let_go_once_separation_gives_up() {
-        let unopened = Unopened(Arc::default());
-        let let_go = unopened.0.clone();
+        let let_go = Arc::default();
+        let mut player = Player::new(|clock| Unopened(LetGo(Arc::clone(&let_go), clock.clone())));
         // Two voices again after giving up load nothing.
         let told = [(9, said(0, 10, &[1, 2])), (29, said(10, 30, &[1, 2]))];
-        let (_, _, reports) = play_paused(unopened, 40, &told, None);
-        let [(_, gave_up)] = &reports[..] else {
-            panic!("{reports:?}")
-        };
+        player.play(0..40, &told, None);
+        let began = player.began;
         let let_go = let_go.lock().unwrap().expect("the model stays loaded");
-        assert!(
-            let_go <= *gave_up + NOISE,
-            "let go {:?} late",
-            let_go - *gave_up
-        );
+        let reports = player.end().reports;
+        assert_eq!(reports, [let_go - began]);
     }
 
     #[test]
     fn separation_slower_than_real_time_gives_up_once_and_the_mix_goes_on() {
         // Lifting takes 1.3 times the audio: about 5 s in, it is more than `BEHIND` late.
-        let slow = Paced { pace: 1.3, ..PACED };
         let told: Vec<(usize, Talkers)> = (0..244)
             .step_by(16)
             .map(|f| (f + 15, said(f, f + 16, &[1, 2])))
             .collect();
-        let (a, b, reports) = play_paused(slow, 260, &told, None);
-        let [(node, gave_up)] = &reports[..] else {
+        let slow = |clock: &Clock| Paced {
+            pace: 1.3,
+            ..paced(clock)
+        };
+        let Played { a, b, reports, .. } = play(slow, 260, &told);
+        let [gave_up] = reports[..] else {
             panic!("{reports:?}")
         };
-        assert_eq!(node, "separate");
         assert_no_time_lost(&a);
         assert_no_time_lost(&b);
-        let longest = a
-            .windows(2)
-            .map(|pair| pair[1].when - pair[0].when)
-            .max()
-            .unwrap();
-        assert!(longest < LATEST + NOISE * 2, "lane A waited {longest:?}");
+        assert!(
+            longest_wait(&a) <= LATEST,
+            "lane A waited {:?}",
+            longest_wait(&a)
+        );
         assert!(b.iter().any(|c| c.sound), "nothing lifted: {b:?}");
         // Lane B never gets a lifted frame lane A did not have when separation stopped.
         let lifted_until = a
             .iter()
-            .filter(|c| c.when <= *gave_up + NOISE * 2)
+            .filter(|c| c.when <= gave_up)
             .map(|c| c.end)
             .max()
             .unwrap_or_default();
@@ -1568,50 +1623,46 @@ mod tests {
     }
 
     /// As measured: VoxLock learns a voice in about 375 ms and lifts at 0.55 to 0.73 of real time.
-    fn voxlock(pace: f64) -> Paced {
-        Paced {
+    fn voxlock(pace: f64) -> impl FnOnce(&Clock) -> Paced {
+        move |clock| Paced {
             open: Duration::from_millis(375),
             pace,
             voice: 1.0,
+            clock: clock.clone(),
         }
     }
 
     /// A second voice since frame 30, known at 2 s (frame 61), then all along: about 1.4 s kept
     /// to lift once the voice is learnt. Returns how late lane B is against real time at its
     /// first lifted frame and 2 s after the voice was known, and where it is live again.
-    fn lane_b_lag(pace: f64) -> (Duration, Duration, Option<Duration>) {
+    fn lane_b_lag(pace: f64) -> (Duration, Duration, Duration) {
         let mut told = vec![(61, said(30, 62, &[1, 2]))];
         told.extend(
             (62..190)
                 .step_by(16)
                 .map(|f| (f + 15, said(f, f + 16, &[1, 2]))),
         );
-        let (a, b) = play_told(voxlock(pace), 200, &told);
+        let Played { a, b, .. } = play(voxlock(pace), 200, &told);
         assert_no_time_lost(&a);
-        let longest = a
-            .windows(2)
-            .map(|pair| pair[1].when - pair[0].when)
-            .max()
-            .unwrap();
-        // Learning waits are guarded by `lane_a_never_waits_for_a_voice_to_be_learnt`.
-        assert!(longest < LATEST + NOISE * 2, "lane A waited {longest:?}");
+        assert!(
+            longest_wait(&a) <= LATEST,
+            "lane A waited {:?}",
+            longest_wait(&a)
+        );
         let (began, ended) = (speech_duration(30 * FRAME), speech_duration(190 * FRAME));
         let second: Vec<&Heard> = b
             .iter()
             .filter(|c| c.at >= began && c.end <= ended)
             .collect();
         assert!(second.len() > 150, "{b:?}");
-        assert_mostly_sound(&second);
+        assert!(second.iter().all(|c| c.sound), "silent: {second:?}");
         assert_no_time_lost(&b);
         // Real time from lane A's first frame, which waits for nothing.
-        let lag = |c: &Heard| c.when.duration_since(a[0].when + (c.end - a[0].end));
+        let lag = |c: &Heard| c.when.saturating_sub(a[0].when + (c.end - a[0].end));
         let later = speech_duration(62 * FRAME) + Duration::from_secs(2);
         let after = b.iter().find(|c| c.end >= later).unwrap();
-        let live = second
-            .iter()
-            .find(|c| lag(c) < LATEST + NOISE)
-            .map(|c| c.end);
-        (lag(second[0]), lag(after), live)
+        let live = second.iter().find(|c| lag(c) < LATEST).unwrap();
+        (lag(second[0]), lag(after), live.end)
     }
 
     #[test]
@@ -1620,8 +1671,9 @@ mod tests {
             .step_by(16)
             .map(|f| (f + 15, said(f, f + 16, &[1, 2])))
             .collect();
-        let pause = Some((40, Duration::from_millis(500)));
-        let (_, b, _) = play_paused(PACED, 230, &told, pause);
+        let mut player = Player::new(paced);
+        player.play(0..230, &told, Some((40, Duration::from_millis(500))));
+        let b = player.end().b;
         let last: Vec<&Heard> = b
             .iter()
             .filter(|c| {
@@ -1629,7 +1681,7 @@ mod tests {
             })
             .collect();
         assert!(!last.is_empty(), "{b:?}");
-        assert_mostly_sound(&last);
+        assert!(last.iter().all(|c| c.sound), "silent: {last:?}");
     }
 
     #[test]
@@ -1639,7 +1691,7 @@ mod tests {
             println!(
                 "at {pace}: lane B {first:?} late at first, {after:?} 2 s on, live at {live:?}"
             );
-            assert!(after < LATEST + NOISE, "{after:?}");
+            assert!(after < LATEST, "{after:?}");
         }
     }
 
@@ -1668,16 +1720,19 @@ mod tests {
             Ok(Box::new(()))
         }
         fn open(&self, _: &[f32]) -> Result<Box<dyn SeparatorSession>> {
-            Ok(Box::new(PacedSession::new(0.0, 1.0)))
+            Ok(Box::new(SlowSession {
+                first: None,
+                clock: Clock::default(),
+            }))
         }
     }
 
     #[test]
     fn the_separator_loads_only_once_a_second_voice_is_known() {
         let loads = |told: &[(usize, Talkers)]| {
-            let counted = Counted(Arc::default());
-            let count = counted.0.clone();
-            play_told(counted, 20, told);
+            let count = Arc::default();
+            let counted = Counted(Arc::clone(&count));
+            play(|_| counted, 20, told);
             count.load(std::sync::atomic::Ordering::SeqCst)
         };
         let alone = [(9, said(0, 10, &[1])), (19, said(10, 20, &[1]))];
@@ -1691,11 +1746,9 @@ mod tests {
     fn a_second_voice_known_late_is_lifted_from_where_it_began() {
         // First one voice is heard up to frame 40; a later look finds a second since frame 20.
         let told = [(39, said(0, 40, &[1])), (55, said(20, 56, &[1, 2]))];
-        let (_, b) = play_told(PACED, 80, &told);
-        let first = b.iter().find(|c| c.sound).map_or(Duration::MAX, |c| c.at);
-        let began = speech_duration(20 * FRAME);
-        // A slow machine may judge the first lifted frame late.
-        assert!(first <= began + speech_duration(FRAME), "{b:?}");
+        let b = play(paced, 80, &told).b;
+        let first = b.iter().find(|c| c.sound).map(|c| c.at);
+        assert_eq!(first, Some(speech_duration(20 * FRAME)), "{b:?}");
         assert_no_time_lost(&b);
     }
 
@@ -1709,7 +1762,7 @@ mod tests {
             (149, said(90, 150, &[1, 2])),
             (169, said(150, 170, &[1])),
         ];
-        let (_, b) = play_told(PACED, 175, &told);
+        let b = play(paced, 175, &told).b;
         assert_no_time_lost(&b);
         let heard = b.last().map_or(Duration::ZERO, |c| c.end);
         assert!(heard >= speech_duration(170 * FRAME), "{b:?}");
@@ -1718,11 +1771,11 @@ mod tests {
     #[test]
     fn lane_b_hears_no_speech_where_the_lifted_voice_is_faint() {
         // The mix has speech all along; the voice lifted is near silence.
-        let faint = Paced {
+        let faint = |clock: &Clock| Paced {
             voice: 0.001,
-            ..PACED
+            ..paced(clock)
         };
-        let (_, b) = play_told(faint, 60, &[(29, said(0, 30, &[1, 2]))]);
+        let b = play(faint, 60, &[(29, said(0, 30, &[1, 2]))]).b;
         assert!(b.iter().any(|c| c.sound), "nothing lifted: {b:?}");
         let speech = b.iter().filter(|c| c.speech.is_some_and(|s| s >= SPEAKING));
         assert_eq!(speech.count(), 0, "{b:?}");
@@ -1730,29 +1783,27 @@ mod tests {
 
     #[test]
     fn the_end_waits_at_most_a_second_for_a_voice_still_learnt() {
-        let slow = Slow {
-            open: Duration::from_secs(4),
-            first: Duration::ZERO,
-        };
-        let began = Instant::now();
-        play_told(slow, 20, &[(9, said(0, 10, &[1, 2]))]);
-        let ended = began.elapsed().saturating_sub(speech_duration(20 * FRAME));
-        assert!(ended < Duration::from_millis(1300), "{ended:?}");
+        let played = play(
+            |clock| Slow {
+                open: Duration::from_secs(4),
+                first: Duration::ZERO,
+                clock: clock.clone(),
+            },
+            20,
+            &[(9, said(0, 10, &[1, 2]))],
+        );
+        assert_eq!(played.ending, LAST);
     }
 
     #[test]
     fn lane_a_never_waits_for_a_voice_to_be_learnt() {
-        let (a, b) = play(Slow {
+        let Played { a, b, .. } = two_voices(|clock| Slow {
             open: Duration::from_secs(1),
             first: Duration::ZERO,
+            clock: clock.clone(),
         });
         assert_no_time_lost(&a);
-        let longest = a
-            .windows(2)
-            .map(|pair| pair[1].when - pair[0].when)
-            .max()
-            .unwrap();
-        assert!(longest < NOISE * 2, "lane A waited {longest:?}");
+        assert_eq!(longest_wait(&a), speech_duration(FRAME), "{a:?}");
         // The kept audio since the second voice began is still lifted.
         assert_eq!(b.first().map(|c| c.at), Some(Duration::ZERO), "{b:?}");
         assert!(b.iter().any(|c| c.sound), "nothing lifted: {b:?}");
