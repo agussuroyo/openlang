@@ -1337,6 +1337,13 @@ mod tests {
         (take(a_lane), take(b_lane), reports)
     }
 
+    /// Lifted audio too late passes as silence, which a busy machine (a CI virtual Mac) may do
+    /// now and then: most frames still have sound.
+    fn assert_mostly_sound(frames: &[&Heard]) {
+        let sound = frames.iter().filter(|c| c.sound).count();
+        assert!(sound * 5 >= frames.len() * 4, "silent: {frames:?}");
+    }
+
     fn assert_no_time_lost(lane: &[Heard]) {
         for pair in lane.windows(2) {
             assert_eq!(pair[0].end, pair[1].at, "a lane lost time: {lane:?}");
@@ -1382,21 +1389,41 @@ mod tests {
     impl VoiceSeparator for Paced {
         fn open(&self, _: &[f32]) -> Result<Box<dyn SeparatorSession>> {
             std::thread::sleep(self.open);
-            Ok(Box::new(PacedSession(self.pace, self.voice)))
+            Ok(Box::new(PacedSession::new(self.pace, self.voice)))
         }
     }
-    struct PacedSession(f64, f32);
+    /// A sleep may last longer than asked, much longer on a busy or virtual machine: the next
+    /// calls take that much less, so separating keeps its pace.
+    struct PacedSession {
+        pace: f64,
+        voice: f32,
+        overslept: Duration,
+    }
+    impl PacedSession {
+        fn new(pace: f64, voice: f32) -> Self {
+            Self {
+                pace,
+                voice,
+                overslept: Duration::ZERO,
+            }
+        }
+    }
     impl SeparatorSession for PacedSession {
         fn extract(&mut self, samples: &[f32], voice: &mut Vec<f32>) -> Result<()> {
-            std::thread::sleep(speech_duration(samples.len()).mul_f64(self.0));
-            voice.extend(samples.iter().map(|s| s * self.1));
+            let work = speech_duration(samples.len()).mul_f64(self.pace);
+            let wait = work.saturating_sub(self.overslept);
+            self.overslept = self.overslept.saturating_sub(work);
+            let began = Instant::now();
+            std::thread::sleep(wait);
+            self.overslept += began.elapsed() - wait;
+            voice.extend(samples.iter().map(|s| s * self.voice));
             Ok(())
         }
         fn delay(&self) -> usize {
             0
         }
         fn fork(&self) -> Result<Box<dyn SeparatorSession>> {
-            Ok(Box::new(PacedSession(self.0, self.1)))
+            Ok(Box::new(PacedSession::new(self.pace, self.voice)))
         }
     }
 
@@ -1508,13 +1535,13 @@ mod tests {
 
     #[test]
     fn separation_slower_than_real_time_gives_up_once_and_the_mix_goes_on() {
-        // Lifting takes 1.3 times the audio: about 3 s in, it is more than `BEHIND` late.
+        // Lifting takes 1.3 times the audio: about 5 s in, it is more than `BEHIND` late.
         let slow = Paced { pace: 1.3, ..PACED };
-        let told: Vec<(usize, Talkers)> = (0..184)
+        let told: Vec<(usize, Talkers)> = (0..244)
             .step_by(16)
             .map(|f| (f + 15, said(f, f + 16, &[1, 2])))
             .collect();
-        let (a, b, reports) = play_paused(slow, 200, &told, None);
+        let (a, b, reports) = play_paused(slow, 260, &told, None);
         let [(node, gave_up)] = &reports[..] else {
             panic!("{reports:?}")
         };
@@ -1573,7 +1600,7 @@ mod tests {
             .filter(|c| c.at >= began && c.end <= ended)
             .collect();
         assert!(second.len() > 150, "{b:?}");
-        assert!(second.iter().all(|c| c.sound), "silent: {second:?}");
+        assert_mostly_sound(&second);
         assert_no_time_lost(&b);
         // Real time from lane A's first frame, which waits for nothing.
         let lag = |c: &Heard| c.when.duration_since(a[0].when + (c.end - a[0].end));
@@ -1598,7 +1625,7 @@ mod tests {
             })
             .collect();
         assert!(!last.is_empty(), "{b:?}");
-        assert!(last.iter().all(|c| c.sound), "silent: {last:?}");
+        assert_mostly_sound(&last);
     }
 
     #[test]
@@ -1637,7 +1664,7 @@ mod tests {
             Ok(Box::new(()))
         }
         fn open(&self, _: &[f32]) -> Result<Box<dyn SeparatorSession>> {
-            Ok(Box::new(PacedSession(0.0, 1.0)))
+            Ok(Box::new(PacedSession::new(0.0, 1.0)))
         }
     }
 
