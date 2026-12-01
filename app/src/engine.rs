@@ -11,7 +11,7 @@ use std::{
 use openlang_core::{
     Error, Result,
     auto_language::to_prepare,
-    domain::{EVENT_SCHEMA, EventBody, SessionEvent, Speakers},
+    domain::{EventBody, SessionEvent, Speakers},
     ports::{EventSink, Job, Provider, Readiness, SecretStore},
     registry::{Registry, check_consent},
     session::Session,
@@ -37,11 +37,13 @@ pub enum Status {
     Error { error: Error },
 }
 
-/// A model that downloads while captions go on, for the island. Sent as `null` once it is done.
+/// A model that downloads while captions go on, for the island. Sent as `null` once it is done,
+/// and with `error` when it failed: captions go on without it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Download {
     pub name: String,
     pub progress: f32,
+    pub error: Option<Error>,
 }
 
 pub struct Engine {
@@ -63,8 +65,6 @@ pub struct Engine {
     app: AppHandle,
     /// Set while the speaker models download, so only one download runs.
     fetching_speakers: AtomicBool,
-    /// Set once a failed speaker download was shown, so it is shown only once.
-    speaker_failure_shown: AtomicBool,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -122,7 +122,6 @@ impl Engine {
             history,
             app,
             fetching_speakers: AtomicBool::new(false),
-            speaker_failure_shown: AtomicBool::new(false),
         }
     }
 
@@ -231,6 +230,10 @@ impl Engine {
             .speaker_models(level)
             .into_iter()
             .any(needs_download);
+        if !missing && !self.fetching_speakers.load(SeqCst) {
+            // A failure shown earlier no longer matters.
+            self.show_download(None);
+        }
         if missing && !self.fetching_speakers.swap(true, SeqCst) {
             let app = self.app.clone();
             std::thread::spawn(move || fetch_speakers(&app, level));
@@ -243,38 +246,6 @@ impl Engine {
         let _ = self
             .app
             .emit_to(Floating::Island.label(), "download", download);
-    }
-
-    /// Shows a speaker download failure once, and only while a session runs.
-    fn report_speaker_failure(&self, error: Error) {
-        if self.speaker_failure_shown.load(SeqCst) {
-            return;
-        }
-        if self.tell_island(error) {
-            self.speaker_failure_shown.store(true, SeqCst);
-        }
-    }
-
-    /// Sends the running session's island a problem without stopping it. False when none runs.
-    fn tell_island(&self, error: Error) -> bool {
-        let Ok(session) = self.session.try_lock() else {
-            return false;
-        };
-        let Some(id) = session.as_ref().map(|s| s.id) else {
-            return false;
-        };
-        drop(session);
-        let event = SessionEvent {
-            schema: EVENT_SCHEMA,
-            session: id,
-            body: EventBody::Failed {
-                node: "speakers".into(),
-                error,
-            },
-        };
-        self.app
-            .emit_to(Floating::Island.label(), "session", event)
-            .is_ok()
     }
 
     /// Stops and starts a running session under one lock, so it is built again from the settings
@@ -388,6 +359,8 @@ fn needs_download(model: &dyn Provider) -> bool {
     )
 }
 
+const SPEAKER_MODELS: &str = "speaker models";
+
 /// Downloads the speaker models, then reopens a running session so its speaker stage joins.
 fn fetch_speakers(app: &AppHandle, level: Speakers) {
     let Some(engine) = app.try_state::<Shared>().map(|s| s.inner().clone()) else {
@@ -403,8 +376,9 @@ fn fetch_speakers(app: &AppHandle, level: Speakers) {
             return;
         }
         engine.show_download(Some(Download {
-            name: "speaker models".into(),
+            name: SPEAKER_MODELS.into(),
             progress,
+            error: None,
         }));
     };
     let fetched = models
@@ -412,11 +386,17 @@ fn fetch_speakers(app: &AppHandle, level: Speakers) {
         .enumerate()
         .try_for_each(|(done, model)| fetch(*model, &|progress| show(done, progress)));
     engine.fetching_speakers.store(false, SeqCst);
-    engine.show_download(None);
     match fetched {
-        // A failed start is already visible as a status.
-        Ok(()) => drop(engine.reopen()),
-        Err(error) => engine.report_speaker_failure(error),
+        Ok(()) => {
+            engine.show_download(None);
+            // A failed start is already visible as a status.
+            drop(engine.reopen());
+        }
+        Err(error) => engine.show_download(Some(Download {
+            name: SPEAKER_MODELS.into(),
+            progress: 0.0,
+            error: Some(error),
+        })),
     }
 }
 
