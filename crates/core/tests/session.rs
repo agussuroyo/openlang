@@ -578,37 +578,6 @@ fn a_stuck_provider_cannot_block_stop() {
 }
 
 #[test]
-fn cancel_does_not_wait_for_queued_work() {
-    let (tx, rx) = mpsc::channel();
-    let mut g = GraphBuilder::default();
-    let v = g.root(Box::new(Voice { out: None })).unwrap();
-    g.add(Box::new(Speaker(tx)), &[v]).unwrap();
-    let graph = g.start(Arc::new(|_, _| {})).unwrap();
-    for _ in 0..20 {
-        graph
-            .input()
-            .emit(Packet::Translation(Arc::new(Translation {
-                segment: Segment {
-                    id: SegmentId::new(),
-                    revision: 0,
-                    origin: Origin::System,
-                    speaker: None,
-                    start: Duration::ZERO,
-                    end: Duration::ZERO,
-                    is_final: true,
-                },
-                source: String::new(),
-                language: "id".into(),
-                text: String::new(),
-            })));
-    }
-    let t = Instant::now();
-    graph.cancel();
-    assert!(t.elapsed() < Duration::from_secs(1));
-    assert!(rx.try_iter().count() < 20);
-}
-
-#[test]
 fn loudness_ignores_room_noise_and_fills_with_loud_sound() {
     use openlang_core::session::loudness;
     assert_eq!(loudness(&[]), 0.0);

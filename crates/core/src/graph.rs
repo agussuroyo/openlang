@@ -434,12 +434,6 @@ impl Graph {
         }
     }
 
-    /// Stops as soon as the running calls return. Queued packets are discarded.
-    pub fn cancel(mut self) {
-        self.wake_cancelled();
-        self.close();
-    }
-
     fn close(&mut self) {
         if !std::mem::replace(&mut self.closed, true) {
             self.input.close();
