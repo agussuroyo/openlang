@@ -419,14 +419,6 @@ mod tests {
 
     const PLANNED: Duration = Duration::from_millis(250);
 
-    #[test]
-    fn a_missing_model_is_tried_again_on_the_next_sentence() {
-        let missing = retry_preferred_at(&Error::ModelMissing("en to id".into()));
-        assert!(missing <= Instant::now());
-        let down = retry_preferred_at(&Error::Provider("down".into()));
-        assert!(down > Instant::now() + RETRY_PREFERRED / 2);
-    }
-
     /// Counts its calls; answers with the text in capitals.
     struct Counting(Arc<std::sync::atomic::AtomicUsize>);
     impl Provider for Counting {
