@@ -20,8 +20,7 @@ use openlang_core::{
 use openlang_models::{Bundle, Download};
 
 pub fn register(registry: &mut Registry, models: PathBuf) {
-    // Parts sit in <pair>/<version>/.
-    openlang_models::remove_stale_parts(&models.join("bergamot"), 2);
+    openlang_models::remove_stale_parts(&models.join("bergamot"), folders());
     registry.translators.push(Arc::new(Bergamot {
         descriptor: Descriptor {
             id: "bergamot",
@@ -35,6 +34,13 @@ pub fn register(registry: &mut Registry, models: PathBuf) {
             downloads: Mutex::default(),
         }),
     }));
+}
+
+/// How many folders `Direction::path` puts between the root and a file.
+fn folders() -> usize {
+    let d = &catalog::ALL[0];
+    let path = d.path(Path::new(""), &d.model);
+    path.components().count().saturating_sub(1)
 }
 
 /// One file of a model, as stored in Mozilla's registry.
@@ -101,8 +107,11 @@ impl Direction {
     }
 
     /// Older versions are no longer used. One still open fails to go on Windows; it goes with
-    /// the next download.
+    /// the next download. Without a version this one's files sit beside them, so all stay.
     fn remove_old_versions(&self, root: &Path) {
+        if self.version().is_empty() {
+            return;
+        }
         let Ok(entries) = std::fs::read_dir(self.home(root)) else {
             return;
         };
@@ -370,14 +379,55 @@ mod tests {
     }
 
     #[test]
-    fn the_catalog_pins_every_file() {
+    fn every_direction_is_one_pinned_run() {
         assert!(catalog::ALL.len() > 100);
+        let mut seen = std::collections::HashSet::new();
         for d in catalog::ALL {
             assert!(d.from == "en" || d.to == "en");
+            assert!(seen.insert((d.from, d.to)), "{}-{} twice", d.from, d.to);
+            assert!(!d.version().is_empty(), "{}-{} has no run", d.from, d.to);
             for f in d.files() {
                 assert_eq!(f.sha256.len(), 64);
-                assert!(f.bytes > 0 && f.path.ends_with(".gz"));
+                assert!(f.path.ends_with(".gz"), "{}", f.path);
+                assert!(f.path.contains(&format!("/{}/", d.version())), "{}", f.path);
             }
         }
+        assert_eq!(folders(), 2);
+    }
+
+    fn direction(model: &'static str) -> Direction {
+        let file = |path| File {
+            path,
+            bytes: 1,
+            sha256: "",
+        };
+        Direction {
+            from: "xx",
+            to: "en",
+            model: file(model),
+            src_vocab: file("vocab.spm.gz"),
+            trg_vocab: None,
+            shortlist: file("lex.bin.gz"),
+        }
+    }
+
+    #[test]
+    fn old_versions_go_and_files_without_a_version_stay() {
+        let root = std::env::temp_dir().join(format!("openlang-bergamot-{}", std::process::id()));
+        let home = root.join("xx-en");
+        for file in ["run1/model.bin", "run2/model.bin", "model.bin"] {
+            let path = home.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"").unwrap();
+        }
+        direction("model.bin.gz").remove_old_versions(&root);
+        assert!(home.join("model.bin").is_file());
+        assert!(home.join("run1/model.bin").is_file());
+
+        direction("models/xx-en/run2/exported/model.bin.gz").remove_old_versions(&root);
+        assert!(home.join("run2/model.bin").is_file());
+        assert!(!home.join("run1").exists());
+        assert!(!home.join("model.bin").exists());
+        let _ = std::fs::remove_dir_all(root);
     }
 }
