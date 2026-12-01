@@ -283,15 +283,13 @@ impl Engine {
 
     /// Reopens the running session with its speakers, when it went without them and the
     /// settings still want the models that are now here. The history goes on in the same file.
+    /// A level changed during the download fetches its own models first.
     fn join_speakers(&self) -> Result<()> {
         let level = self.settings().speakers;
-        let ready = level != Speakers::Off
-            && !self
-                .registry
-                .speaker_models(level)
-                .into_iter()
-                .any(needs_download);
-        if !ready || !self.speakers_waiting.load(SeqCst) {
+        if level == Speakers::Off || !self.speakers_waiting.load(SeqCst) {
+            return Ok(());
+        }
+        if self.speakers_missing(level) {
             return Ok(());
         }
         self.reopen(Conversation::Same)
