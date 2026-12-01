@@ -15,7 +15,10 @@ use openlang_core::{
     Error, Result,
     auto_language::to_prepare,
     domain::{EventBody, SessionEvent, Speakers},
-    ports::{EventSink, Halt, HaltFlag, Job, Progress, Provider, Readiness, SecretStore},
+    ports::{
+        Descriptor, EventSink, Halt, HaltFlag, Job, Options, Progress, Provider, Readiness,
+        SecretStore,
+    },
     registry::{Registry, check_consent},
     session::{self, Plan, Session},
 };
@@ -24,7 +27,7 @@ use tauri::{AppHandle, Emitter};
 
 use crate::{
     history, hotkey,
-    settings::{Settings, SettingsFile},
+    settings::{Settings, SettingsFile, secret_key},
     windows::{self, Floating, SessionWindows},
 };
 use settings_store::SettingsStore;
@@ -75,8 +78,8 @@ pub enum DownloadTarget {
 }
 
 pub struct Engine {
-    pub registry: Registry,
-    pub secrets: Box<dyn SecretStore>,
+    registry: Registry,
+    secrets: Box<dyn SecretStore>,
     settings: Arc<SettingsStore>,
     status: Mutex<Status>,
     /// Held while starting or stopping, so the two never overlap.
@@ -221,11 +224,7 @@ impl Engine {
 
     /// Downloads what the preferred providers of `plan` still miss.
     fn prepare_models(&self, plan: &Plan) -> Result<()> {
-        let job = |options: &openlang_core::ports::Options| Job {
-            source: plan.source_language.clone(),
-            target: plan.target_language.clone(),
-            options: options.clone(),
-        };
+        let job = |options: &Options| job(&plan.source_language, &plan.target_language, options);
         // Only the preferred providers are prepared; fallbacks must already be usable.
         if let Some(c) = plan.stt.first() {
             let p = self.registry.stt(&c.id)?;
@@ -251,6 +250,33 @@ impl Engine {
 
     fn history_file(&self) -> u64 {
         *lock(&self.history_file).get_or_insert_with(history::now_ms)
+    }
+
+    pub fn registry(&self) -> &Registry {
+        &self.registry
+    }
+
+    pub fn set_secret(&self, provider: &str, key: &str, value: &str) -> Result<()> {
+        self.secrets.set(&secret_key(provider, key), value)
+    }
+
+    /// The options of `d` with its stored secrets. Without a system keychain (Linux with no Secret
+    /// Service) those without secrets, so Settings still opens.
+    pub fn options_shown(&self, s: &Settings, d: &Descriptor) -> Options {
+        s.options_for(d, self.secrets.as_ref())
+            .unwrap_or_else(|_| s.options.get(d.id).cloned().unwrap_or_default())
+    }
+
+    /// How ready `p` is for the languages of `s`, counting the `detector` a Start prepares with it.
+    pub fn readiness(
+        &self,
+        s: &Settings,
+        p: &dyn Provider,
+        detector: Option<&dyn Provider>,
+        options: &Options,
+    ) -> Readiness {
+        let job = job(&s.source_language, &s.target_language, options);
+        to_prepare(p, detector, &job).readiness(&job)
     }
 
     pub fn detector(&self) -> Option<&dyn Provider> {
@@ -535,6 +561,15 @@ impl Engine {
             self.reopen()?;
         }
         Ok(())
+    }
+}
+
+/// What a provider is asked to work with: from `source` (`None` detects) into `target`.
+fn job(source: &Option<String>, target: &str, options: &Options) -> Job {
+    Job {
+        source: source.clone(),
+        target: target.to_owned(),
+        options: options.clone(),
     }
 }
 

@@ -1,8 +1,7 @@
 use openlang_core::{
     Error, Result,
-    auto_language::to_prepare,
     domain::Origin,
-    ports::{Descriptor, FieldKind, Halt, Job, Languages, Location, Provider, Readiness},
+    ports::{Descriptor, FieldKind, Halt, Languages, Location, Provider, Readiness},
 };
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
@@ -11,7 +10,7 @@ use crate::{
     engine::{DownloadTarget, Engine, Shared, Status},
     hotkey,
     placement::{Edge, Place},
-    settings::{Settings, secret_key},
+    settings::Settings,
     windows::{self, Floating},
 };
 
@@ -59,28 +58,19 @@ fn info(
     detector: Option<&dyn Provider>,
 ) -> ProviderInfo {
     let d = p.descriptor().clone();
-    // Without a system keychain (Linux with no Secret Service) Settings still opens.
-    let options = s
-        .options_for(&d, e.secrets.as_ref())
-        .unwrap_or_else(|_| s.options.get(d.id).cloned().unwrap_or_default());
+    let options = e.options_shown(s, &d);
     let stored_secrets = d
         .fields
         .iter()
         .filter(|f| f.kind == FieldKind::Secret && options.contains_key(f.key))
         .map(|f| f.key)
         .collect();
-    let location = p.location(&options);
-    let job = Job {
-        source: s.source_language.clone(),
-        target: s.target_language.clone(),
-        options,
-    };
     let mut languages = p.languages();
     languages.can_detect |= detector.is_some();
     ProviderInfo {
-        location,
+        location: p.location(&options),
         languages,
-        readiness: to_prepare(p, detector, &job).readiness(&job),
+        readiness: e.readiness(s, p, detector, &options),
         stored_secrets,
         descriptor: d,
     }
@@ -94,7 +84,7 @@ pub async fn snapshot(app: AppHandle, engine: State<'_, Shared>) -> Result<Snaps
         Ok(Snapshot {
             hotkey_works: hotkey::works(&app, &s.hotkey),
             sources: e
-                .registry
+                .registry()
                 .sources
                 .iter()
                 .map(|x| SourceInfo {
@@ -102,18 +92,18 @@ pub async fn snapshot(app: AppHandle, engine: State<'_, Shared>) -> Result<Snaps
                 })
                 .collect(),
             stt: e
-                .registry
+                .registry()
                 .stt
                 .iter()
                 .map(|p| info(&e, &s, p.as_ref(), e.detector()))
                 .collect(),
             translators: e
-                .registry
+                .registry()
                 .translators
                 .iter()
                 .map(|p| info(&e, &s, p.as_ref(), None))
                 .collect(),
-            separates: e.registry.separator.is_some(),
+            separates: e.registry().separator.is_some(),
             settings: s,
         })
     })
@@ -153,7 +143,7 @@ pub async fn set_secret(
     value: String,
 ) -> Result<()> {
     let e = engine.inner().clone();
-    background(move || e.secrets.set(&secret_key(&provider, &key), &value)).await
+    background(move || e.set_secret(&provider, &key, &value)).await
 }
 
 #[tauri::command]
