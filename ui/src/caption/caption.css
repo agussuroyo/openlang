@@ -13,6 +13,10 @@
   }
 }
 
+:root {
+  --quiet-fade: 200ms;
+}
+
 /* Fills the window exactly like the system blur under it; a pseudo element so the layout stays as it is. */
 body[data-backdrop='true']::before {
   content: '';
@@ -35,7 +39,7 @@ body[data-backdrop='true']::before {
   font-weight: 600;
   line-height: 1.3;
   cursor: grab;
-  transition: opacity 0.2s ease;
+  transition: opacity var(--quiet-fade) ease;
 }
 .subtitle.quiet {
   opacity: 0;

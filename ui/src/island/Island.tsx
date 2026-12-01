@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { Icon, type IconName } from '../shared/icons';
 import { explain, short, usePlatform, type Explained } from '../shared/platform';
+import { num } from '../shared/motion';
 import { isLive } from '../shared/status';
 import { commands } from '../shared/tauri';
 import type {
@@ -18,7 +19,6 @@ import { soundBars, type SoundBars } from './bars';
 import { Clock } from './Clock';
 import { shape, type Shape, type View } from './shape';
 
-const PAD = 10; // room around the island for its overshoot
 const SETTLE = 700; // ms the window keeps its larger size while the island shrinks
 const COLLAPSE = 5000; // ms the panel stays open
 const PROMPT_HINT = 5000; // ms before "Starting" points at the macOS dialog
@@ -52,10 +52,11 @@ export function Island() {
     const el = island.current;
     const root = barsRoot.current;
     if (!el || !root) return;
+    const pad = num('--island-pad');
     let size: [number, number] = [0, 0];
     let settle = 0;
     const fit = ([w, h]: [number, number]) => {
-      const want: [number, number] = [w + 2 * PAD, h + 2 * PAD];
+      const want: [number, number] = [w + 2 * pad, h + 2 * pad];
       clearTimeout(settle);
       const room: [number, number] = [Math.max(size[0], want[0]), Math.max(size[1], want[1])];
       const apply = (s: [number, number]) => {

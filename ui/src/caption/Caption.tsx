@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef } from 'react';
+import { num } from '../shared/motion';
 import { isLive } from '../shared/status';
 import { commands } from '../shared/tauri';
 import type { SessionEvent, Settings, Status } from '../shared/types';
@@ -7,8 +8,6 @@ import { useTauriEvents } from '../shared/useTauriEvents';
 import { applyStyle } from './style';
 import { subtitles, type Subtitles } from './subtitles';
 import { turn } from './turn';
-
-const HIDE_AFTER = 220; // ms, the fade of .quiet
 
 const visible = (e: Element) => getComputedStyle(e).display !== 'none';
 const gap = (e: Element) => parseFloat(getComputedStyle(e).rowGap);
@@ -52,6 +51,7 @@ export function Caption() {
     const [first, second] = m?.children ?? [];
     if (!m || !(first instanceof HTMLElement) || !(second instanceof HTMLElement)) return;
     const s = state.current;
+    const hideAfter = num('--quiet-fade') + 20; // ms, once the fade of .quiet is over
     // The window itself goes away when there is nothing to read, so it never covers or blocks anything.
     const show = (on: boolean) => {
       clearTimeout(s.hiding);
@@ -64,7 +64,7 @@ export function Caption() {
         s.hiding = setTimeout(() => {
           s.shown = false;
           void commands.setVisible('caption', false);
-        }, HIDE_AFTER);
+        }, hideAfter);
     };
     // Both turns move in one call; the window is fitted once after.
     let fitting = false;

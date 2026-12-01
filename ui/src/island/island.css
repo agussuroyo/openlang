@@ -4,10 +4,14 @@
     background: transparent;
   }
 }
+/* Room around the island for its overshoot; Island.tsx sizes the window with it. */
+:root {
+  --island-pad: 10px;
+}
 /* The island sits at the window edge it is anchored to and grows away from it. */
 #root {
   display: flex;
-  padding: 10px;
+  padding: var(--island-pad);
   justify-content: center;
   align-items: flex-start;
   cursor: grab;
