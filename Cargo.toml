@@ -16,6 +16,7 @@ openlang-audio-coreaudio = { path = "crates/audio-coreaudio" }
 openlang-audio-cpal = { path = "crates/audio-cpal" }
 openlang-audio-dialogue = { path = "crates/audio-dialogue" }
 openlang-audio-dsp = { path = "crates/audio-dsp" }
+openlang-audio-speakers = { path = "crates/audio-speakers" }
 openlang-contract = { path = "crates/contract" }
 openlang-models = { path = "crates/models" }
 openlang-provider-openai = { path = "crates/provider-openai" }
