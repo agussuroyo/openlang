@@ -16,7 +16,7 @@ use std::{
 use openlang_core::{
     Error, Result,
     domain::{EventBody, SessionEvent, Speakers},
-    ports::{EventSink, Halt, HaltFlag, Job, Options, Progress, Provider, Readiness, SecretStore},
+    ports::{EventSink, Halt, HaltFlag, Job, Options, Progress, Provider, SecretStore},
     registry::Registry,
     session::{self, Plan, Session},
 };
@@ -299,7 +299,7 @@ impl Engine {
             .registry
             .speaker_models(level)
             .into_iter()
-            .any(|model| needs_download(model, &Job::default()));
+            .any(|model| model.readiness(&Job::default()).needs_download());
         if !missing {
             self.forget_failed_download();
             return false;
@@ -353,7 +353,7 @@ impl Engine {
         let Some(paused) = self.start_download.take_paused() else {
             return Ok(());
         };
-        if !needs_download(paused.provider.as_ref(), &paused.job) {
+        if !paused.provider.readiness(&paused.job).needs_download() {
             self.set_status(Status::Idle);
             return Ok(());
         }
@@ -566,8 +566,4 @@ fn job(source: &Option<String>, target: &str, options: &Options) -> Job {
         target: target.to_owned(),
         options: options.clone(),
     }
-}
-
-fn needs_download(model: &dyn Provider, job: &Job) -> bool {
-    matches!(model.readiness(job), Readiness::NeedsDownload { .. })
 }

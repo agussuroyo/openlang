@@ -117,7 +117,7 @@ pub trait Provider: Send + Sync {
     }
     /// Downloads what `readiness` asks for, if anything, then says whether it is ready.
     fn ensure(&self, job: &Job, progress: &Progress) -> Result<()> {
-        if matches!(self.readiness(job), Readiness::NeedsDownload { .. }) {
+        if self.readiness(job).needs_download() {
             self.prepare(job, progress)?;
         }
         self.readiness(job).into_result()
@@ -297,6 +297,10 @@ pub fn unsupported(message: impl Into<String>) -> Readiness {
 }
 
 impl Readiness {
+    pub fn needs_download(&self) -> bool {
+        matches!(self, Self::NeedsDownload { .. })
+    }
+
     pub fn into_result(self) -> Result<()> {
         match self {
             Self::Ready => Ok(()),

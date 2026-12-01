@@ -78,10 +78,7 @@ pub fn descriptor(p: &dyn Provider) {
 
 pub fn make_ready(p: &dyn Provider, job: &Job) {
     descriptor(p);
-    if matches!(p.readiness(job), Readiness::NeedsDownload { .. }) {
-        p.prepare(job, &Progress::silent()).unwrap();
-    }
-    assert_eq!(p.readiness(job), Readiness::Ready);
+    p.ensure(job, &Progress::silent()).unwrap();
 }
 
 /// Stopping before any sound arrived must not hang.
