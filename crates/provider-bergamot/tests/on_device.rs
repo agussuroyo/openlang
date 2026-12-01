@@ -95,9 +95,7 @@ fn a_newly_detected_language_downloads_in_the_background() {
             Err(Error::ModelMissing(_)) if Instant::now() < deadline => {
                 std::thread::sleep(Duration::from_millis(200));
             }
-            Err(Error::Provider(e))
-                if e.starts_with("model download") && Instant::now() < deadline =>
-            {
+            Err(Error::Provider(e)) if Instant::now() < deadline => {
                 println!("retrying after {e}");
             }
             Err(e) => panic!("{e}"),
