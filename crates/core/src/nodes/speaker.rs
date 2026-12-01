@@ -544,7 +544,6 @@ fn talker_runs(active: &[u8], known: &[Option<Speaker>]) -> Vec<Run> {
 mod tests {
     use super::*;
     use crate::graph::Probe;
-    use crate::progress::Progress;
 
     const ONE: Option<Speaker> = Some(Speaker::Person { number: 1 });
     const TWO: Option<Speaker> = Some(Speaker::Person { number: 2 });

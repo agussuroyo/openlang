@@ -15,7 +15,7 @@ use std::{
 use flate2::{Compression, write::GzEncoder};
 use openlang_core::{
     Error,
-    progress::{Halt, HaltFlag, Progress},
+    ports::{Halt, HaltFlag, Progress},
 };
 use openlang_models::Download;
 use sha2::{Digest, Sha256};

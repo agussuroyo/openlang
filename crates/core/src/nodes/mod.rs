@@ -15,7 +15,7 @@ pub use sink::SinkNode;
 pub use speaker::SpeakerNode;
 pub use stt::SttNode;
 pub use transform::TransformNode;
-pub use translate::{TranslateNode, primary, same_language, traditional_chinese};
+pub use translate::TranslateNode;
 pub use voice::VoiceNode;
 
 use crate::{Error, Result, graph::Emitter};

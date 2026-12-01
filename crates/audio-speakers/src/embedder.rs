@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use openlang_core::{Result, ports::*};
+use openlang_core::{Result, domain::SPEECH_RATE, ports::*};
 use tract_onnx::prelude::*;
 
 use crate::{
@@ -27,7 +27,7 @@ impl Kind for Embedder {
 
     fn load(directory: &Path) -> Result<Plan> {
         let plan = load(&Self::FILES[0].path(directory), &[])?;
-        Embed::new(plan.clone()).embed(&[0.0; 16_000])?;
+        Embed::new(plan.clone()).embed(&[0.0; SPEECH_RATE])?;
         Ok(plan)
     }
 }

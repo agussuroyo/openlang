@@ -1,6 +1,6 @@
 //! Speech to text. Finished utterances only, because every request may cost money.
 
-use openlang_core::{Result, ports::*};
+use openlang_core::{Result, domain::SPEECH_RATE, ports::*};
 use openlang_speech_chunks::{ChunkedSession, Heard, Recognizer};
 use serde_json::Value;
 
@@ -37,7 +37,7 @@ impl SpeechToText for Server<SpeechApi> {
             language: job
                 .source
                 .as_deref()
-                .map(|t| openlang_core::nodes::primary(t).to_owned()),
+                .map(|t| openlang_core::language::primary(t).to_owned()),
         };
         Ok(Box::new(ChunkedSession::new(listen, out, None)))
     }
@@ -159,8 +159,9 @@ fn wav(samples: &[f32]) -> Vec<u8> {
     for v in [1u16, 1] {
         out.extend_from_slice(&v.to_le_bytes());
     }
-    out.extend_from_slice(&16_000u32.to_le_bytes());
-    out.extend_from_slice(&32_000u32.to_le_bytes());
+    let rate = SPEECH_RATE as u32;
+    out.extend_from_slice(&rate.to_le_bytes());
+    out.extend_from_slice(&(rate * 2).to_le_bytes());
     for v in [2u16, 16] {
         out.extend_from_slice(&v.to_le_bytes());
     }

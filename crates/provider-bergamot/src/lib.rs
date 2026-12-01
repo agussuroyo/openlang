@@ -13,7 +13,7 @@ use std::{
 use fxtranslate::engine::Engine;
 use openlang_core::{
     Error, Result, cpu,
-    nodes::{primary, traditional_chinese},
+    language::{primary, traditional_chinese},
     ports::*,
     registry::Registry,
 };

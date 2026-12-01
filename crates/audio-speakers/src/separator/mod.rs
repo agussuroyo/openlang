@@ -16,7 +16,7 @@ use runner::{Model, Runner};
 pub struct Separator;
 
 /// Audio the model learns a voice from: 3 s.
-const ENROLLMENT: usize = 48_000;
+const ENROLLMENT: usize = 3 * openlang_core::domain::SPEECH_RATE;
 /// Short-time Fourier frames: 512 samples every 128, centred by mirroring 256 at the start.
 const FFT: usize = 512;
 const HOP: usize = 128;

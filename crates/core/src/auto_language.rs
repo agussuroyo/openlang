@@ -17,14 +17,14 @@ use std::{
 
 use crate::{
     Result,
-    domain::{AudioChunk, AudioFormat, Speaker},
-    nodes::primary,
+    domain::{AudioChunk, SPEECH_RATE, Speaker, speech_duration},
+    language::primary,
     ports::*,
 };
 
-const RATE: usize = AudioFormat::SPEECH.sample_rate as usize;
+const RATE: usize = SPEECH_RATE;
 /// How much speech one detection hears.
-const WINDOW: usize = RATE * 3;
+pub const WINDOW: usize = RATE * 3;
 /// How often a detection starts.
 const STEP: usize = RATE;
 /// How often a detection starts while a recognizer is open and no switch is pending.
@@ -266,7 +266,7 @@ impl AutoLanguage {
             return;
         }
         self.since_detection = 0;
-        let from = end(chunk).saturating_sub(Duration::from_secs_f64(seconds(WINDOW)));
+        let from = end(chunk).saturating_sub(speech_duration(WINDOW));
         // Full means a detection is still running; this window is skipped.
         let _ = self
             .requests
@@ -469,13 +469,8 @@ fn prepare(provider: &dyn SpeechToText, job: &Job) -> Result<()> {
     Ok(())
 }
 
-fn seconds(samples: usize) -> f64 {
-    samples as f64 / RATE as f64
-}
-
-/// Where the chunk's last sample ends in this session.
 fn end(chunk: &AudioChunk) -> Duration {
-    chunk.at + Duration::from_secs_f64(seconds(chunk.samples.len()))
+    chunk.at + speech_duration(chunk.samples.len())
 }
 
 fn label(current: &Current, mut update: SttUpdate) -> SttUpdate {

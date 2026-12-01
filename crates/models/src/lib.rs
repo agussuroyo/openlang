@@ -13,7 +13,7 @@ use std::{
 use flate2::read::GzDecoder;
 use openlang_core::{
     Error, Result,
-    progress::{Halt, Progress},
+    ports::{Halt, Progress},
 };
 use sha2::{Digest, Sha256};
 

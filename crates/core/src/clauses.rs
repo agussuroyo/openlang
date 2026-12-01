@@ -6,7 +6,7 @@ use std::{
     sync::Mutex,
 };
 
-use crate::{Result, domain::SegmentId, graph::lock, nodes::primary};
+use crate::{Result, domain::SegmentId, graph::lock, language::word_separator};
 
 /// Segments whose clauses are kept: the one being spoken, and those whose final may still be
 /// on its way.
@@ -70,7 +70,7 @@ impl Clauses {
                 }
             })
             .collect::<Result<Vec<_>>>()?;
-        Ok(parts.join(separator(target)))
+        Ok(parts.join(word_separator(target)))
     }
 
     fn get(&self, segment: SegmentId, clause: &str) -> Option<String> {
@@ -135,14 +135,6 @@ fn key(clause: &str) -> String {
 fn span<'a>(text: &'a str, first: &str, last: &str) -> &'a str {
     let offset = |part: &str| part.as_ptr() as usize - text.as_ptr() as usize;
     &text[offset(first)..offset(last) + last.len()]
-}
-
-/// Chinese and Japanese are written without spaces between words.
-fn separator(target: &str) -> &'static str {
-    match primary(target) {
-        "zh" | "ja" => "",
-        _ => " ",
-    }
 }
 
 #[cfg(test)]

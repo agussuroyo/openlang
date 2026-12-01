@@ -9,7 +9,7 @@ use openlang_core::{
     registry::Registry,
 };
 
-const RATE: usize = 16_000;
+const RATE: usize = openlang_core::domain::SPEECH_RATE;
 const GAP: usize = RATE * 3 / 10;
 const OVERLAP: usize = 3 * RATE;
 

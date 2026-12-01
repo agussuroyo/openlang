@@ -3,7 +3,7 @@
 
 use std::{path::Path, sync::Arc};
 
-use openlang_core::{Result, ports::*};
+use openlang_core::{Result, domain::SPEECH_RATE, ports::*};
 use tract_onnx::prelude::*;
 
 use crate::module::{File, Kind, Module, Plan, failed, fill, load, numbers};
@@ -86,7 +86,7 @@ fn speakers(classes: &[f32]) -> [f32; OVERLAP_SPEAKERS] {
 
 impl OverlapSession for Listen {
     fn frame_seconds(&self) -> f32 {
-        STEP as f32 / 16_000.0
+        STEP as f32 / SPEECH_RATE as f32
     }
     fn activity(&mut self, samples: &[f32]) -> Result<Vec<[f32; OVERLAP_SPEAKERS]>> {
         let mut out = Vec::with_capacity(samples.len().div_ceil(STEP));

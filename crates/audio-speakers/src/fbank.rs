@@ -9,7 +9,7 @@ pub const BINS: usize = 80;
 const LENGTH: usize = 400;
 const SHIFT: usize = 160;
 const FFT: usize = 512;
-const RATE: f32 = 16_000.0;
+const RATE: f32 = openlang_core::domain::SPEECH_RATE as f32;
 const LOW_HZ: f32 = 20.0;
 const PREEMPHASIS: f32 = 0.97;
 

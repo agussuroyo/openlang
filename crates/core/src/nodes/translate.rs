@@ -14,6 +14,7 @@ use crate::{
     clauses::Clauses,
     domain::*,
     graph::{Emitter, Node, QueuePolicy, lock},
+    language::same_language,
     ports::*,
 };
 
@@ -313,26 +314,6 @@ impl TranslateNode {
     }
 }
 
-/// `en-US` and `en` are the same language for translation purposes.
-pub fn primary(tag: &str) -> &str {
-    tag.split(['-', '_']).next().unwrap_or(tag)
-}
-
-/// Chinese in traditional characters: `zh-Hant`, or a region that writes them.
-pub fn traditional_chinese(tag: &str) -> bool {
-    primary(tag).eq_ignore_ascii_case("zh")
-        && tag.split(['-', '_']).skip(1).any(|part| {
-            ["hant", "tw", "hk", "mo"]
-                .iter()
-                .any(|t| part.eq_ignore_ascii_case(t))
-        })
-}
-
-/// Text in `a` reads as `b` without translation. Chinese scripts count as different.
-pub fn same_language(a: &str, b: &str) -> bool {
-    primary(a).eq_ignore_ascii_case(primary(b)) && traditional_chinese(a) == traditional_chinese(b)
-}
-
 impl Node for TranslateNode {
     fn name(&self) -> String {
         "translate".into()
@@ -419,16 +400,6 @@ impl Node for TranslateNode {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::progress::Progress;
-
-    #[test]
-    fn chinese_scripts_are_different_languages() {
-        assert!(same_language("id-ID", "id"));
-        assert!(same_language("zh", "zh-Hans"));
-        assert!(same_language("zh-TW", "zh_Hant"));
-        assert!(!same_language("zh-CN", "zh-Hant"));
-        assert!(!same_language("en", "id"));
-    }
 
     const PLANNED: Duration = Duration::from_millis(250);
 

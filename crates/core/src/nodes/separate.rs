@@ -1035,7 +1035,6 @@ mod tests {
     use std::sync::Mutex;
 
     use super::*;
-    use crate::progress::Progress;
     use crate::{graph::Probe, voice::SPEAKING};
 
     fn tone(hz: f32, length: usize) -> Vec<f32> {

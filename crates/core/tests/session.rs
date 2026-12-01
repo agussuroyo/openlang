@@ -1231,7 +1231,7 @@ fn a_broken_enhancer_is_reported_once_and_the_audio_goes_on() {
     assert_eq!(joined(&chunks), audio);
 }
 
-const RATE: usize = 16_000;
+const RATE: usize = openlang_core::domain::SPEECH_RATE;
 /// Two voices as two tones, each a whole number of cycles in a frame and in a separator block.
 const ONE_HZ: f32 = 500.0;
 const TWO_HZ: f32 = 1250.0;

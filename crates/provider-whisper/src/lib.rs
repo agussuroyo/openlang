@@ -12,7 +12,8 @@ use std::{
 
 use openlang_core::{
     Error, Result,
-    auto_language::{Verdict, Votes},
+    auto_language::{self, Verdict, Votes},
+    domain::SPEECH_RATE,
     ports::*,
     registry::Registry,
 };
@@ -137,7 +138,7 @@ impl SpeechToText for Whisper {
         let language = job
             .source
             .as_deref()
-            .map(|tag| openlang_core::nodes::primary(tag).to_owned());
+            .map(|tag| openlang_core::language::primary(tag).to_owned());
         Ok(Box::new(ChunkedSession::new(
             Listen {
                 loaded,
@@ -180,9 +181,9 @@ struct Listen {
 const PARTIAL_EVERY: Duration = Duration::from_millis(300);
 
 /// Whisper rejects anything shorter than a second.
-const SHORTEST: usize = 17_600;
+const SHORTEST: usize = SPEECH_RATE * 11 / 10;
 /// Enough sound to trust the detected language for the rest of the utterance.
-const DETECT_AFTER: usize = 16_000 * 3;
+const DETECT_AFTER: usize = auto_language::WINDOW;
 /// An utterance detected this surely as another language is heard in it before the session
 /// switches, as in a meeting held in several languages (measured: real changes 93 to 100 %).
 const SURE: f32 = 0.9;
@@ -218,7 +219,7 @@ fn detect_language(
 fn max_tokens(samples: usize) -> i32 {
     const PER_SECOND: usize = 12;
     const SLACK: usize = 10;
-    (samples / 16_000 * PER_SECOND + SLACK) as i32
+    (samples / SPEECH_RATE * PER_SECOND + SLACK) as i32
 }
 
 /// Sound Whisper cannot make out can send it round in a loop ("wait, wait, wait, ...", "But
