@@ -1,5 +1,5 @@
 // The history window: saved sessions in a sidebar, the chosen one's lines beside it.
-import { useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { Button } from '../shared/Button';
 import { useBlendedChrome } from '../shared/chrome';
 import { Confirm } from '../shared/Confirm';
@@ -14,6 +14,16 @@ export function History() {
   useBlendedChrome();
   const h = useHistory();
   const [notice, setNotice] = useState<{ text: string; warn?: boolean } | null>(null);
+  const list = useRef<HTMLElement>(null);
+  // A deleted session's buttons are gone: focus goes to the session chosen next, not to the page.
+  const deleted = useRef<string | null>(null);
+
+  useEffect(() => {
+    const gone = deleted.current;
+    if (!gone || h.sessions?.some((s) => s.id === gone) !== false) return;
+    deleted.current = null;
+    list.current?.querySelector<HTMLButtonElement>('[aria-current=page]')?.focus();
+  }, [h.selected, h.sessions]);
 
   const session = h.sessions?.find((s) => s.id === h.selected) ?? null;
   const say = (text: string, warn = false) => {
@@ -50,6 +60,7 @@ export function History() {
           </p>
         )}
         <nav
+          ref={list}
           aria-label="Saved sessions"
           className="flex min-h-0 flex-col gap-0.5 overflow-y-auto"
           onKeyDown={listKey}
@@ -83,7 +94,13 @@ export function History() {
               say(`Saved to ${path}`);
             }, fail)
           }
-          remove={(id) => h.remove(id).catch(fail)}
+          remove={(id) => {
+            deleted.current = id;
+            return h.remove(id).catch((e: unknown) => {
+              deleted.current = null;
+              fail(e);
+            });
+          }}
         />
       </div>
     </div>
