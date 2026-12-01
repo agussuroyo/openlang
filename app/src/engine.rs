@@ -46,6 +46,13 @@ pub struct Download {
     pub error: Option<Error>,
 }
 
+/// Whether a reopened session goes on saving into the history file of the one before.
+#[derive(Clone, Copy)]
+enum Conversation {
+    New,
+    Same,
+}
+
 pub struct Engine {
     pub registry: Registry,
     pub secrets: Box<dyn SecretStore>,
@@ -65,6 +72,10 @@ pub struct Engine {
     app: AppHandle,
     /// Set while the speaker models download, so only one download runs.
     fetching_speakers: AtomicBool,
+    /// Set when the running session went without speakers because their models were missing.
+    speakers_waiting: AtomicBool,
+    /// The history file of the running session's conversation.
+    history_file: Mutex<Option<u64>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -122,6 +133,8 @@ impl Engine {
             history,
             app,
             fetching_speakers: AtomicBool::new(false),
+            speakers_waiting: AtomicBool::new(false),
+            history_file: Mutex::new(None),
         }
     }
 
@@ -139,15 +152,19 @@ impl Engine {
     }
 
     pub fn start(&self) -> Result<()> {
-        self.start_locked(&mut lock(&self.session))
+        self.start_locked(&mut lock(&self.session), Conversation::New)
     }
 
-    fn start_locked(&self, session: &mut Option<Session>) -> Result<()> {
+    fn start_locked(
+        &self,
+        session: &mut Option<Session>,
+        conversation: Conversation,
+    ) -> Result<()> {
         if session.is_some() {
             return Ok(());
         }
         self.set_status(Status::Starting);
-        match self.open() {
+        match self.open(conversation) {
             Ok(s) => {
                 *session = Some(s);
                 self.set_status(Status::Listening);
@@ -162,7 +179,7 @@ impl Engine {
         }
     }
 
-    fn open(&self) -> Result<Session> {
+    fn open(&self, conversation: Conversation) -> Result<Session> {
         let settings = self.settings();
         let mut plan = settings.plan(&self.registry, self.secrets.as_ref())?;
         let job = |options: &openlang_core::ports::Options| Job {
@@ -188,7 +205,9 @@ impl Engine {
             let _ = self.prepare(voice.as_ref(), &Job::default());
         }
         // Never waited for: captions start unlabelled, and the session reopens once they are here.
-        if self.speakers_missing(plan.speakers) {
+        let speakers_waiting = self.speakers_missing(plan.speakers);
+        self.speakers_waiting.store(speakers_waiting, SeqCst);
+        if speakers_waiting {
             plan.speakers = Speakers::Off;
         }
         let mut sinks: Vec<Arc<dyn EventSink>> = vec![
@@ -196,9 +215,23 @@ impl Engine {
             Arc::new(HeardLanguage(self.heard.clone())),
         ];
         if settings.history.save {
-            sinks.push(Arc::new(history::writer(&self.app, self.history.clone())));
+            let file = self.history_file(conversation);
+            sinks.push(Arc::new(history::writer(
+                &self.app,
+                self.history.clone(),
+                file,
+            )));
         }
         Session::start(&self.registry, &plan, sinks, &[])
+    }
+
+    fn history_file(&self, conversation: Conversation) -> u64 {
+        let mut file = lock(&self.history_file);
+        let kept = match conversation {
+            Conversation::New => None,
+            Conversation::Same => *file,
+        };
+        *file.insert(kept.unwrap_or_else(history::now_ms))
     }
 
     pub fn detector(&self) -> Option<&dyn Provider> {
@@ -248,9 +281,25 @@ impl Engine {
             .emit_to(Floating::Island.label(), "download", download);
     }
 
+    /// Reopens the running session with its speakers, when it went without them and the
+    /// settings still want the models that are now here. The history goes on in the same file.
+    fn join_speakers(&self) -> Result<()> {
+        let level = self.settings().speakers;
+        let ready = level != Speakers::Off
+            && !self
+                .registry
+                .speaker_models(level)
+                .into_iter()
+                .any(needs_download);
+        if !ready || !self.speakers_waiting.load(SeqCst) {
+            return Ok(());
+        }
+        self.reopen(Conversation::Same)
+    }
+
     /// Stops and starts a running session under one lock, so it is built again from the settings
     /// and models. A Stop asked for meanwhile wins.
-    fn reopen(&self) -> Result<()> {
+    fn reopen(&self, conversation: Conversation) -> Result<()> {
         let mut session = lock(&self.session);
         if session.is_none() {
             return Ok(());
@@ -261,7 +310,7 @@ impl Engine {
         let started = if stop_asked() {
             Ok(())
         } else {
-            self.start_locked(&mut session)
+            self.start_locked(&mut session, conversation)
         };
         if stop_asked() {
             self.stop_locked(&mut session);
@@ -346,7 +395,7 @@ impl Engine {
             windows::backdrop(&self.app, new.subtitle.backdrop);
         }
         if old.pipeline_differs(&new) {
-            self.reopen()?;
+            self.reopen(Conversation::New)?;
         }
         Ok(())
     }
@@ -390,7 +439,7 @@ fn fetch_speakers(app: &AppHandle, level: Speakers) {
         Ok(()) => {
             engine.show_download(None);
             // A failed start is already visible as a status.
-            drop(engine.reopen());
+            drop(engine.join_speakers());
         }
         Err(error) => engine.show_download(Some(Download {
             name: SPEAKER_MODELS.into(),

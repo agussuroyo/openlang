@@ -20,10 +20,10 @@ struct Saved<'a> {
     line: &'a Entry,
 }
 
-/// Saves the next session; the history window, when open, hears each line.
-pub fn writer(app: &AppHandle, store: Store) -> Writer {
+/// Saves a session into the conversation `file`; the history window, when open, hears each line.
+pub fn writer(app: &AppHandle, store: Store, file: u64) -> Writer {
     let app = app.clone();
-    Writer::start(store, move |session, line| {
+    Writer::start(store, file, move |session, line| {
         let saved = Saved {
             session: session.to_string(),
             line,

@@ -22,14 +22,17 @@ pub struct Writer {
 }
 
 impl Writer {
-    /// `saved` hears every line once it is on disk, with the session it belongs to.
-    pub fn start(store: Store, saved: impl Fn(u64, &Entry) + Send + 'static) -> Self {
+    /// Saves into the conversation `file`, which a session reopened for the same conversation
+    /// keeps. `saved` hears every line once it is on disk, with the file it went to.
+    pub fn start(store: Store, file: u64, saved: impl Fn(u64, &Entry) + Send + 'static) -> Self {
         let (events, inbox) = mpsc::channel();
+        let opened_at = now_ms();
         std::thread::spawn(move || {
             Session {
                 store,
                 saved,
-                started_at: None,
+                file,
+                opened_at,
                 clock: Instant::now(),
                 lines: Utterances::default(),
             }
@@ -58,7 +61,9 @@ impl EventSink for Writer {
 struct Session<F> {
     store: Store,
     saved: F,
-    started_at: Option<u64>,
+    file: u64,
+    /// When `clock` started, in milliseconds since 1970.
+    opened_at: u64,
     clock: Instant,
     lines: Utterances,
 }
@@ -68,7 +73,6 @@ impl<F: Fn(u64, &Entry)> Session<F> {
         loop {
             match inbox.recv_timeout(CHECK) {
                 Ok(EventBody::Started(info)) => {
-                    self.started_at = Some(info.started_at_unix_ms);
                     self.lines = Utterances::new(info.told_apart);
                 }
                 Ok(EventBody::Ended { .. }) | Err(RecvTimeoutError::Disconnected) => break,
@@ -86,16 +90,15 @@ impl<F: Fn(u64, &Entry)> Session<F> {
     }
 
     fn save(&mut self, line: Line) {
-        let session = *self.started_at.get_or_insert_with(now_ms);
         let entry = Entry {
-            at: session + line.at.as_millis() as u64,
+            at: self.opened_at + line.at.as_millis() as u64,
             speaker: line.speaker,
             language: line.language,
             text: line.text,
             translation: line.translation,
         };
-        match self.store.append(session, &entry) {
-            Ok(()) => (self.saved)(session, &entry),
+        match self.store.append(self.file, &entry) {
+            Ok(()) => (self.saved)(self.file, &entry),
             Err(e) => eprintln!("{e}"),
         }
     }
