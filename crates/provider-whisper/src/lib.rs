@@ -6,7 +6,7 @@ mod voice;
 
 use std::{
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, PoisonError, Weak},
+    sync::Arc,
     time::Duration,
 };
 
@@ -17,6 +17,7 @@ use openlang_core::{
     ports::*,
     registry::Registry,
 };
+use openlang_models::Shared;
 use openlang_speech_chunks::{ChunkedSession, Heard, Recognizer};
 use whisper_rs::{
     FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperSegment,
@@ -105,26 +106,16 @@ struct Loaded {
 }
 
 /// Models in use, by file. Two lanes and the language detector share one copy.
-static MODELS: Mutex<Vec<(PathBuf, Weak<WhisperContext>)>> = Mutex::new(Vec::new());
+static MODELS: Shared<PathBuf, WhisperContext> = Shared::new();
 
 /// Callers check the model's readiness first, which also checks the processor.
 fn load(model: &Path) -> Result<Loaded> {
-    let mut models = MODELS.lock().unwrap_or_else(PoisonError::into_inner);
-    models.retain(|(_, shared)| shared.strong_count() > 0);
-    let found = models
-        .iter()
-        .find(|(path, _)| path == model)
-        .and_then(|(_, shared)| shared.upgrade());
-    let shared = match found {
-        Some(shared) => shared,
-        None => {
-            let mut params = WhisperContextParameters::default();
-            params.flash_attn(true);
-            let shared = Arc::new(WhisperContext::new_with_params(model, params).map_err(failed)?);
-            models.push((model.to_owned(), Arc::downgrade(&shared)));
-            shared
-        }
-    };
+    let shared = MODELS.get(&model.to_owned(), || {
+        let mut params = WhisperContextParameters::default();
+        params.flash_attn(true);
+        let context = WhisperContext::new_with_params(model, params).map_err(failed)?;
+        Ok(Arc::new(context))
+    })?;
     Ok(Loaded {
         state: shared.create_state().map_err(failed)?,
         _model: shared,

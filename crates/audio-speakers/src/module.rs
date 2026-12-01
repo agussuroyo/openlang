@@ -4,11 +4,11 @@
 use std::{
     marker::PhantomData,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, PoisonError, Weak},
+    sync::Arc,
 };
 
 use openlang_core::{Error, Result, ports::*};
-use openlang_models::{Bundle, Download};
+use openlang_models::{Bundle, Download, Shared};
 use tract_onnx::prelude::*;
 
 pub type Plan = Arc<TypedRunnableModel>;
@@ -84,7 +84,7 @@ pub struct Module<K: Kind> {
     descriptor: Descriptor,
     directory: PathBuf,
     /// Unloaded once no session holds it, as after a session stops.
-    loaded: Mutex<Weak<K::Loaded>>,
+    loaded: Shared<(), K::Loaded>,
     kind: PhantomData<K>,
 }
 
@@ -98,7 +98,7 @@ impl<K: Kind> Module<K> {
                 fields: vec![],
             },
             directory,
-            loaded: Mutex::new(Weak::new()),
+            loaded: Shared::new(),
             kind: PhantomData,
         }
     }
@@ -106,13 +106,7 @@ impl<K: Kind> Module<K> {
     /// Loads on the caller's thread when no session holds the model; otherwise shares it.
     pub fn loaded(&self) -> Result<Arc<K::Loaded>> {
         self.files().readiness().into_result()?;
-        let mut loaded = self.loaded.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(model) = loaded.upgrade() {
-            return Ok(model);
-        }
-        let model = K::load(&self.directory)?;
-        *loaded = Arc::downgrade(&model);
-        Ok(model)
+        self.loaded.get(&(), || K::load(&self.directory))
     }
 
     fn files(&self) -> Bundle<'static> {

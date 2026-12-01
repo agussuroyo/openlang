@@ -17,6 +17,9 @@ use openlang_core::{
 };
 use sha2::{Digest, Sha256};
 
+mod shared;
+pub use shared::Shared;
+
 pub struct Download<'a> {
     pub url: String,
     /// Size on the wire; a larger reply is refused.

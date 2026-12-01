@@ -7,7 +7,7 @@ mod catalog;
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, Weak},
+    sync::{Arc, Mutex},
 };
 
 use fxtranslate::engine::Engine;
@@ -30,7 +30,7 @@ pub fn register(registry: &mut Registry, models: PathBuf) {
         },
         shared: Arc::new(Shared {
             root: models.join("bergamot"),
-            engines: Mutex::default(),
+            engines: openlang_models::Shared::new(),
             downloads: Mutex::default(),
         }),
     }));
@@ -204,26 +204,16 @@ fn download(route: &[&Direction], root: &Path, progress: &Progress) -> Result<()
 struct Shared {
     root: PathBuf,
     /// Loaded once and used by every session, which keeps memory low.
-    engines: Mutex<HashMap<(&'static str, &'static str), Weak<Engine>>>,
+    engines: openlang_models::Shared<(&'static str, &'static str), Engine>,
     /// Background downloads: `None` while running, the error once one failed.
     downloads: Mutex<HashMap<(&'static str, &'static str), Option<Error>>>,
 }
 
 impl Shared {
     fn engine(&self, d: &'static Direction) -> Result<Arc<Engine>> {
-        let key = (d.from, d.to);
-        let lock = || self.engines.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(engine) = lock().get(&key).and_then(Weak::upgrade) {
-            return Ok(engine);
-        }
         // Loading takes a while; other sessions keep translating meanwhile.
-        let loaded = Arc::new(d.load(&self.root)?);
-        let mut engines = lock();
-        if let Some(engine) = engines.get(&key).and_then(Weak::upgrade) {
-            return Ok(engine);
-        }
-        engines.insert(key, Arc::downgrade(&loaded));
-        Ok(loaded)
+        self.engines
+            .get(&(d.from, d.to), || d.load(&self.root).map(Arc::new))
     }
 
     /// Engines for a route. A missing model starts downloading in the background, so the
