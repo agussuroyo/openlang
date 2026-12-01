@@ -15,14 +15,16 @@ export function History() {
   const h = useHistory();
   const [notice, setNotice] = useState<{ text: string; warn?: boolean } | null>(null);
   const list = useRef<HTMLElement>(null);
-  // A deleted session's buttons are gone: focus goes to the session chosen next, not to the page.
+  const main = useRef<HTMLDivElement>(null);
+  // A deleted session's buttons are gone: focus goes to the session chosen next, or the empty page's heading.
   const deleted = useRef<string | null>(null);
 
   useEffect(() => {
     const gone = deleted.current;
     if (!gone || h.sessions?.some((s) => s.id === gone) !== false) return;
     deleted.current = null;
-    list.current?.querySelector<HTMLButtonElement>('[aria-current=page]')?.focus();
+    const next = list.current?.querySelector<HTMLButtonElement>('[aria-current=page]');
+    (next ?? main.current?.querySelector<HTMLElement>('h2'))?.focus();
   }, [h.selected, h.sessions]);
 
   const session = h.sessions?.find((s) => s.id === h.selected) ?? null;
@@ -79,7 +81,7 @@ export function History() {
           ))}
         </nav>
       </aside>
-      <div className="flex min-h-0 min-w-0 flex-col">
+      <div ref={main} className="flex min-h-0 min-w-0 flex-col">
         <div data-tauri-drag-region className="strip hidden h-9.5 flex-none" />
         <Main
           sessions={h.sessions}
@@ -227,7 +229,9 @@ function Message(props: { title: string; text?: string; warn?: boolean; children
       role={props.warn ? 'alert' : 'status'}
       className="flex flex-col items-start gap-2 px-8 pt-7 max-[700px]:px-5"
     >
-      <h2 className={`text-[17px] font-semibold ${props.warn ? 'text-warn' : ''}`}>{props.title}</h2>
+      <h2 tabIndex={-1} className={`text-[17px] font-semibold ${props.warn ? 'text-warn' : ''}`}>
+        {props.title}
+      </h2>
       {props.text && <p className="max-w-120 text-sm leading-normal text-muted">{props.text}</p>}
       {props.children}
     </div>
