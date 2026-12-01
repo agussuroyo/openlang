@@ -5,7 +5,7 @@
 
 use std::collections::VecDeque;
 
-use crate::{Result, domain::AudioFormat, ports::VoiceSession};
+use crate::{Result, domain::SPEECH_RATE, ports::VoiceSession};
 
 /// 32 ms at 16 kHz, the window voice detectors such as Silero work in.
 pub const FRAME: usize = 512;
@@ -16,8 +16,6 @@ pub const SPEAKING: f32 = 0.5;
 pub const QUIET: f32 = 0.35;
 /// Quieter than this is never speech, whatever the noise floor.
 pub const FLOOR: f32 = 0.004;
-
-const RATE: usize = AudioFormat::SPEECH.sample_rate as usize;
 
 /// Root mean square.
 pub fn level(samples: &[f32]) -> f32 {
@@ -31,7 +29,7 @@ pub fn level(samples: &[f32]) -> f32 {
 pub fn has_speech(samples: &[f32]) -> bool {
     let (frames, _) = samples.as_chunks::<FRAME>();
     let loud = frames.iter().filter(|f| level(*f) > FLOOR).count();
-    loud * FRAME >= RATE
+    loud * FRAME >= SPEECH_RATE
 }
 
 /// Whether the latest frame is speech, from each frame's chance of speech.
@@ -51,7 +49,7 @@ impl Speaking {
 
 /// The noise floor rises to the quietest frame of this stretch, so steady sound becomes
 /// background.
-const NOISE_WINDOW: usize = RATE * 3 / 2 / FRAME;
+const NOISE_WINDOW: usize = SPEECH_RATE * 3 / 2 / FRAME;
 
 /// Loud is speech: what stands clearly above a slowly adapting noise floor. It cannot tell a
 /// voice from music, so it serves only when no voice detector can.
@@ -253,8 +251,8 @@ mod tests {
 
     #[test]
     fn speech_needs_one_loud_second() {
-        let voice = |ms: usize| vec![0.3; RATE * ms / 1000];
-        let silence = |ms: usize| vec![0.0005; RATE * ms / 1000];
+        let voice = |ms: usize| vec![0.3; SPEECH_RATE * ms / 1000];
+        let silence = |ms: usize| vec![0.0005; SPEECH_RATE * ms / 1000];
         assert!(has_speech(&[silence(2000), voice(1100)].concat()));
         assert!(!has_speech(&[silence(2000), voice(900)].concat()));
     }

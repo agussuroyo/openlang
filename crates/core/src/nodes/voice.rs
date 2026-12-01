@@ -31,10 +31,9 @@ impl VoiceNode {
 
     fn send(&mut self, heard: Vec<Heard>) -> Result<()> {
         let out = started(&self.out)?;
-        let rate = f64::from(AudioFormat::SPEECH.sample_rate);
         for (samples, chance) in heard {
             let at = self.at.unwrap_or_default();
-            self.at = Some(at + Duration::from_secs_f64(samples.len() as f64 / rate));
+            self.at = Some(at + speech_duration(samples.len()));
             out.emit(Packet::Audio(Arc::new(AudioChunk {
                 format: AudioFormat::SPEECH,
                 samples,
