@@ -101,6 +101,11 @@ impl Speech {
     }
 }
 
+/// True when the voices of `origin` are told apart in a session of `plan`.
+pub fn tells_apart(registry: &Registry, plan: &Plan, origin: Origin) -> bool {
+    speaker_stage(registry, plan, origin).is_some()
+}
+
 /// How the voices of `origin` are told apart, if at all. The only place that reads
 /// `Plan::speakers`.
 fn speaker_stage<'a>(
@@ -219,7 +224,7 @@ impl Session {
                 told_apart: sources
                     .iter()
                     .map(|s| s.origin())
-                    .filter(|&o| speaker_stage(registry, plan, o).is_some())
+                    .filter(|&o| tells_apart(registry, plan, o))
                     .collect(),
             }),
         );

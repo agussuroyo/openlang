@@ -11,10 +11,10 @@ use std::{
 use openlang_core::{
     Error, Result,
     auto_language::to_prepare,
-    domain::{EventBody, SessionEvent, Speaker, Speakers},
+    domain::{EventBody, SessionEvent, Speakers},
     ports::{EventSink, Job, Provider, Readiness, SecretStore},
     registry::{Registry, check_consent},
-    session::{Plan, Session},
+    session::{self, Plan, Session},
 };
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
@@ -261,12 +261,12 @@ impl Engine {
         provider.readiness(job).into_result()
     }
 
-    /// True when a source of `plan` gets a speaker stage; the microphone's user is known without one.
+    /// True when a source of `plan` gets a speaker stage.
     fn tells_voices_apart(&self, plan: &Plan) -> bool {
         plan.sources
             .iter()
             .filter_map(|id| self.registry.source(id).ok())
-            .any(|source| Speaker::of(source.origin()).is_none())
+            .any(|source| session::tells_apart(&self.registry, plan, source.origin()))
     }
 
     /// Starts the speaker model download when one is missing. True until they are all here.
