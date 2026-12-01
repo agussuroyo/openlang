@@ -93,7 +93,6 @@ pub struct Engine {
     /// Pauses or cancels the download a Start waits for.
     start_halt: HaltFlag,
     speakers: SpeakerDownload,
-    /// The history file of the running session's conversation.
     history_file: Mutex<Option<u64>>,
     /// For threads that outlive a call, such as the speaker model download.
     this: Weak<Engine>,

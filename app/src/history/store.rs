@@ -158,7 +158,6 @@ impl Store {
         Ok(path)
     }
 
-    /// Removes sessions that started more than `days` ago.
     pub fn keep_days(&self, days: u32, now_ms: u64) -> Result<()> {
         let keep = DAY.as_millis() as u64 * u64::from(days);
         let oldest = now_ms.saturating_sub(keep);

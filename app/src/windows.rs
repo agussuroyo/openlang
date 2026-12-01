@@ -168,7 +168,6 @@ fn move_to(w: &WebviewWindow, r: Rect) {
     };
 }
 
-/// Moves both floating windows to where the settings say.
 pub fn arrange(app: &AppHandle, s: &Settings) {
     if lock(&app.state::<Desk>().drag).is_some() {
         return;

@@ -38,31 +38,27 @@ pub fn writer(
     })
 }
 
-fn store(state: &State<'_, Store>) -> Store {
-    state.inner().clone()
-}
-
 #[tauri::command]
 pub async fn history_sessions(state: State<'_, Store>) -> Result<Vec<Summary>> {
-    let s = store(&state);
+    let s = state.inner().clone();
     background(move || s.sessions()).await
 }
 
 #[tauri::command]
 pub async fn history_read(state: State<'_, Store>, id: String) -> Result<Vec<Entry>> {
-    let s = store(&state);
+    let s = state.inner().clone();
     background(move || s.read(&id)).await
 }
 
 #[tauri::command]
 pub async fn history_delete(state: State<'_, Store>, id: String) -> Result<()> {
-    let s = store(&state);
+    let s = state.inner().clone();
     background(move || s.delete(&id)).await
 }
 
 #[tauri::command]
 pub async fn history_delete_all(state: State<'_, Store>) -> Result<()> {
-    let s = store(&state);
+    let s = state.inner().clone();
     background(move || s.delete_all()).await
 }
 
@@ -78,6 +74,6 @@ pub async fn history_export(
         .path()
         .download_dir()
         .map_err(|e| Error::Config(format!("no Downloads folder: {e}")))?;
-    let s = store(&state);
+    let s = state.inner().clone();
     background(move || s.export(&dir, &id, &text).map(|p| p.display().to_string())).await
 }

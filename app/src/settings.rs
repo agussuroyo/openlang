@@ -148,6 +148,7 @@ impl Default for Settings {
             subtitle: SubtitleStyle::default(),
             click_through: false,
             caption_place: Place::preset(Edge::Middle, Edge::End),
+            // Twin of the caption's width and height in `tauri.conf.json`.
             caption_size: (480.0, 120.0),
             // A corner, because the middle of the screen is where people look.
             island_place: Place::preset(Edge::End, Edge::Start),
