@@ -38,7 +38,8 @@ pub struct Plan {
     pub speakers: Speakers,
 }
 
-/// Where an extension can connect.
+/// Where an extension can connect. Transcript and translation are lane A's only: lane B, the
+/// second voice in an overlap, is not tapped yet.
 pub struct Taps {
     pub session: SessionId,
     pub origin: Origin,
