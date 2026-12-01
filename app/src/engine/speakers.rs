@@ -1,24 +1,31 @@
 //! The speaker model download: one at a time, in the background, paused or cancelled from the island.
 
 use std::sync::{
-    Mutex, MutexGuard, PoisonError,
+    Mutex, MutexGuard,
     atomic::{AtomicBool, Ordering::SeqCst},
 };
 
 use openlang_core::{
     Error, Result,
+    domain::Speakers,
     ports::{Halt, HaltFlag},
 };
 
 use super::Download;
+use crate::lock::lock;
 
+/// Each download remembers the level whose models it fetches, so a Cancel throws away that part
+/// even after the settings changed.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 enum State {
     #[default]
     Idle,
-    Fetching,
+    Fetching(Speakers),
     /// How far it got. A new Start does not go on with it by itself.
-    Paused(f32),
+    Paused {
+        level: Speakers,
+        progress: f32,
+    },
 }
 
 /// What to do about speaker models that are missing.
@@ -41,7 +48,7 @@ pub struct SpeakerDownload {
 
 impl SpeakerDownload {
     fn state(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.state)
     }
 
     /// The flag the running download reads.
@@ -50,53 +57,58 @@ impl SpeakerDownload {
     }
 
     pub fn is_fetching(&self) -> bool {
-        *self.state() == State::Fetching
+        matches!(*self.state(), State::Fetching(_))
     }
 
-    /// Asked when the models are missing. A `Fetch` answer means the caller starts the download.
-    pub fn when_missing(&self) -> Missing {
+    /// Asked when the models of `level` are missing. A `Fetch` answer means the caller starts
+    /// their download.
+    pub fn when_missing(&self, level: Speakers) -> Missing {
         let mut state = self.state();
         match *state {
-            State::Fetching => Missing::Fetching,
-            State::Paused(progress) => Missing::Paused(progress),
+            State::Fetching(_) => Missing::Fetching,
+            State::Paused { progress, .. } => Missing::Paused(progress),
             State::Idle => {
-                *state = State::Fetching;
+                *state = State::Fetching(level);
                 self.halt.clear();
                 Missing::Fetch
             }
         }
     }
 
-    /// Pause or Cancel from the island. True when the caller must start a download that throws
-    /// the paused part away: it sees the Cancel before it begins.
-    pub fn halt(&self, halt: Halt) -> bool {
+    /// Pause or Cancel from the island. The level whose paused download the caller must start
+    /// again to throw its part away: it sees the Cancel before it begins.
+    pub fn halt(&self, halt: Halt) -> Option<Speakers> {
         let mut state = self.state();
         match (*state, halt) {
-            (State::Fetching, _) => {
+            (State::Fetching(_), _) => {
                 self.halt.ask(halt);
-                false
+                None
             }
-            (State::Paused(_), Halt::Cancel) => {
-                *state = State::Fetching;
+            (State::Paused { level, .. }, Halt::Cancel) => {
+                *state = State::Fetching(level);
                 self.halt.ask(Halt::Cancel);
-                true
+                Some(level)
             }
-            _ => false,
+            _ => None,
         }
     }
 
     /// Forgets a pause, so the next `when_missing` downloads again.
     pub fn resume(&self) {
         let mut state = self.state();
-        if let State::Paused(_) = *state {
+        if let State::Paused { .. } = *state {
             *state = State::Idle;
         }
     }
 
     /// The download thread ended with `fetched`, at `reached` of the whole.
     pub fn finished(&self, fetched: &Result<()>, reached: f32) {
-        *self.state() = match fetched {
-            Err(Error::Paused(_)) => State::Paused(reached),
+        let mut state = self.state();
+        *state = match (*state, fetched) {
+            (State::Fetching(level), Err(Error::Paused(_))) => State::Paused {
+                level,
+                progress: reached,
+            },
             _ => State::Idle,
         };
     }
@@ -138,9 +150,9 @@ mod tests {
     #[test]
     fn only_one_download_runs() {
         let d = SpeakerDownload::default();
-        assert_eq!(d.when_missing(), Missing::Fetch);
+        assert_eq!(d.when_missing(Speakers::Labels), Missing::Fetch);
         assert!(d.is_fetching());
-        assert_eq!(d.when_missing(), Missing::Fetching);
+        assert_eq!(d.when_missing(Speakers::Labels), Missing::Fetching);
         d.finished(&Ok(()), 1.0);
         assert!(!d.is_fetching());
     }
@@ -148,34 +160,34 @@ mod tests {
     #[test]
     fn a_pause_keeps_how_far_it_got_until_resumed() {
         let d = SpeakerDownload::default();
-        d.when_missing();
-        assert!(!d.halt(Halt::Pause));
+        d.when_missing(Speakers::Labels);
+        assert_eq!(d.halt(Halt::Pause), None);
         assert_eq!(d.halt_flag().get(), Some(Halt::Pause));
         d.finished(&paused(), 0.4);
-        assert_eq!(d.when_missing(), Missing::Paused(0.4));
-        assert!(!d.halt(Halt::Pause));
+        assert_eq!(d.when_missing(Speakers::Labels), Missing::Paused(0.4));
+        assert_eq!(d.halt(Halt::Pause), None);
         d.resume();
-        assert_eq!(d.when_missing(), Missing::Fetch);
+        assert_eq!(d.when_missing(Speakers::Labels), Missing::Fetch);
         assert_eq!(d.halt_flag().get(), None);
     }
 
     #[test]
-    fn a_cancel_of_a_paused_download_throws_it_away() {
+    fn a_cancel_of_a_paused_download_throws_away_the_level_that_paused() {
         let d = SpeakerDownload::default();
-        d.when_missing();
+        d.when_missing(Speakers::Separate);
         d.finished(&paused(), 0.4);
-        assert!(d.halt(Halt::Cancel));
+        assert_eq!(d.halt(Halt::Cancel), Some(Speakers::Separate));
         assert!(d.is_fetching());
         assert_eq!(d.halt_flag().get(), Some(Halt::Cancel));
         d.finished(&Err(Error::Cancelled("speakers".into())), 0.0);
-        assert_eq!(d.when_missing(), Missing::Fetch);
+        assert_eq!(d.when_missing(Speakers::Labels), Missing::Fetch);
     }
 
     #[test]
     fn halting_nothing_does_nothing() {
         let d = SpeakerDownload::default();
-        assert!(!d.halt(Halt::Cancel));
-        assert!(!d.halt(Halt::Pause));
+        assert_eq!(d.halt(Halt::Cancel), None);
+        assert_eq!(d.halt(Halt::Pause), None);
         assert_eq!(d.halt_flag().get(), None);
         d.resume();
         assert!(!d.is_fetching());

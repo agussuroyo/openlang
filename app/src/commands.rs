@@ -1,13 +1,13 @@
 use openlang_core::{
     Error, Result,
     domain::Origin,
-    ports::{Descriptor, FieldKind, Halt, Languages, Location, Provider, Readiness},
+    ports::{Descriptor, Halt},
 };
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
 
 use crate::{
-    engine::{DownloadTarget, Engine, Shared, Status},
+    engine::{DownloadTarget, Engine, ProviderInfo, Shared, Status},
     hotkey,
     placement::{Edge, Place},
     settings::Settings,
@@ -17,16 +17,6 @@ use crate::{
 #[derive(Serialize)]
 pub struct SourceInfo {
     descriptor: Descriptor,
-}
-
-#[derive(Serialize)]
-pub struct ProviderInfo {
-    descriptor: Descriptor,
-    location: Location,
-    languages: Languages,
-    readiness: Readiness,
-    /// Keys of secrets already stored. Their values never reach the window.
-    stored_secrets: Vec<&'static str>,
 }
 
 #[derive(Serialize)]
@@ -50,32 +40,6 @@ pub async fn background<T: Send + 'static>(
         .unwrap_or_else(|e| Err(Error::Provider(e.to_string())))
 }
 
-/// `detector` finds the language for a recognizer that cannot.
-fn info(
-    e: &Engine,
-    s: &Settings,
-    p: &dyn Provider,
-    detector: Option<&dyn Provider>,
-) -> ProviderInfo {
-    let d = p.descriptor().clone();
-    let options = e.options_shown(s, &d);
-    let stored_secrets = d
-        .fields
-        .iter()
-        .filter(|f| f.kind == FieldKind::Secret && options.contains_key(f.key))
-        .map(|f| f.key)
-        .collect();
-    let mut languages = p.languages();
-    languages.can_detect |= detector.is_some();
-    ProviderInfo {
-        location: p.location(&options),
-        languages,
-        readiness: e.readiness(s, p, detector, &options),
-        stored_secrets,
-        descriptor: d,
-    }
-}
-
 #[tauri::command]
 pub async fn snapshot(app: AppHandle, engine: State<'_, Shared>) -> Result<Snapshot> {
     let e = engine.inner().clone();
@@ -91,18 +55,8 @@ pub async fn snapshot(app: AppHandle, engine: State<'_, Shared>) -> Result<Snaps
                     descriptor: x.descriptor().clone(),
                 })
                 .collect(),
-            stt: e
-                .registry()
-                .stt
-                .iter()
-                .map(|p| info(&e, &s, p.as_ref(), e.detector()))
-                .collect(),
-            translators: e
-                .registry()
-                .translators
-                .iter()
-                .map(|p| info(&e, &s, p.as_ref(), None))
-                .collect(),
+            stt: e.stt_info(&s),
+            translators: e.translator_info(&s),
             separates: e.registry().separator.is_some(),
             settings: s,
         })

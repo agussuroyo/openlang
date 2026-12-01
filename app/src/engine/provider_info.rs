@@ -1,0 +1,74 @@
+//! What Settings shows about each recognizer and translator.
+
+use std::sync::Arc;
+
+use openlang_core::ports::{
+    Descriptor, FieldKind, Languages, Location, Options, Provider, Readiness, SpeechToText,
+};
+use serde::Serialize;
+
+use super::{Engine, job};
+use crate::settings::Settings;
+
+#[derive(Serialize)]
+pub struct ProviderInfo {
+    descriptor: Descriptor,
+    location: Location,
+    languages: Languages,
+    readiness: Readiness,
+    /// Keys of secrets already stored. Their values never reach the window.
+    stored_secrets: Vec<&'static str>,
+}
+
+impl Engine {
+    /// A recognizer that cannot find the language counts the detector a Start prepares with it.
+    pub fn stt_info(&self, s: &Settings) -> Vec<ProviderInfo> {
+        let detects = self.registry.detector.is_some();
+        let describe = |stt: &Arc<dyn SpeechToText>| {
+            let options = self.options_shown(s, stt.descriptor());
+            let job = job(&s.source_language, &s.target_language, &options);
+            let readiness = self.stt_to_prepare(stt, &job).readiness(&job);
+            let mut info = info(stt.as_ref(), &options, readiness);
+            info.languages.can_detect |= detects;
+            info
+        };
+        self.registry.stt.iter().map(describe).collect()
+    }
+
+    pub fn translator_info(&self, s: &Settings) -> Vec<ProviderInfo> {
+        let describe = |p: &dyn Provider| {
+            let options = self.options_shown(s, p.descriptor());
+            let job = job(&s.source_language, &s.target_language, &options);
+            info(p, &options, p.readiness(&job))
+        };
+        self.registry
+            .translators
+            .iter()
+            .map(|p| describe(p.as_ref()))
+            .collect()
+    }
+
+    /// The options of `d` with its stored secrets. Without a system keychain (Linux with no Secret
+    /// Service) those without secrets, so Settings still opens.
+    fn options_shown(&self, s: &Settings, d: &Descriptor) -> Options {
+        s.options_for(d, self.secrets.as_ref())
+            .unwrap_or_else(|_| s.options.get(d.id).cloned().unwrap_or_default())
+    }
+}
+
+fn info(p: &dyn Provider, options: &Options, readiness: Readiness) -> ProviderInfo {
+    let descriptor = p.descriptor().clone();
+    let stored_secrets = descriptor
+        .fields
+        .iter()
+        .filter(|f| f.kind == FieldKind::Secret && options.contains_key(f.key))
+        .map(|f| f.key)
+        .collect();
+    ProviderInfo {
+        location: p.location(options),
+        languages: p.languages(),
+        readiness,
+        stored_secrets,
+        descriptor,
+    }
+}

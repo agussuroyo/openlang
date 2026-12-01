@@ -1,23 +1,25 @@
 //! Owns the running session and tells the windows what it is doing.
 
+mod provider_info;
 mod settings_store;
 mod speakers;
+mod start_download;
 
 use std::{
     cell::Cell,
     sync::{
-        Arc, Mutex, MutexGuard, PoisonError, TryLockError, Weak,
-        atomic::{AtomicU64, Ordering::SeqCst},
+        Arc, Mutex, TryLockError, Weak,
+        atomic::{AtomicBool, Ordering::SeqCst},
     },
 };
 
 use openlang_core::{
     Error, Result,
-    auto_language::to_prepare,
+    auto_language::needs_detector,
     domain::{EventBody, SessionEvent, Speakers},
     ports::{
-        Descriptor, EventSink, Halt, HaltFlag, Job, Options, Progress, Provider, Readiness,
-        SecretStore,
+        EventSink, Halt, HaltFlag, Job, Options, Progress, Provider, Readiness, SecretStore,
+        SpeechToText,
     },
     registry::{Registry, check_consent},
     session::{self, Plan, Session},
@@ -27,11 +29,14 @@ use tauri::{AppHandle, Emitter};
 
 use crate::{
     history, hotkey,
+    lock::lock,
     settings::{Settings, SettingsFile, secret_key},
     windows::{self, Floating, SessionWindows},
 };
+pub use provider_info::ProviderInfo;
 use settings_store::SettingsStore;
 use speakers::{Missing, SpeakerDownload};
+use start_download::{Ended, Paused, StartDownload};
 
 pub type Shared = Arc<Engine>;
 
@@ -77,29 +82,32 @@ pub enum DownloadTarget {
     Speakers,
 }
 
+/// What only the holder of the session lock may touch.
+#[derive(Default)]
+struct Running {
+    session: Option<Session>,
+    /// The history file of the conversation; a reopen keeps it.
+    history_file: Option<u64>,
+}
+
 pub struct Engine {
     registry: Registry,
     secrets: Box<dyn SecretStore>,
     settings: Arc<SettingsStore>,
     status: Mutex<Status>,
     /// Held while starting or stopping, so the two never overlap.
-    session: Mutex<Option<Session>>,
-    /// Counts the Stops people asked for, so a reopen under way never starts again after one.
-    stops_asked: AtomicU64,
+    running: Mutex<Running>,
+    /// Stops, and the download a Start waits for.
+    start_download: StartDownload,
+    /// Set while a reopen for changed settings waits for the session lock.
+    reopen_asked: AtomicBool,
     /// The language of the last final transcript of the running session.
     heard: Arc<Mutex<Option<String>>>,
     history: history::Store,
     app: AppHandle,
-    /// Pauses or cancels the download a Start waits for.
-    start_halt: HaltFlag,
     speakers: SpeakerDownload,
-    history_file: Mutex<Option<u64>>,
     /// For threads that outlive a call, such as the speaker model download.
     this: Weak<Engine>,
-}
-
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Keeps the language of each final transcript.
@@ -131,14 +139,13 @@ impl Engine {
             secrets,
             settings,
             status: Mutex::new(Status::Idle),
-            session: Mutex::new(None),
-            stops_asked: AtomicU64::new(0),
+            running: Mutex::default(),
+            start_download: StartDownload::default(),
+            reopen_asked: AtomicBool::new(false),
             heard: Arc::default(),
             history,
             app,
-            start_halt: HaltFlag::default(),
             speakers: SpeakerDownload::default(),
-            history_file: Mutex::new(None),
             this: this.clone(),
         })
     }
@@ -158,51 +165,56 @@ impl Engine {
 
     /// A Start begins a new conversation, with its own history file. A reopen keeps the file.
     pub fn start(&self) -> Result<()> {
-        let mut session = lock(&self.session);
-        if session.is_some() {
+        let stops = self.start_download.stops();
+        let mut running = lock(&self.running);
+        if running.session.is_some() {
             return Ok(());
         }
-        *lock(&self.history_file) = None;
-        self.start_locked(&mut session)
+        running.history_file = None;
+        self.start_locked(&mut running, stops)
     }
 
-    fn start_locked(&self, session: &mut Option<Session>) -> Result<()> {
-        let stops = self.stops_asked.load(SeqCst);
-        self.start_halt.clear();
+    /// Opens a session unless a Stop came after `stops`; one asked meanwhile stops it again.
+    /// A paused or cancelled download is not a failure: the status says so.
+    fn start_locked(&self, running: &mut Running, stops: u64) -> Result<()> {
+        let Some(halt) = self.start_download.begin(stops) else {
+            self.set_status(Status::Idle);
+            return Ok(());
+        };
         self.set_status(Status::Starting);
-        let error = match self.open() {
-            Ok(s) => {
-                *session = Some(s);
-                self.set_status(Status::Listening);
+        let opened = self.open(&halt, &mut running.history_file);
+        let ended = self.start_download.end(stops);
+        let error = match (opened, ended) {
+            (Ok(session), ended) => {
+                running.session = Some(session);
+                if ended == Ended::Stopped {
+                    self.stop_locked(running);
+                } else {
+                    self.set_status(Status::Listening);
+                }
                 return Ok(());
             }
-            Err(error) => error,
-        };
-        let stopped = self.stops_asked.load(SeqCst) != stops;
-        // A Cancel asked while the download was pausing still throws its part away.
-        if matches!(error, Error::Paused(_)) && self.start_halt.get() == Some(Halt::Cancel) {
-            return self.discard_paused_start();
-        }
-        match (&error, self.status()) {
-            (Error::Paused(_), Status::Preparing { name, progress, .. }) if !stopped => {
+            (Err(_), Ended::Cancelled) => return self.discard_paused_start(running),
+            (Err(_), Ended::Paused { name, progress }) => {
                 self.set_status(Status::Paused { name, progress });
+                return Ok(());
             }
-            (Error::Paused(_) | Error::Cancelled(_), _) => self.set_status(Status::Idle),
-            _ => {
-                self.set_status(Status::Error {
-                    error: error.clone(),
-                });
-                return Err(error);
+            (Err(Error::Paused(_) | Error::Cancelled(_)), _) => {
+                self.set_status(Status::Idle);
+                return Ok(());
             }
-        }
-        // Not a failure: the status says the download waits or was thrown away.
-        Ok(())
+            (Err(error), _) => error,
+        };
+        self.set_status(Status::Error {
+            error: error.clone(),
+        });
+        Err(error)
     }
 
-    fn open(&self) -> Result<Session> {
+    fn open(&self, halt: &HaltFlag, history_file: &mut Option<u64>) -> Result<Session> {
         let settings = self.settings();
         let mut plan = settings.plan(&self.registry, self.secrets.as_ref())?;
-        self.prepare_models(&plan)?;
+        self.prepare_models(&plan, halt)?;
         let tells_apart = self.tells_voices_apart(&plan);
         if !tells_apart {
             self.forget_failed_download();
@@ -210,7 +222,7 @@ impl Engine {
         // Never waited for: captions start unlabelled, and the session reopens once they are here.
         if self
             .speakers
-            .wait_for(tells_apart, || self.speakers_missing(plan.speakers))
+            .wait_for(tells_apart, || self.fetch_missing_speakers(plan.speakers))
         {
             plan.speakers = Speakers::Off;
         }
@@ -218,7 +230,7 @@ impl Engine {
             Arc::new(SessionWindows(self.app.clone())),
             Arc::new(HeardLanguage(self.heard.clone())),
         ];
-        let file = self.history_file();
+        let file = *history_file.get_or_insert_with(history::now_ms);
         let settings = self.settings.clone();
         sinks.push(Arc::new(history::writer(
             &self.app,
@@ -230,33 +242,38 @@ impl Engine {
     }
 
     /// Downloads what the preferred providers of `plan` still miss.
-    fn prepare_models(&self, plan: &Plan) -> Result<()> {
+    fn prepare_models(&self, plan: &Plan, halt: &HaltFlag) -> Result<()> {
         let job = |options: &Options| job(&plan.source_language, &plan.target_language, options);
         // Only the preferred providers are prepared; fallbacks must already be usable.
         if let Some(c) = plan.stt.first() {
             let p = self.registry.stt(&c.id)?;
             check_consent(p.as_ref(), &c.options, plan.allow_network)?;
             let job = job(&c.options);
-            self.prepare(to_prepare(p.as_ref(), self.detector(), &job), &job)?;
+            self.prepare(self.stt_to_prepare(p, &job), &job, halt)?;
         }
         if let Some(c) = plan.translators.first() {
             let p = self.registry.translator(&c.id)?;
             check_consent(p.as_ref(), &c.options, plan.allow_network)?;
-            self.prepare(p.as_ref(), &job(&c.options))?;
+            self.prepare(p.clone(), &job(&c.options), halt)?;
         }
         // Every recognizer hears through it; under a megabyte. Without it captions still run on
         // loudness, and the voice stage reports why.
         if let Some(voice) = &self.registry.voice
             && let Err(error @ (Error::Paused(_) | Error::Cancelled(_))) =
-                self.prepare(voice.as_ref(), &Job::default())
+                self.prepare(voice.clone(), &Job::default(), halt)
         {
             return Err(error);
         }
         Ok(())
     }
 
-    fn history_file(&self) -> u64 {
-        *lock(&self.history_file).get_or_insert_with(history::now_ms)
+    /// What must be ready before `stt` runs `job`: the language detector when `stt` cannot find
+    /// the language itself.
+    fn stt_to_prepare(&self, stt: &Arc<dyn SpeechToText>, job: &Job) -> Arc<dyn Provider> {
+        match &self.registry.detector {
+            Some(detector) if needs_detector(stt.as_ref(), job) => detector.clone(),
+            _ => stt.clone(),
+        }
     }
 
     pub fn registry(&self) -> &Registry {
@@ -267,47 +284,33 @@ impl Engine {
         self.secrets.set(&secret_key(provider, key), value)
     }
 
-    /// The options of `d` with its stored secrets. Without a system keychain (Linux with no Secret
-    /// Service) those without secrets, so Settings still opens.
-    pub fn options_shown(&self, s: &Settings, d: &Descriptor) -> Options {
-        s.options_for(d, self.secrets.as_ref())
-            .unwrap_or_else(|_| s.options.get(d.id).cloned().unwrap_or_default())
-    }
-
-    /// How ready `p` is for the languages of `s`, counting the `detector` a Start prepares with it.
-    pub fn readiness(
-        &self,
-        s: &Settings,
-        p: &dyn Provider,
-        detector: Option<&dyn Provider>,
-        options: &Options,
-    ) -> Readiness {
-        let job = job(&s.source_language, &s.target_language, options);
-        to_prepare(p, detector, &job).readiness(&job)
-    }
-
-    pub fn detector(&self) -> Option<&dyn Provider> {
-        self.registry
-            .detector
-            .as_deref()
-            .map(|d| d as &dyn Provider)
-    }
-
-    fn prepare(&self, provider: &dyn Provider, job: &Job) -> Result<()> {
+    /// A download that pauses is kept with its job, so Cancel later throws away this one.
+    fn prepare(&self, provider: Arc<dyn Provider>, job: &Job, halt: &HaltFlag) -> Result<()> {
         let readiness = provider.readiness(job);
         if !matches!(readiness, Readiness::NeedsDownload { .. }) {
             return readiness.into_result();
         }
         let name = provider.descriptor().name.to_owned();
         let can_halt = provider.can_halt();
+        let reached = Cell::new(0.0);
         let report = |progress| {
+            reached.set(progress);
             self.set_status(Status::Preparing {
                 name: name.clone(),
                 progress,
                 can_halt,
             });
         };
-        provider.prepare(job, &Progress::new(&report, &self.start_halt))?;
+        let prepared = provider.prepare(job, &Progress::new(&report, halt));
+        if let Err(Error::Paused(_)) = prepared {
+            self.start_download.pause(Paused {
+                provider: provider.clone(),
+                job: job.clone(),
+                name: name.clone(),
+                progress: reached.get(),
+            });
+        }
+        prepared?;
         self.set_status(Status::Starting);
         provider.readiness(job).into_result()
     }
@@ -319,19 +322,20 @@ impl Engine {
             .any(|source| session::tells_apart(&self.registry, plan, source.origin()))
     }
 
-    /// Starts the speaker model download when one is missing. True until they are all here.
-    fn speakers_missing(&self, level: Speakers) -> bool {
+    /// Starts, or shows the paused, download of the speaker models of `level` while one is missing.
+    /// True until they are all here.
+    fn fetch_missing_speakers(&self, level: Speakers) -> bool {
         let missing = self
             .registry
             .speaker_models(level)
             .into_iter()
-            .any(needs_download);
+            .any(|model| needs_download(model, &Job::default()));
         if !missing {
             self.forget_failed_download();
             return false;
         }
-        match self.speakers.when_missing() {
-            Missing::Fetch => self.fetch_speakers(level),
+        match self.speakers.when_missing(level) {
+            Missing::Fetch => self.spawn_speaker_download(level),
             Missing::Fetching => {}
             Missing::Paused(progress) => {
                 self.show_download(Some(Download::speakers(progress, None, true)));
@@ -348,7 +352,7 @@ impl Engine {
     }
 
     /// Runs the download `SpeakerDownload` just allowed on its own thread.
-    fn fetch_speakers(&self, level: Speakers) {
+    fn spawn_speaker_download(&self, level: Speakers) {
         let Some(engine) = self.this.upgrade() else {
             return;
         };
@@ -367,22 +371,27 @@ impl Engine {
     }
 
     fn halt_start_download(&self, halt: Halt) -> Result<()> {
-        self.start_halt.ask(halt);
-        if halt == Halt::Pause || !matches!(self.status(), Status::Paused { .. }) {
+        if !self.start_download.halt(halt) {
             return Ok(());
         }
         // Held so no Start runs meanwhile; a Resume may have started one before it was had.
-        let _session = lock(&self.session);
-        if !matches!(self.status(), Status::Paused { .. }) {
-            return Ok(());
-        }
-        self.discard_paused_start()
+        self.discard_paused_start(&mut lock(&self.running))
     }
 
-    /// With the halt on Cancel, the paused download throws its part away before any request.
-    fn discard_paused_start(&self) -> Result<()> {
-        let plan = self.settings().plan(&self.registry, self.secrets.as_ref());
-        let discarded = plan.and_then(|plan| self.prepare_models(&plan));
+    /// Throws away the part of the download that paused, if it is still kept.
+    fn discard_paused_start(&self, _held: &mut Running) -> Result<()> {
+        let Some(paused) = self.start_download.take_paused() else {
+            return Ok(());
+        };
+        if !needs_download(paused.provider.as_ref(), &paused.job) {
+            self.set_status(Status::Idle);
+            return Ok(());
+        }
+        let cancel = HaltFlag::default();
+        cancel.ask(Halt::Cancel);
+        let discarded = paused
+            .provider
+            .prepare(&paused.job, &Progress::new(&|_| {}, &cancel));
         self.set_status(Status::Idle);
         match discarded {
             Ok(()) | Err(Error::Cancelled(_)) => Ok(()),
@@ -391,8 +400,8 @@ impl Engine {
     }
 
     fn halt_speakers_download(&self, halt: Halt) {
-        if self.speakers.halt(halt) {
-            self.fetch_speakers(self.settings().speakers);
+        if let Some(level) = self.speakers.halt(halt) {
+            self.spawn_speaker_download(level);
         }
     }
 
@@ -402,7 +411,7 @@ impl Engine {
             return self.start();
         }
         self.speakers.resume();
-        self.speakers_missing(self.settings().speakers);
+        self.fetch_missing_speakers(self.settings().speakers);
         Ok(())
     }
 
@@ -421,7 +430,7 @@ impl Engine {
         if level == Speakers::Off || !self.speakers.is_waiting() {
             return Ok(());
         }
-        if self.speakers_missing(level) {
+        if self.fetch_missing_speakers(level) {
             return Ok(());
         }
         self.reopen()
@@ -430,36 +439,42 @@ impl Engine {
     /// Stops and starts a running session under one lock, so it is built again from the settings
     /// and models, and goes on saving into the same history file. A Stop asked for meanwhile wins.
     fn reopen(&self) -> Result<()> {
-        let mut session = lock(&self.session);
-        if session.is_none() {
+        let stops = self.start_download.stops();
+        let mut running = lock(&self.running);
+        // From here on the settings it reads are the newest, so a later change asks again.
+        self.reopen_asked.store(false, SeqCst);
+        if running.session.is_none() {
             return Ok(());
         }
-        let stops = self.stops_asked.load(SeqCst);
-        let stop_asked = || self.stops_asked.load(SeqCst) != stops;
-        self.stop_locked(&mut session);
-        let started = if stop_asked() {
-            Ok(())
-        } else {
-            self.start_locked(&mut session)
-        };
-        if stop_asked() {
-            self.stop_locked(&mut session);
-        }
-        drop(session);
+        self.stop_locked(&mut running);
+        let started = self.start_locked(&mut running, stops);
+        drop(running);
         self.remember_heard_language();
         started
     }
 
+    /// Reopens on its own thread, so a settings change never waits for a Start's download.
+    /// Changes made while one reopen waits are all taken by it.
+    fn reopen_later(&self) {
+        if self.reopen_asked.swap(true, SeqCst) {
+            return;
+        }
+        let Some(engine) = self.this.upgrade() else {
+            return;
+        };
+        // A failed start is already visible as a status.
+        std::thread::spawn(move || engine.reopen());
+    }
+
     pub fn stop(&self) {
-        self.stops_asked.fetch_add(1, SeqCst);
         // A Start waiting for a download holds the lock until the download pauses.
-        self.start_halt.ask(Halt::Pause);
-        self.stop_locked(&mut lock(&self.session));
+        self.start_download.stop();
+        self.stop_locked(&mut lock(&self.running));
         self.remember_heard_language();
     }
 
-    fn stop_locked(&self, session: &mut Option<Session>) {
-        if let Some(s) = session.take() {
+    fn stop_locked(&self, running: &mut Running) {
+        if let Some(s) = running.session.take() {
             self.set_status(Status::Stopping);
             s.stop();
         }
@@ -477,13 +492,12 @@ impl Engine {
 
     pub fn toggle(&self) {
         // Starting can wait on a permission dialog; presses made meanwhile must not pile up.
-        // A reopen under way hears such a press as Stop.
-        let running = match self.session.try_lock() {
-            Ok(s) => s.is_some(),
-            Err(TryLockError::Poisoned(e)) => e.into_inner().is_some(),
+        // A Start or reopen under way hears such a press as Stop.
+        let running = match self.running.try_lock() {
+            Ok(r) => r.session.is_some(),
+            Err(TryLockError::Poisoned(e)) => e.into_inner().session.is_some(),
             Err(TryLockError::WouldBlock) => {
-                self.stops_asked.fetch_add(1, SeqCst);
-                self.start_halt.ask(Halt::Pause);
+                self.start_download.stop();
                 return;
             }
         };
@@ -532,6 +546,7 @@ impl Engine {
     /// Changes the settings from their current value. Never call it on the main thread: replacing the
     /// shortcut may need that thread while another change waits here.
     pub fn update(&self, change: impl FnOnce(&mut Settings)) -> Result<()> {
+        debug_assert_ne!(std::thread::current().name(), Some("main"));
         let (changes, new) = {
             let writing = self.settings.write();
             let old = writing.current();
@@ -566,7 +581,7 @@ impl Engine {
             windows::backdrop(&self.app, new.subtitle.backdrop);
         }
         if changes.pipeline {
-            self.reopen()?;
+            self.reopen_later();
         }
         Ok(())
     }
@@ -581,16 +596,13 @@ fn job(source: &Option<String>, target: &str, options: &Options) -> Job {
     }
 }
 
-fn needs_download(model: &dyn Provider) -> bool {
-    matches!(
-        model.readiness(&Job::default()),
-        Readiness::NeedsDownload { .. }
-    )
+fn needs_download(model: &dyn Provider, job: &Job) -> bool {
+    matches!(model.readiness(job), Readiness::NeedsDownload { .. })
 }
 
 fn fetch(model: &dyn Provider, progress: &Progress) -> Result<()> {
     let job = Job::default();
-    if needs_download(model) {
+    if needs_download(model, &job) {
         model.prepare(&job, progress)?;
     }
     model.readiness(&job).into_result()
