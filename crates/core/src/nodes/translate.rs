@@ -426,15 +426,6 @@ mod tests {
         fn location(&self, _: &Options) -> Location {
             Location::OnDevice
         }
-        fn languages(&self) -> Languages {
-            unimplemented!()
-        }
-        fn readiness(&self, _: &Job) -> Readiness {
-            Readiness::Ready
-        }
-        fn prepare(&self, _: &Job, _: &Progress) -> Result<()> {
-            Ok(())
-        }
     }
     impl Translator for Counting {
         fn open(&self, _: &Job) -> Result<Box<dyn TranslatorSession>> {

@@ -93,7 +93,7 @@ pub enum Readiness {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Languages {
     /// BCP 47 tags.
     pub tags: Vec<String>,
@@ -104,10 +104,17 @@ pub trait Provider: Send + Sync {
     fn descriptor(&self) -> &Descriptor;
     /// Depends on the options: the same client may talk to localhost or to a cloud.
     fn location(&self, options: &Options) -> Location;
-    fn languages(&self) -> Languages;
-    fn readiness(&self, job: &Job) -> Readiness;
+    /// None for a stage that does not work on words.
+    fn languages(&self) -> Languages {
+        Languages::default()
+    }
+    fn readiness(&self, _job: &Job) -> Readiness {
+        Readiness::Ready
+    }
     /// Downloads whatever `readiness` asked for.
-    fn prepare(&self, job: &Job, progress: &Progress) -> Result<()>;
+    fn prepare(&self, _job: &Job, _progress: &Progress) -> Result<()> {
+        Ok(())
+    }
     /// True when `prepare` stops on `Progress::halt`.
     fn can_halt(&self) -> bool {
         false

@@ -40,12 +40,6 @@ impl Provider for Silero {
     fn location(&self, _: &Options) -> Location {
         Location::OnDevice
     }
-    fn languages(&self) -> Languages {
-        Languages {
-            tags: vec![],
-            can_detect: false,
-        }
-    }
     fn readiness(&self, _: &Job) -> Readiness {
         SILERO.readiness(&self.models)
     }

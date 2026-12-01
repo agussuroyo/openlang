@@ -37,12 +37,6 @@ macro_rules! provider {
                     can_detect: $detects,
                 }
             }
-            fn readiness(&self, _: &Job) -> Readiness {
-                Readiness::Ready
-            }
-            fn prepare(&self, _: &Job, _: &Progress) -> Result<()> {
-                Ok(())
-            }
         }
     };
 }

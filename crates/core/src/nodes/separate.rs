@@ -1213,15 +1213,6 @@ mod tests {
         fn location(&self, _: &Options) -> Location {
             Location::OnDevice
         }
-        fn languages(&self) -> Languages {
-            unimplemented!()
-        }
-        fn readiness(&self, _: &Job) -> Readiness {
-            Readiness::Ready
-        }
-        fn prepare(&self, _: &Job, _: &Progress) -> Result<()> {
-            Ok(())
-        }
     }
     impl VoiceSeparator for Slow {
         fn open(&self, _: &[f32]) -> Result<Box<dyn SeparatorSession>> {
@@ -1446,15 +1437,6 @@ mod tests {
         fn location(&self, _: &Options) -> Location {
             Location::OnDevice
         }
-        fn languages(&self) -> Languages {
-            unimplemented!()
-        }
-        fn readiness(&self, _: &Job) -> Readiness {
-            Readiness::Ready
-        }
-        fn prepare(&self, _: &Job, _: &Progress) -> Result<()> {
-            Ok(())
-        }
     }
     impl VoiceSeparator for Paced {
         fn open(&self, _: &[f32]) -> Result<Box<dyn SeparatorSession>> {
@@ -1513,15 +1495,6 @@ mod tests {
         fn location(&self, _: &Options) -> Location {
             Location::OnDevice
         }
-        fn languages(&self) -> Languages {
-            unimplemented!()
-        }
-        fn readiness(&self, _: &Job) -> Readiness {
-            Readiness::Ready
-        }
-        fn prepare(&self, _: &Job, _: &Progress) -> Result<()> {
-            Ok(())
-        }
     }
     impl VoiceSeparator for Broken {
         fn open(&self, _: &[f32]) -> Result<Box<dyn SeparatorSession>> {
@@ -1554,15 +1527,6 @@ mod tests {
         }
         fn location(&self, _: &Options) -> Location {
             Location::OnDevice
-        }
-        fn languages(&self) -> Languages {
-            unimplemented!()
-        }
-        fn readiness(&self, _: &Job) -> Readiness {
-            Readiness::Ready
-        }
-        fn prepare(&self, _: &Job, _: &Progress) -> Result<()> {
-            Ok(())
         }
     }
     impl VoiceSeparator for Unopened {
@@ -1703,15 +1667,6 @@ mod tests {
         }
         fn location(&self, _: &Options) -> Location {
             Location::OnDevice
-        }
-        fn languages(&self) -> Languages {
-            unimplemented!()
-        }
-        fn readiness(&self, _: &Job) -> Readiness {
-            Readiness::Ready
-        }
-        fn prepare(&self, _: &Job, _: &Progress) -> Result<()> {
-            Ok(())
         }
     }
     impl VoiceSeparator for Counted {

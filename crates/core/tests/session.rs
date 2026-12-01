@@ -49,12 +49,6 @@ macro_rules! provider {
                     can_detect: true,
                 }
             }
-            fn readiness(&self, _: &Job) -> Readiness {
-                Readiness::Ready
-            }
-            fn prepare(&self, _: &Job, _: &Progress) -> Result<()> {
-                Ok(())
-            }
         }
     };
 }

@@ -129,12 +129,6 @@ impl<K: Kind> Provider for Module<K> {
     fn location(&self, _: &Options) -> Location {
         Location::OnDevice
     }
-    fn languages(&self) -> Languages {
-        Languages {
-            tags: vec![],
-            can_detect: false,
-        }
-    }
     /// A file only gets its name once its checksum matched.
     fn readiness(&self, _: &Job) -> Readiness {
         let bytes: u64 = self.missing().map(|f| f.bytes).sum();
