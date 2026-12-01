@@ -37,7 +37,7 @@ export function turn(root: HTMLElement, onLayout: () => void) {
   return {
     original: steady(original),
     translation: steady(translation),
-    // Set on both lines; caption.css shows it before the first line on screen.
+    // Set on both lines; shared/subtitle.css shows it before the first line on screen.
     label(text: string | null) {
       if ((original.dataset.label ?? null) === text) return;
       for (const span of [original, translation]) {
