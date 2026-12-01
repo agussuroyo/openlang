@@ -41,7 +41,8 @@ endif
 
 .PHONY: help build dev open run install check test conventions ui
 
-# Building the speakers crate makes ort download onnxruntime once into the user's cache, DirectML.dll beside it.
+# Building the speakers crate makes ort download onnxruntime once into the user's cache (ORT_CACHE_DIR
+# when set), DirectML.dll beside it.
 # Again after Cargo.lock changes, so a new ort brings its own DirectML.dll. The cache folder is named by
 # the sha256 that ort-sys picks: the first row for the target in its dist.tsv, as no provider feature is on.
 app/DirectML.dll: Cargo.lock
@@ -50,7 +51,7 @@ app/DirectML.dll: Cargo.lock
 	version=$$(sed -n '/^name = "ort-sys"/{n;s/^version = "\([^"]*\)".*/\1/p;}' Cargo.lock); \
 	hash=$$(awk -v target=$$triple '$$1 == target { print $$4; exit }' \
 		"$${CARGO_HOME:-$$HOME/.cargo}"/registry/src/*/ort-sys-$$version/build/download/dist.tsv); \
-	cp "$$LOCALAPPDATA/ort.pyke.io/dfbin/$$triple/$$hash/DirectML.dll" $@
+	cp "$${ORT_CACHE_DIR:-$$LOCALAPPDATA/ort.pyke.io}/dfbin/$$triple/$$hash/DirectML.dll" $@
 
 # The UI's packages, installed again only when the lockfile changes.
 UI_DEPS := ui/node_modules/.package-lock.json
