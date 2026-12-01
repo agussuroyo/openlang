@@ -1,20 +1,19 @@
 //! VoxLock v2 (Apache-2.0, see NOTICE): lifts one voice out of several, streaming. It learns the
-//! voice from 3 s of that voice alone, then hears 400 ms per run with its memory carried over.
+//! voice from 3 s of that voice alone, then hears 40 ms per run with its memory carried over.
 
-use std::{collections::VecDeque, path::Path, sync::Arc};
+mod runner;
+
+use std::{collections::VecDeque, path::Path};
 
 use openlang_core::{Result, ports::*};
-use tract_onnx::prelude::*;
 
-use crate::module::{File, Kind, Module, Plan, failed, fill, load, numbers};
+use crate::{
+    module::{File, Kind, Module, failed},
+    priority,
+};
+use runner::{Model, Runner};
 
 pub struct Separator;
-
-#[derive(Clone)]
-pub struct Loaded {
-    enroll: Plan,
-    chunk: Plan,
-}
 
 /// Audio the model learns a voice from: 3 s.
 const ENROLLMENT: usize = 48_000;
@@ -22,15 +21,14 @@ const ENROLLMENT: usize = 48_000;
 const FFT: usize = 512;
 const HOP: usize = 128;
 const PAD: usize = FFT / 2;
-/// Frames per run: 400 ms. One voice costs about 0.72 of one M1 Pro core (measured).
-const FRAMES: usize = 50;
+/// Frames per run, the model's own step: 40 ms.
+const FRAMES: usize = 5;
 const ADVANCE: usize = FRAMES * HOP;
 const RUN: usize = ADVANCE - HOP + FFT;
 /// The model's voice comes out inverted and twice as loud as in the mix (measured).
 const GAIN: f32 = -0.5;
 /// How late the lifted voice comes out, in samples: a sample waits for its last run.
 const DELAY: usize = RUN;
-const STATE: [usize; 3] = [6, 32, 256];
 
 impl Kind for Separator {
     const ID: &'static str = "voxlock";
@@ -44,30 +42,21 @@ impl Kind for Separator {
             sha256: "81f305c9b7a32f13d1401f53bb4c6301826a607c9e807e60912f36ef1b9fae29",
         },
         File {
-            name: "voxlock-v2-chunk-fp16.onnx",
-            url: "https://huggingface.co/arbazsiddiqui/voxlock/resolve/1df3074af3359070ec1c08d9627f3a28d711b9b9/onnx/v2/chunk_fp16.onnx",
-            bytes: 38_947_947,
-            sha256: "c4850d3bff7cacfed360ef4708a448ced1b6bf0eb43aff06e764099c9db02e3b",
+            name: "voxlock-v2-chunk-int8.onnx",
+            url: "https://huggingface.co/arbazsiddiqui/voxlock/resolve/1df3074af3359070ec1c08d9627f3a28d711b9b9/onnx/v2/chunk_int8.onnx",
+            bytes: 56_560_589,
+            sha256: "c50ffdc8d723fd4f91cb08889f3d0143491f95967b705f35c444a0b4afe88172",
         },
     ];
-    type Loaded = Loaded;
+    type Loaded = Model;
 
-    fn load(directory: &Path) -> Result<Loaded> {
-        let enroll = load(&Self::FILES[0].path(directory), &[&[1, ENROLLMENT]])?;
-        let chunk = load(
+    fn load(directory: &Path) -> Result<Model> {
+        let model = Model::load(
+            &Self::FILES[0].path(directory),
             &Self::FILES[1].path(directory),
-            &[
-                &[1, RUN],
-                &[257, 376],
-                &[32, 2, 64, 298],
-                &[32, 2, 298, 64],
-                &STATE,
-                &STATE,
-            ],
         )?;
-        let loaded = Loaded { enroll, chunk };
-        Lift::new(&loaded, &[0.0; ENROLLMENT])?.extract(&[0.0; 2 * ADVANCE])?;
-        Ok(loaded)
+        Lift::new(&model, &[0.0; ENROLLMENT])?.extract(&[0.0; 2 * ADVANCE])?;
+        Ok(model)
     }
 }
 
@@ -79,75 +68,52 @@ impl VoiceSeparator for Module<Separator> {
 }
 
 struct Lift {
-    chunk: Plan,
-    /// What the model learnt about the voice, then its memory.
-    voice: [TValue; 3],
-    memory: [TValue; 2],
-    input: Arc<Tensor>,
+    runner: Runner,
     window: Vec<f32>,
     /// The mirrored start and the samples not run yet.
     heard: Vec<f32>,
     started: bool,
+    /// The last run's frames.
+    frames: Vec<f32>,
     /// Frames added up, and the windows under them, for the samples not finished yet.
     sum: Vec<f32>,
     weight: Vec<f32>,
     skip: usize,
     ready: VecDeque<f32>,
+    /// The calling thread runs at high priority once it separates.
+    raised: bool,
 }
 
 impl Lift {
-    fn new(loaded: &Loaded, target: &[f32]) -> Result<Self> {
-        let enrollment = Tensor::from_shape(&[1, ENROLLMENT], &loudest(target)?).map_err(failed)?;
-        let voice = loaded
-            .enroll
-            .run(tvec!(enrollment.into()))
-            .map_err(failed)?;
-        let voice = <[TValue; 3]>::try_from(voice.into_vec())
-            .map_err(|v| failed(format!("enrollment gave {} outputs", v.len())))?;
-        let zero = || Tensor::zero::<f32>(&STATE).map_err(failed);
+    fn new(model: &Model, target: &[f32]) -> Result<Self> {
         let hann = |i: usize| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / FFT as f32).cos();
         Ok(Self {
-            chunk: loaded.chunk.clone(),
-            voice,
-            memory: [zero()?.into(), zero()?.into()],
-            input: Arc::new(Tensor::zero::<f32>(&[1, RUN]).map_err(failed)?),
+            runner: model.learn(loudest(target)?)?,
             window: (0..FFT).map(|i| hann(i).powi(2)).collect(),
             heard: Vec::with_capacity(RUN + ADVANCE),
             started: false,
+            frames: Vec::with_capacity(FRAMES * FFT),
             sum: vec![0.0; RUN],
             weight: vec![0.0; RUN],
             skip: PAD,
             ready: VecDeque::from(vec![0.0; DELAY]),
+            raised: false,
         })
     }
 
     fn run(&mut self) -> Result<()> {
-        fill(&mut self.input, |input| {
-            input.copy_from_slice(&self.heard[..RUN])
-        })?;
-        let [a, b, c] = &self.voice;
-        let [h, m] = &self.memory;
-        let inputs = tvec!(
-            TValue::from_const(self.input.clone()),
-            a.clone(),
-            b.clone(),
-            c.clone(),
-            h.clone(),
-            m.clone()
-        );
-        let outputs = self.chunk.run(inputs).map_err(failed)?;
-        let frames = numbers(&outputs, 0)?;
-        if frames.len() != FRAMES * FFT || outputs.len() < 3 {
-            return Err(failed(format!("separation answered {}", frames.len())));
+        self.frames.clear();
+        self.runner.run(&self.heard[..RUN], &mut self.frames)?;
+        if self.frames.len() != FRAMES * FFT {
+            return Err(failed(format!("separation answered {}", self.frames.len())));
         }
-        for (f, frame) in frames.chunks(FFT).enumerate() {
+        for (f, frame) in self.frames.chunks(FFT).enumerate() {
             let at = f * HOP;
             for (i, (v, w)) in frame.iter().zip(&self.window).enumerate() {
                 self.sum[at + i] += v;
                 self.weight[at + i] += w;
             }
         }
-        self.memory = [outputs[1].clone(), outputs[2].clone()];
         self.finish_advance();
         self.heard.drain(..ADVANCE);
         Ok(())
@@ -199,6 +165,10 @@ fn loudest(target: &[f32]) -> Result<Vec<f32>> {
 impl SeparatorSession for Lift {
     /// Comes out `DELAY` samples late: the first `DELAY` are silence.
     fn extract(&mut self, samples: &[f32]) -> Result<Vec<f32>> {
+        if !self.raised {
+            priority::raise();
+            self.raised = true;
+        }
         self.heard.extend_from_slice(samples);
         if !self.started && self.heard.len() > PAD {
             let mirror: Vec<f32> = self.heard[1..=PAD].iter().rev().copied().collect();

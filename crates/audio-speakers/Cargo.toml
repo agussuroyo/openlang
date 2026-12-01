@@ -11,5 +11,17 @@ openlang-models.workspace = true
 rustfft = "6.4"
 tract-onnx = "=0.23.11"
 
+# onnxruntime runs voice separation where prebuilt binaries exist: not on Intel Macs.
+[target.'cfg(not(all(target_os = "macos", target_arch = "x86_64")))'.dependencies]
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "api-17", "download-binaries", "tls-rustls"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_Threading"] }
+# Puts DirectML.dll beside test and dev builds, which load it at start.
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["copy-dylibs"] }
+
 [dev-dependencies]
 openlang-contract.workspace = true

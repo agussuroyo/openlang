@@ -1,4 +1,4 @@
-//! What the three models share: their files on disk, how tract loads them, and one provider
+//! What the three models share: their files on disk, how tract loads two of them, and one provider
 //! that downloads, loads and warms a model once, then lends it to every session.
 
 use std::{

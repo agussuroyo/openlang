@@ -1,10 +1,14 @@
-//! Who is speaking, and each voice alone when two talk at once. Three models run by tract on
-//! the CPU, downloaded on demand: overlap detection, voice prints and voice separation.
+//! Who is speaking, and each voice alone when two talk at once. Three models on the CPU,
+//! downloaded on demand: overlap detection and voice prints run by tract, voice separation by
+//! onnxruntime where it has binaries (not on Intel Macs).
 
 mod embedder;
 mod fbank;
 mod module;
 mod overlap;
+#[cfg(separates)]
+mod priority;
+#[cfg(separates)]
 mod separator;
 
 use std::{path::PathBuf, sync::Arc};
@@ -21,5 +25,8 @@ pub fn register(registry: &mut Registry, models: PathBuf) {
     registry.embedder = Some(Arc::new(Module::<embedder::Embedder>::new(
         directory.clone(),
     )));
-    registry.separator = Some(Arc::new(Module::<separator::Separator>::new(directory)));
+    #[cfg(separates)]
+    {
+        registry.separator = Some(Arc::new(Module::<separator::Separator>::new(directory)));
+    }
 }
