@@ -5,7 +5,7 @@ use openlang_speech_chunks::{ChunkedSession, Heard, Recognizer};
 use serde_json::Value;
 
 use crate::client::Client;
-use crate::server::{Api, Server};
+use crate::server::{Api, LANGUAGES, Server};
 use crate::services::SpeechApi;
 
 impl Api for SpeechApi {
@@ -96,56 +96,16 @@ impl Listen {
     }
 }
 
-/// Whisper's English names for every language in `server::LANGUAGES`.
-const NAMES: &[(&str, &str)] = &[
-    ("arabic", "ar"),
-    ("bengali", "bn"),
-    ("chinese", "zh"),
-    ("czech", "cs"),
-    ("danish", "da"),
-    ("dutch", "nl"),
-    ("english", "en"),
-    ("finnish", "fi"),
-    ("french", "fr"),
-    ("german", "de"),
-    ("greek", "el"),
-    ("hebrew", "he"),
-    ("hindi", "hi"),
-    ("hungarian", "hu"),
-    ("indonesian", "id"),
-    ("italian", "it"),
-    ("japanese", "ja"),
-    ("javanese", "jv"),
-    ("korean", "ko"),
-    ("malay", "ms"),
-    ("norwegian", "nb"),
-    ("persian", "fa"),
-    ("polish", "pl"),
-    ("portuguese", "pt"),
-    ("romanian", "ro"),
-    ("russian", "ru"),
-    ("spanish", "es"),
-    ("sundanese", "su"),
-    ("swedish", "sv"),
-    ("tagalog", "tl"),
-    ("tamil", "ta"),
-    ("thai", "th"),
-    ("turkish", "tr"),
-    ("ukrainian", "uk"),
-    ("urdu", "ur"),
-    ("vietnamese", "vi"),
-];
-
 /// Servers answer with a code or an English name; only a code is usable.
 fn detected(v: &Value) -> Option<String> {
     let name = v.as_str()?.to_lowercase();
     if name.len() == 2 {
         return Some(name);
     }
-    NAMES
+    LANGUAGES
         .iter()
-        .find(|(n, _)| *n == name)
-        .map(|(_, code)| (*code).to_owned())
+        .find(|(_, n)| *n == name)
+        .map(|(code, _)| (*code).to_owned())
 }
 
 /// 16-bit mono 16 kHz.
@@ -178,13 +138,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_language_has_a_name() {
-        for code in crate::server::LANGUAGES {
-            assert!(
-                NAMES.iter().any(|(_, c)| c == code),
-                "no English name for {code}"
-            );
-        }
+    fn a_detected_name_or_code_becomes_a_code() {
         assert_eq!(detected(&Value::from("Norwegian")).as_deref(), Some("nb"));
         assert_eq!(detected(&Value::from("he")).as_deref(), Some("he"));
     }
