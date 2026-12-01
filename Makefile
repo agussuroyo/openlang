@@ -41,9 +41,9 @@ endif
 
 .PHONY: help build dev open run install check test conventions ui
 
-# Building ort-sys downloads onnxruntime once into the user's cache, DirectML.dll beside it.
+# Building the speakers crate makes ort download onnxruntime once into the user's cache, DirectML.dll beside it.
 app/DirectML.dll:
-	$(TOOLS) cargo build -q -p ort-sys $(if $(TRIPLE),--target $(TRIPLE))
+	$(TOOLS) cargo build -q -p openlang-audio-speakers $(if $(TRIPLE),--target $(TRIPLE))
 	triple=$${TRIPLE:-$$(rustc -vV | sed -n 's/^host: //p')}; \
 	cp "$$(ls -t "$$LOCALAPPDATA"/ort.pyke.io/dfbin/$$triple/*/DirectML.dll | head -1)" $@
 
