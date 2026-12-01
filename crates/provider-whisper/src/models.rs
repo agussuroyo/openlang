@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use openlang_core::{
     Error, Result, cpu,
-    ports::{Readiness, unsupported},
+    ports::{Progress, Readiness, unsupported},
 };
 use openlang_models::Download;
 
@@ -74,7 +74,7 @@ impl Model {
         }
     }
 
-    pub fn download(&self, directory: &Path, progress: &dyn Fn(f32)) -> Result<()> {
+    pub fn download(&self, directory: &Path, progress: &Progress) -> Result<()> {
         Download {
             url: &format!(
                 "https://huggingface.co/{}/resolve/main/{}.bin",

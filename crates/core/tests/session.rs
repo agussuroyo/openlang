@@ -52,7 +52,7 @@ macro_rules! provider {
             fn readiness(&self, _: &Job) -> Readiness {
                 Readiness::Ready
             }
-            fn prepare(&self, _: &Job, _: &dyn Fn(f32)) -> Result<()> {
+            fn prepare(&self, _: &Job, _: &Progress) -> Result<()> {
                 Ok(())
             }
         }

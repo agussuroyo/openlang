@@ -65,7 +65,9 @@ pub fn make_ready(p: &dyn Provider, job: &Job) {
     descriptor(p);
     if matches!(p.readiness(job), Readiness::NeedsDownload { .. }) {
         let seen = Mutex::new(0.0_f32);
-        p.prepare(job, &|x| *seen.lock().unwrap() = x).unwrap();
+        let report = |x| *seen.lock().unwrap() = x;
+        let halt = HaltFlag::default();
+        p.prepare(job, &Progress::new(&report, &halt)).unwrap();
     }
     assert_eq!(p.readiness(job), Readiness::Ready);
 }

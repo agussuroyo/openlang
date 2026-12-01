@@ -1035,6 +1035,7 @@ mod tests {
     use std::sync::Mutex;
 
     use super::*;
+    use crate::progress::Progress;
     use crate::{graph::Probe, voice::SPEAKING};
 
     fn tone(hz: f32, length: usize) -> Vec<f32> {
@@ -1219,7 +1220,7 @@ mod tests {
         fn readiness(&self, _: &Job) -> Readiness {
             Readiness::Ready
         }
-        fn prepare(&self, _: &Job, _: &dyn Fn(f32)) -> Result<()> {
+        fn prepare(&self, _: &Job, _: &Progress) -> Result<()> {
             Ok(())
         }
     }
@@ -1452,7 +1453,7 @@ mod tests {
         fn readiness(&self, _: &Job) -> Readiness {
             Readiness::Ready
         }
-        fn prepare(&self, _: &Job, _: &dyn Fn(f32)) -> Result<()> {
+        fn prepare(&self, _: &Job, _: &Progress) -> Result<()> {
             Ok(())
         }
     }
@@ -1519,7 +1520,7 @@ mod tests {
         fn readiness(&self, _: &Job) -> Readiness {
             Readiness::Ready
         }
-        fn prepare(&self, _: &Job, _: &dyn Fn(f32)) -> Result<()> {
+        fn prepare(&self, _: &Job, _: &Progress) -> Result<()> {
             Ok(())
         }
     }
@@ -1561,7 +1562,7 @@ mod tests {
         fn readiness(&self, _: &Job) -> Readiness {
             Readiness::Ready
         }
-        fn prepare(&self, _: &Job, _: &dyn Fn(f32)) -> Result<()> {
+        fn prepare(&self, _: &Job, _: &Progress) -> Result<()> {
             Ok(())
         }
     }
@@ -1710,7 +1711,7 @@ mod tests {
         fn readiness(&self, _: &Job) -> Readiness {
             Readiness::Ready
         }
-        fn prepare(&self, _: &Job, _: &dyn Fn(f32)) -> Result<()> {
+        fn prepare(&self, _: &Job, _: &Progress) -> Result<()> {
             Ok(())
         }
     }

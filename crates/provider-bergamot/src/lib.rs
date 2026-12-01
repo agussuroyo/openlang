@@ -93,22 +93,23 @@ impl Direction {
         self.files().map(|f| f.bytes).sum()
     }
 
-    fn download(&self, root: &Path, progress: &dyn Fn(f32)) -> Result<()> {
+    fn download(&self, root: &Path, progress: &Progress) -> Result<()> {
         let total = self.bytes().max(1) as f32;
         let mut done = 0;
         for file in self.files() {
             let path = self.path(root, file);
             if !path.is_file() {
                 let url = format!("{}/{}", catalog::BASE, file.path);
-                let before = done as f32;
-                let size = file.bytes as f32;
-                Download {
+                let download = Download {
                     url: &url,
                     bytes: file.bytes,
                     sha256: file.sha256,
                     gzip: true,
-                }
-                .fetch(&path, &|p| progress((before + p * size) / total))?;
+                };
+                let share = file.bytes as f32 / total;
+                progress.part(done as f32 / total, share, |part| {
+                    download.fetch(&path, part)
+                })?;
             }
             done += file.bytes;
         }
@@ -126,7 +127,7 @@ impl Direction {
                 }
             }
         }
-        progress(1.0);
+        progress.report(1.0);
         Ok(())
     }
 
@@ -240,7 +241,7 @@ impl Shared {
                     downloads.insert(key, None);
                     let shared = self.clone();
                     std::thread::spawn(move || {
-                        let result = d.download(&shared.root, &|_| {});
+                        let result = d.download(&shared.root, &Progress::silent());
                         let mut downloads =
                             shared.downloads.lock().unwrap_or_else(|e| e.into_inner());
                         match result {
@@ -305,17 +306,20 @@ impl Provider for Bergamot {
             }
         }
     }
-    fn prepare(&self, job: &Job, progress: &dyn Fn(f32)) -> Result<()> {
+    fn prepare(&self, job: &Job, progress: &Progress) -> Result<()> {
         cpu::check(cpu::Baseline::Gemmology)?;
         let route = needed(job)?;
         let total = route.iter().map(|d| d.bytes()).sum::<u64>().max(1) as f32;
         let mut done = 0.0;
         for d in route {
-            let size = d.bytes() as f32;
-            d.download(&self.shared.root, &|p| progress((done + p * size) / total))?;
-            done += size;
+            let share = d.bytes() as f32 / total;
+            progress.part(done, share, |part| d.download(&self.shared.root, part))?;
+            done += share;
         }
         Ok(())
+    }
+    fn can_halt(&self) -> bool {
+        true
     }
 }
 

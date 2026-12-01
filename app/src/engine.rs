@@ -12,11 +12,11 @@ use openlang_core::{
     Error, Result,
     auto_language::to_prepare,
     domain::{EventBody, SessionEvent, Speakers},
-    ports::{EventSink, Job, Provider, Readiness, SecretStore},
+    ports::{EventSink, Halt, HaltFlag, Job, Progress, Provider, Readiness, SecretStore},
     registry::{Registry, check_consent},
     session::{self, Plan, Session},
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::{
@@ -31,10 +31,22 @@ use crate::{
 pub enum Status {
     Idle,
     Starting,
-    Preparing { name: String, progress: f32 },
+    Preparing {
+        name: String,
+        progress: f32,
+        /// True when Pause and Cancel can stop this download.
+        can_halt: bool,
+    },
+    /// A download at Start was paused; Start goes on with it.
+    Paused {
+        name: String,
+        progress: f32,
+    },
     Listening,
     Stopping,
-    Error { error: Error },
+    Error {
+        error: Error,
+    },
 }
 
 /// A model that downloads while captions go on, for the island. Sent as `null` once it is done,
@@ -44,6 +56,16 @@ pub struct Download {
     pub name: String,
     pub progress: f32,
     pub error: Option<Error>,
+    pub paused: bool,
+}
+
+/// A download people can pause, resume or cancel from the island.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DownloadTarget {
+    /// The models a Start waits for.
+    Start,
+    Speakers,
 }
 
 pub struct Engine {
@@ -65,6 +87,12 @@ pub struct Engine {
     app: AppHandle,
     /// Set while the speaker models download, so only one download runs.
     fetching_speakers: AtomicBool,
+    /// Pauses or cancels the download a Start waits for.
+    start_halt: HaltFlag,
+    /// Pauses or cancels the speaker model download.
+    speakers_halt: HaltFlag,
+    /// How far the speaker models got when paused; a new Start does not go on with them by itself.
+    speakers_paused: Mutex<Option<f32>>,
     /// Set when the running session went without speakers because their models were missing.
     speakers_waiting: AtomicBool,
     /// Whether the history writer saves lines; follows the settings without a restart.
@@ -130,6 +158,9 @@ impl Engine {
             history,
             app,
             fetching_speakers: AtomicBool::new(false),
+            start_halt: HaltFlag::default(),
+            speakers_halt: HaltFlag::default(),
+            speakers_paused: Mutex::new(None),
             speakers_waiting: AtomicBool::new(false),
             saving_history,
             history_file: Mutex::new(None),
@@ -163,47 +194,34 @@ impl Engine {
         if session.is_some() {
             return Ok(());
         }
+        let stops = self.stops_asked.load(SeqCst);
+        self.start_halt.clear();
         self.set_status(Status::Starting);
-        match self.open() {
+        let error = match self.open() {
             Ok(s) => {
                 *session = Some(s);
                 self.set_status(Status::Listening);
-                Ok(())
+                return Ok(());
             }
-            Err(error) => {
-                self.set_status(Status::Error {
-                    error: error.clone(),
-                });
-                Err(error)
+            Err(error) => error,
+        };
+        let stopped = self.stops_asked.load(SeqCst) != stops;
+        match (&error, self.status()) {
+            (Error::Paused(_), Status::Preparing { name, progress, .. }) if !stopped => {
+                self.set_status(Status::Paused { name, progress });
             }
+            (Error::Paused(_) | Error::Cancelled(_), _) => self.set_status(Status::Idle),
+            _ => self.set_status(Status::Error {
+                error: error.clone(),
+            }),
         }
+        Err(error)
     }
 
     fn open(&self) -> Result<Session> {
         let settings = self.settings();
         let mut plan = settings.plan(&self.registry, self.secrets.as_ref())?;
-        let job = |options: &openlang_core::ports::Options| Job {
-            source: plan.source_language.clone(),
-            target: plan.target_language.clone(),
-            options: options.clone(),
-        };
-        // Only the preferred providers are prepared; fallbacks must already be usable.
-        if let Some(c) = plan.stt.first() {
-            let p = self.registry.stt(&c.id)?;
-            check_consent(p.as_ref(), &c.options, plan.allow_network)?;
-            let job = job(&c.options);
-            self.prepare(to_prepare(p.as_ref(), self.detector(), &job), &job)?;
-        }
-        if let Some(c) = plan.translators.first() {
-            let p = self.registry.translator(&c.id)?;
-            check_consent(p.as_ref(), &c.options, plan.allow_network)?;
-            self.prepare(p.as_ref(), &job(&c.options))?;
-        }
-        // Every recognizer hears through it; under a megabyte. Without it captions still run on
-        // loudness, and the voice stage reports why.
-        if let Some(voice) = &self.registry.voice {
-            let _ = self.prepare(voice.as_ref(), &Job::default());
-        }
+        self.prepare_models(&plan)?;
         let tells_apart = self.tells_voices_apart(&plan);
         if !tells_apart && !self.fetching_speakers.load(SeqCst) {
             // A failed download shown earlier no longer matters.
@@ -231,6 +249,36 @@ impl Engine {
         Session::start(&self.registry, &plan, sinks, &[])
     }
 
+    /// Downloads what the preferred providers of `plan` still miss.
+    fn prepare_models(&self, plan: &Plan) -> Result<()> {
+        let job = |options: &openlang_core::ports::Options| Job {
+            source: plan.source_language.clone(),
+            target: plan.target_language.clone(),
+            options: options.clone(),
+        };
+        // Only the preferred providers are prepared; fallbacks must already be usable.
+        if let Some(c) = plan.stt.first() {
+            let p = self.registry.stt(&c.id)?;
+            check_consent(p.as_ref(), &c.options, plan.allow_network)?;
+            let job = job(&c.options);
+            self.prepare(to_prepare(p.as_ref(), self.detector(), &job), &job)?;
+        }
+        if let Some(c) = plan.translators.first() {
+            let p = self.registry.translator(&c.id)?;
+            check_consent(p.as_ref(), &c.options, plan.allow_network)?;
+            self.prepare(p.as_ref(), &job(&c.options))?;
+        }
+        // Every recognizer hears through it; under a megabyte. Without it captions still run on
+        // loudness, and the voice stage reports why.
+        if let Some(voice) = &self.registry.voice
+            && let Err(error @ (Error::Paused(_) | Error::Cancelled(_))) =
+                self.prepare(voice.as_ref(), &Job::default())
+        {
+            return Err(error);
+        }
+        Ok(())
+    }
+
     fn history_file(&self) -> u64 {
         *lock(&self.history_file).get_or_insert_with(history::now_ms)
     }
@@ -247,12 +295,15 @@ impl Engine {
             return provider.readiness(job).into_result();
         }
         let name = provider.descriptor().name.to_owned();
-        provider.prepare(job, &|progress| {
+        let can_halt = provider.can_halt();
+        let report = |progress| {
             self.set_status(Status::Preparing {
                 name: name.clone(),
                 progress,
+                can_halt,
             });
-        })?;
+        };
+        provider.prepare(job, &Progress::new(&report, &self.start_halt))?;
         self.set_status(Status::Starting);
         provider.readiness(job).into_result()
     }
@@ -276,11 +327,82 @@ impl Engine {
             // A failure shown earlier no longer matters.
             self.show_download(None);
         }
-        if missing && !self.fetching_speakers.swap(true, SeqCst) {
-            let app = self.app.clone();
-            std::thread::spawn(move || fetch_speakers(&app, level));
+        if !missing {
+            return false;
         }
-        missing
+        if let Some(progress) = *lock(&self.speakers_paused) {
+            self.show_download(Some(Download::speakers(progress, None, true)));
+            return true;
+        }
+        self.fetch_speakers(level, None);
+        true
+    }
+
+    /// Downloads the speaker models on their own thread, unless they already download.
+    /// `halt` is asked before the download begins: a Cancel throws away a paused one.
+    fn fetch_speakers(&self, level: Speakers, halt: Option<Halt>) {
+        if self.fetching_speakers.swap(true, SeqCst) {
+            return;
+        }
+        match halt {
+            Some(halt) => self.speakers_halt.ask(halt),
+            None => self.speakers_halt.clear(),
+        }
+        *lock(&self.speakers_paused) = None;
+        let app = self.app.clone();
+        std::thread::spawn(move || fetch_speakers(&app, level));
+    }
+
+    /// Pause stops a download and keeps what it got; Cancel throws that away.
+    pub fn halt_download(&self, target: DownloadTarget, halt: Halt) -> Result<()> {
+        match target {
+            DownloadTarget::Start => self.halt_start_download(halt),
+            DownloadTarget::Speakers => {
+                self.halt_speakers_download(halt);
+                Ok(())
+            }
+        }
+    }
+
+    fn halt_start_download(&self, halt: Halt) -> Result<()> {
+        if !matches!(self.status(), Status::Paused { .. }) {
+            self.start_halt.ask(halt);
+            return Ok(());
+        }
+        if halt == Halt::Pause {
+            return Ok(());
+        }
+        // Held so no Start runs meanwhile. A Cancel asked before the download throws its part away.
+        let _session = lock(&self.session);
+        self.start_halt.ask(Halt::Cancel);
+        let plan = self.settings().plan(&self.registry, self.secrets.as_ref());
+        let discarded = plan.and_then(|plan| self.prepare_models(&plan));
+        self.set_status(Status::Idle);
+        match discarded {
+            Ok(()) | Err(Error::Cancelled(_)) => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn halt_speakers_download(&self, halt: Halt) {
+        if self.fetching_speakers.load(SeqCst) {
+            self.speakers_halt.ask(halt);
+            return;
+        }
+        if halt == Halt::Pause || lock(&self.speakers_paused).is_none() {
+            return;
+        }
+        self.fetch_speakers(self.settings().speakers, Some(Halt::Cancel));
+    }
+
+    /// Goes on with a paused download.
+    pub fn resume_download(&self, target: DownloadTarget) -> Result<()> {
+        if target == DownloadTarget::Start {
+            return self.start();
+        }
+        *lock(&self.speakers_paused) = None;
+        self.speakers_missing(self.settings().speakers);
+        Ok(())
     }
 
     /// Tells the island how far a background download is; `None` once it is over.
@@ -329,6 +451,8 @@ impl Engine {
 
     pub fn stop(&self) {
         self.stops_asked.fetch_add(1, SeqCst);
+        // A Start waiting for a download holds the lock until the download pauses.
+        self.start_halt.ask(Halt::Pause);
         self.stop_locked(&mut lock(&self.session));
         self.remember_heard_language();
     }
@@ -358,6 +482,7 @@ impl Engine {
             Err(TryLockError::Poisoned(e)) => e.into_inner().is_some(),
             Err(TryLockError::WouldBlock) => {
                 self.stops_asked.fetch_add(1, SeqCst);
+                self.start_halt.ask(Halt::Pause);
                 return;
             }
         };
@@ -418,30 +543,39 @@ fn needs_download(model: &dyn Provider) -> bool {
 
 const SPEAKER_MODELS: &str = "speaker models";
 
+impl Download {
+    fn speakers(progress: f32, error: Option<Error>, paused: bool) -> Self {
+        Self {
+            name: SPEAKER_MODELS.into(),
+            progress,
+            error,
+            paused,
+        }
+    }
+}
+
 /// Downloads the speaker models, then reopens a running session so its speaker stage joins.
 fn fetch_speakers(app: &AppHandle, level: Speakers) {
     let Some(engine) = app.try_state::<Shared>().map(|s| s.inner().clone()) else {
         return;
     };
     let models = engine.registry.speaker_models(level);
+    let shown = Cell::new(0.0);
     let shown_percent = Cell::new(None);
     // One percent for all models, sent only when it moves.
-    let show = |done: usize, progress: f32| {
-        let progress = (done as f32 + progress) / models.len() as f32;
+    let show = |progress: f32| {
+        shown.set(progress);
         let percent = (progress * 100.0) as u32;
         if shown_percent.replace(Some(percent)) == Some(percent) {
             return;
         }
-        engine.show_download(Some(Download {
-            name: SPEAKER_MODELS.into(),
-            progress,
-            error: None,
-        }));
+        engine.show_download(Some(Download::speakers(progress, None, false)));
     };
-    let fetched = models
-        .iter()
-        .enumerate()
-        .try_for_each(|(done, model)| fetch(*model, &|progress| show(done, progress)));
+    let progress = Progress::new(&show, &engine.speakers_halt);
+    let share = 1.0 / models.len().max(1) as f32;
+    let fetched = models.iter().enumerate().try_for_each(|(done, model)| {
+        progress.part(done as f32 * share, share, |part| fetch(*model, part))
+    });
     engine.fetching_speakers.store(false, SeqCst);
     match fetched {
         Ok(()) => {
@@ -449,15 +583,16 @@ fn fetch_speakers(app: &AppHandle, level: Speakers) {
             // A failed start is already visible as a status.
             drop(engine.join_speakers());
         }
-        Err(error) => engine.show_download(Some(Download {
-            name: SPEAKER_MODELS.into(),
-            progress: 0.0,
-            error: Some(error),
-        })),
+        Err(Error::Paused(_)) => {
+            *lock(&engine.speakers_paused) = Some(shown.get());
+            engine.show_download(Some(Download::speakers(shown.get(), None, true)));
+        }
+        Err(Error::Cancelled(_)) => engine.show_download(None),
+        Err(error) => engine.show_download(Some(Download::speakers(0.0, Some(error), false))),
     }
 }
 
-fn fetch(model: &dyn Provider, progress: &dyn Fn(f32)) -> Result<()> {
+fn fetch(model: &dyn Provider, progress: &Progress) -> Result<()> {
     let job = Job::default();
     if needs_download(model) {
         model.prepare(&job, progress)?;

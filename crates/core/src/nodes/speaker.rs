@@ -544,6 +544,7 @@ fn talker_runs(active: &[u8], known: &[Option<Speaker>]) -> Vec<Run> {
 mod tests {
     use super::*;
     use crate::graph::Probe;
+    use crate::progress::Progress;
 
     const ONE: Option<Speaker> = Some(Speaker::Person { number: 1 });
     const TWO: Option<Speaker> = Some(Speaker::Person { number: 2 });
@@ -643,7 +644,7 @@ mod tests {
         fn readiness(&self, _: &Job) -> Readiness {
             Readiness::Ready
         }
-        fn prepare(&self, _: &Job, _: &dyn Fn(f32)) -> Result<()> {
+        fn prepare(&self, _: &Job, _: &Progress) -> Result<()> {
             Ok(())
         }
     }

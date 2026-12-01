@@ -101,7 +101,7 @@ impl<T: Api> Provider for Server<T> {
             },
         }
     }
-    fn prepare(&self, job: &Job, _: &dyn Fn(f32)) -> Result<()> {
+    fn prepare(&self, job: &Job, _: &Progress) -> Result<()> {
         self.check(&job.options)
     }
 }

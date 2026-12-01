@@ -3,13 +3,13 @@ use std::sync::Arc;
 use openlang_core::{
     Error, Result,
     auto_language::to_prepare,
-    ports::{Descriptor, FieldKind, Job, Languages, Location, Provider, Readiness},
+    ports::{Descriptor, FieldKind, Halt, Job, Languages, Location, Provider, Readiness},
 };
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, State};
 
 use crate::{
-    engine::{Engine, Status},
+    engine::{DownloadTarget, Engine, Status},
     hotkey,
     placement::{Edge, Place},
     settings::{Settings, secret_key},
@@ -173,6 +173,24 @@ pub async fn stop(engine: State<'_, Shared>) -> Result<()> {
         Ok(())
     })
     .await
+}
+
+#[tauri::command]
+pub async fn pause_download(engine: State<'_, Shared>, target: DownloadTarget) -> Result<()> {
+    let e = engine.inner().clone();
+    background(move || e.halt_download(target, Halt::Pause)).await
+}
+
+#[tauri::command]
+pub async fn cancel_download(engine: State<'_, Shared>, target: DownloadTarget) -> Result<()> {
+    let e = engine.inner().clone();
+    background(move || e.halt_download(target, Halt::Cancel)).await
+}
+
+#[tauri::command]
+pub async fn resume_download(engine: State<'_, Shared>, target: DownloadTarget) -> Result<()> {
+    let e = engine.inner().clone();
+    background(move || e.resume_download(target)).await
 }
 
 /// Async so the window is not built inside a synchronous webview callback.

@@ -9,6 +9,8 @@ use crate::{
     realtime::AudioReader,
 };
 
+pub use crate::progress::{Halt, HaltFlag, Progress};
+
 pub type Options = BTreeMap<String, String>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -104,8 +106,12 @@ pub trait Provider: Send + Sync {
     fn location(&self, options: &Options) -> Location;
     fn languages(&self) -> Languages;
     fn readiness(&self, job: &Job) -> Readiness;
-    /// Downloads whatever `readiness` asked for. Progress runs from 0 to 1.
-    fn prepare(&self, job: &Job, progress: &dyn Fn(f32)) -> Result<()>;
+    /// Downloads whatever `readiness` asked for.
+    fn prepare(&self, job: &Job, progress: &Progress) -> Result<()>;
+    /// True when `prepare` stops on `Progress::halt`.
+    fn can_halt(&self) -> bool {
+        false
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

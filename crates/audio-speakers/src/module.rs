@@ -143,7 +143,7 @@ impl<K: Kind> Provider for Module<K> {
         }
         Readiness::NeedsDownload { bytes: Some(bytes) }
     }
-    fn prepare(&self, _: &Job, progress: &dyn Fn(f32)) -> Result<()> {
+    fn prepare(&self, _: &Job, progress: &Progress) -> Result<()> {
         let missing: Vec<&File> = self.missing().collect();
         let total = missing.iter().map(|f| f.bytes).sum::<u64>().max(1) as f32;
         let mut done = 0;
@@ -154,12 +154,16 @@ impl<K: Kind> Provider for Module<K> {
                 sha256: file.sha256,
                 gzip: false,
             };
-            download.fetch(&file.path(&self.directory), &|x| {
-                progress((done as f32 + x * file.bytes as f32) / total)
+            let share = file.bytes as f32 / total;
+            progress.part(done as f32 / total, share, |part| {
+                download.fetch(&file.path(&self.directory), part)
             })?;
             done += file.bytes;
         }
         Ok(())
+    }
+    fn can_halt(&self) -> bool {
+        true
     }
 }
 

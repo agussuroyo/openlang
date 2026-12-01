@@ -9,6 +9,7 @@ pub mod error;
 pub mod graph;
 pub mod nodes;
 pub mod ports;
+pub mod progress;
 pub mod realtime;
 pub mod registry;
 pub mod session;

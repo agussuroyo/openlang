@@ -84,8 +84,11 @@ impl Provider for Whisper {
             |m| m.readiness(&self.models),
         )
     }
-    fn prepare(&self, job: &Job, progress: &dyn Fn(f32)) -> Result<()> {
+    fn prepare(&self, job: &Job, progress: &Progress) -> Result<()> {
         self.model(&job.options)?.download(&self.models, progress)
+    }
+    fn can_halt(&self) -> bool {
+        true
     }
 }
 

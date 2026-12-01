@@ -63,8 +63,8 @@ impl Provider for AppleSpeech {
             Err(e) => unsupported(e.to_string()),
         }
     }
-    fn prepare(&self, job: &Job, progress: &dyn Fn(f32)) -> Result<()> {
-        speech::install(source(job)?, progress)
+    fn prepare(&self, job: &Job, progress: &Progress) -> Result<()> {
+        speech::install(source(job)?, &|done| progress.report(done))
     }
 }
 
@@ -182,7 +182,7 @@ impl Provider for AppleTranslator {
         }
         usable(source, &job.target)
     }
-    fn prepare(&self, job: &Job, _: &dyn Fn(f32)) -> Result<()> {
+    fn prepare(&self, job: &Job, _: &Progress) -> Result<()> {
         let source = source(job)?;
         self.offers.offer(source, &job.target);
         usable(source, &job.target).into_result()

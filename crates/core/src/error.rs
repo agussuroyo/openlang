@@ -19,4 +19,8 @@ pub enum Error {
     Provider(String),
     #[error("graph: {0}")]
     Graph(String),
+    #[error("download paused: {0}")]
+    Paused(String),
+    #[error("download cancelled: {0}")]
+    Cancelled(String),
 }

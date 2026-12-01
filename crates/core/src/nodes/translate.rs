@@ -419,6 +419,7 @@ impl Node for TranslateNode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::progress::Progress;
 
     #[test]
     fn chinese_scripts_are_different_languages() {
@@ -460,7 +461,7 @@ mod tests {
         fn readiness(&self, _: &Job) -> Readiness {
             Readiness::Ready
         }
-        fn prepare(&self, _: &Job, _: &dyn Fn(f32)) -> Result<()> {
+        fn prepare(&self, _: &Job, _: &Progress) -> Result<()> {
             Ok(())
         }
     }

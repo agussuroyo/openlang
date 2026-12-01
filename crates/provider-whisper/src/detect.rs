@@ -46,8 +46,11 @@ impl Provider for WhisperDetector {
     fn readiness(&self, _: &Job) -> Readiness {
         MODEL.readiness(&self.models)
     }
-    fn prepare(&self, _: &Job, progress: &dyn Fn(f32)) -> Result<()> {
+    fn prepare(&self, _: &Job, progress: &Progress) -> Result<()> {
         MODEL.download(&self.models, progress)
+    }
+    fn can_halt(&self) -> bool {
+        true
     }
 }
 

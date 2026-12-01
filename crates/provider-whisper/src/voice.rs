@@ -49,8 +49,11 @@ impl Provider for Silero {
     fn readiness(&self, _: &Job) -> Readiness {
         SILERO.readiness(&self.models)
     }
-    fn prepare(&self, _: &Job, progress: &dyn Fn(f32)) -> Result<()> {
+    fn prepare(&self, _: &Job, progress: &Progress) -> Result<()> {
         SILERO.download(&self.models, progress)
+    }
+    fn can_halt(&self) -> bool {
+        true
     }
 }
 

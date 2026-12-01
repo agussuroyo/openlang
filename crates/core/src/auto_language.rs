@@ -464,7 +464,7 @@ fn output(current: &Arc<Mutex<Current>>, out: SttOutput) -> SttOutput {
 
 fn prepare(provider: &dyn SpeechToText, job: &Job) -> Result<()> {
     if matches!(provider.readiness(job), Readiness::NeedsDownload { .. }) {
-        provider.prepare(job, &|_| {})?;
+        provider.prepare(job, &Progress::silent())?;
     }
     Ok(())
 }
