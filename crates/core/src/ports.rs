@@ -206,6 +206,10 @@ pub trait SpeakerSession: Send {
 
 /// Lifts one known voice out of several talking at once.
 pub trait VoiceSeparator: Provider {
+    /// Loads the model and runs it once, so a later `open` only learns the voice.
+    fn warm(&self) -> Result<()> {
+        Ok(())
+    }
     /// `enrollment` is 16 kHz mono of the wanted voice alone, about 3 s.
     fn open(&self, enrollment: &[f32]) -> Result<Box<dyn SeparatorSession>>;
 }

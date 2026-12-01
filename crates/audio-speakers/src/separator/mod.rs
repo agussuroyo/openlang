@@ -61,6 +61,9 @@ impl Kind for Separator {
 }
 
 impl VoiceSeparator for Module<Separator> {
+    fn warm(&self) -> Result<()> {
+        self.loaded().map(|_| ())
+    }
     /// `target` is 16 kHz mono of the wanted voice alone; its loudest 3 s are learnt.
     fn open(&self, target: &[f32]) -> Result<Box<dyn SeparatorSession>> {
         Ok(Box::new(Lift::new(&self.loaded()?, target)?))
