@@ -3,9 +3,10 @@ use std::sync::Arc;
 use openlang_core::{
     Error, Result,
     auto_language::to_prepare,
+    domain::Origin,
     ports::{Descriptor, FieldKind, Halt, Job, Languages, Location, Provider, Readiness},
 };
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
 
 use crate::{
@@ -270,54 +271,46 @@ pub fn preview(app: AppHandle, on: bool) {
     windows::preview(&app, on);
 }
 
-#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PrivacyPane {
-    SystemAudio,
-    Microphone,
-}
-
 /// The system's privacy settings page for each kind of capture it asks about.
 #[cfg(target_os = "macos")]
-const PRIVACY: &[(PrivacyPane, &str)] = &[
+const PRIVACY: &[(Origin, &str)] = &[
     (
-        PrivacyPane::SystemAudio,
+        Origin::System,
         "x-apple.systempreferences:com.apple.preference.security?Privacy_AudioCapture",
     ),
     (
-        PrivacyPane::Microphone,
+        Origin::Microphone,
         "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone",
     ),
 ];
 /// Windows asks only about the microphone; recording the output needs no permission.
 #[cfg(windows)]
-const PRIVACY: &[(PrivacyPane, &str)] =
-    &[(PrivacyPane::Microphone, "ms-settings:privacy-microphone")];
+const PRIVACY: &[(Origin, &str)] = &[(Origin::Microphone, "ms-settings:privacy-microphone")];
 /// Linux does not ask.
 #[cfg(not(any(target_os = "macos", windows)))]
-const PRIVACY: &[(PrivacyPane, &str)] = &[];
+const PRIVACY: &[(Origin, &str)] = &[];
 
 /// What the windows word and offer differently per system.
 #[derive(Serialize)]
 pub struct Platform {
     os: &'static str,
-    privacy: Vec<PrivacyPane>,
+    privacy: Vec<Origin>,
 }
 
 #[tauri::command]
 pub fn platform() -> Platform {
     Platform {
         os: std::env::consts::OS,
-        privacy: PRIVACY.iter().map(|(pane, _)| *pane).collect(),
+        privacy: PRIVACY.iter().map(|(origin, _)| *origin).collect(),
     }
 }
 
 /// Opens the system's privacy settings for one kind of capture.
 #[tauri::command]
-pub fn open_privacy(pane: PrivacyPane) -> Result<()> {
+pub fn open_privacy(origin: Origin) -> Result<()> {
     let (_, page) = PRIVACY
         .iter()
-        .find(|(p, _)| *p == pane)
+        .find(|(o, _)| *o == origin)
         .ok_or_else(|| Error::Config("this system has no privacy page for it".into()))?;
     let program = if cfg!(windows) { "explorer" } else { "open" };
     std::process::Command::new(program)

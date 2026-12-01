@@ -1,13 +1,13 @@
 // What OpenLang listens to, and the system pages that allow it.
 import { usePlatform } from '../../shared/platform';
 import { commands } from '../../shared/tauri';
-import type { PrivacyPane } from '../../shared/types';
+import type { Origin } from '../../shared/types';
 import { Switch } from '../components/Controls';
 import { Group, LinkRow, Row } from '../components/Layout';
 import { useStore } from '../useSettings';
 
-const PRIVACY: Record<PrivacyPane, [string, string]> = {
-  system_audio: ['System audio', 'Needed to hear films and calls.'],
+const PRIVACY: Record<Origin, [string, string]> = {
+  system: ['System audio', 'Needed to hear films and calls.'],
   microphone: ['Microphone', 'Needed to hear your voice.'],
 };
 
@@ -44,13 +44,13 @@ export function Listen() {
               : 'Windows blocks the microphone while its privacy setting is off.'
           }
         >
-          {privacy.map((pane) => (
+          {privacy.map((origin) => (
             <LinkRow
-              key={pane}
-              title={PRIVACY[pane][0]}
-              note={PRIVACY[pane][1]}
+              key={origin}
+              title={PRIVACY[origin][0]}
+              note={PRIVACY[origin][1]}
               onClick={() => {
-                commands.openPrivacy(pane).catch(report);
+                commands.openPrivacy(origin).catch(report);
               }}
             />
           ))}

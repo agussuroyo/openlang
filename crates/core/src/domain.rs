@@ -30,6 +30,15 @@ pub enum Origin {
     Microphone,
 }
 
+impl std::fmt::Display for Origin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::System => "system audio",
+            Self::Microphone => "the microphone",
+        })
+    }
+}
+
 /// Who said a segment. Known voices remembered across sessions are planned as another variant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]

@@ -102,9 +102,9 @@ impl Kind {
 
     fn failed(self, e: cpal::Error) -> Error {
         match (denied(&e), self) {
-            (true, Kind::Microphone) => Error::Permission("microphone".into()),
+            (true, Kind::Microphone) => Error::Permission(Origin::Microphone),
             #[cfg(any(windows, target_os = "linux"))]
-            (true, Kind::System) => Error::Permission("system audio".into()),
+            (true, Kind::System) => Error::Permission(Origin::System),
             _ => Error::Device(e.to_string()),
         }
     }

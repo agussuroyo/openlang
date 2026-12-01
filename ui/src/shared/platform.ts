@@ -1,6 +1,6 @@
 // Wording that differs per system or per language, shared by every window.
 import { createContext, useContext } from 'react';
-import type { AppError, Platform } from './types';
+import type { AppError, Origin, Platform } from './types';
 
 export const PlatformContext = createContext<Platform | null>(null);
 
@@ -50,14 +50,23 @@ const titles: Record<AppError['code'], string> = {
   paused: 'Download paused',
   cancelled: 'Download cancelled',
 };
+const recorded: Record<Origin, string> = { system: 'system audio', microphone: 'the microphone' };
+
 export interface Explained {
   title: string;
   detail: string;
   code?: AppError['code'];
+  /** The capture a permission is missing for. */
+  origin?: Origin;
 }
 export function explain(error: unknown): Explained {
-  if (isAppError(error)) return { title: titles[error.code], detail: error.detail, code: error.code };
-  return { title: 'Something went wrong', detail: String(error) };
+  if (!isAppError(error)) return { title: 'Something went wrong', detail: String(error) };
+  const title = titles[error.code];
+  if (error.code === 'permission') {
+    const origin = error.detail;
+    return { title, detail: `Allow OpenLang to record ${recorded[origin]}.`, code: error.code, origin };
+  }
+  return { title, detail: error.detail, code: error.code };
 }
 function isAppError(e: unknown): e is AppError {
   return typeof e === 'object' && e !== null && 'code' in e && typeof e.code === 'string' && e.code in titles;

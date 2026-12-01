@@ -202,10 +202,10 @@ export function Island() {
   const openHistory = () => void commands.showHistory();
 
   // The system's privacy page when it has one for this capture, otherwise Settings.
-  const pane = problem && /microphone/i.test(problem.detail) ? 'microphone' : 'system_audio';
-  const allow = problem?.code === 'permission' && privacy.includes(pane);
+  const origin = problem?.origin;
+  const allow = origin !== undefined && privacy.includes(origin);
   const act = () => {
-    void (allow ? commands.openPrivacy(pane) : commands.showSettings()).catch(() => undefined);
+    void (allow ? commands.openPrivacy(origin) : commands.showSettings()).catch(() => undefined);
   };
 
   const fetching = status.state === 'preparing' || status.state === 'paused';

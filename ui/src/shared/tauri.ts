@@ -9,7 +9,7 @@ import type {
   HistoryLine,
   HistorySession,
   Platform,
-  PrivacyPane,
+  Origin,
   SavedLine,
   SessionEvent,
   Settings,
@@ -45,7 +45,7 @@ export const commands = {
   dragEnd: () => invoke<null>('drag_end'),
   setPreset: (window: Floating, h: Edge, v: Edge) => invoke<null>('set_preset', { window, h, v }),
   preview: (on: boolean) => invoke<null>('preview', { on }),
-  openPrivacy: (pane: PrivacyPane) => invoke<null>('open_privacy', { pane }),
+  openPrivacy: (origin: Origin) => invoke<null>('open_privacy', { origin }),
 };
 
 export interface Events {

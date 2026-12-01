@@ -11,10 +11,8 @@ export type ErrorCode =
   | 'graph'
   | 'paused'
   | 'cancelled';
-export interface AppError {
-  code: ErrorCode;
-  detail: string;
-}
+export type AppError =
+  { code: 'permission'; detail: Origin } | { code: Exclude<ErrorCode, 'permission'>; detail: string };
 
 /** `app/src/placement.rs` `Edge`, `Place` */
 export type Edge = 'start' | 'middle' | 'end';
@@ -110,7 +108,7 @@ export interface Languages {
   can_detect: boolean;
 }
 
-/** `app/src/commands.rs` `SourceInfo`, `ProviderInfo`, `Snapshot`, `PrivacyPane`, `Platform` */
+/** `app/src/commands.rs` `SourceInfo`, `ProviderInfo`, `Snapshot`, `Platform` */
 export interface SourceInfo {
   descriptor: Descriptor;
 }
@@ -129,10 +127,10 @@ export interface Snapshot {
   translators: ProviderInfo[];
   separates: boolean;
 }
-export type PrivacyPane = 'system_audio' | 'microphone';
 export interface Platform {
   os: string;
-  privacy: PrivacyPane[];
+  /** The captures this system has a privacy page for. */
+  privacy: Origin[];
 }
 
 /** `crates/core/src/domain.rs` `SessionEvent`, `EventBody` (EVENT_SCHEMA 5). Only the fields the windows read. */

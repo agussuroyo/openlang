@@ -176,7 +176,7 @@ impl AudioSource for SystemAudio {
         description.set_private(true);
         let tap = description
             .create_process_tap()
-            .map_err(|e| Error::Permission(format!("system audio recording ({e:?})")))?;
+            .map_err(|_| Error::Permission(Origin::System))?;
 
         let asbd = tap.asbd().map_err(failed("tap format"))?;
         if asbd.channels_per_frame != 1 || asbd.bits_per_channel != 32 {
