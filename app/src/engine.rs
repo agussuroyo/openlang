@@ -14,7 +14,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 
 use crate::{
-    hotkey,
+    history, hotkey,
     settings::{Settings, SettingsFile},
     windows::{self, Floating},
 };
@@ -43,6 +43,7 @@ pub struct Engine {
     session: Mutex<Option<Session>>,
     /// The language of the last final transcript of the running session.
     heard: Arc<Mutex<Option<String>>>,
+    history: history::Store,
     app: AppHandle,
 }
 
@@ -85,6 +86,7 @@ impl Engine {
         registry: Registry,
         file: SettingsFile,
         secrets: Box<dyn SecretStore>,
+        history: history::Store,
     ) -> Self {
         let settings = Mutex::new(file.load(&registry));
         Self {
@@ -96,6 +98,7 @@ impl Engine {
             status: Mutex::new(Status::Idle),
             session: Mutex::new(None),
             heard: Arc::default(),
+            history,
             app,
         }
     }
@@ -159,15 +162,14 @@ impl Engine {
         if let Some(voice) = &self.registry.voice {
             let _ = self.prepare(voice.as_ref(), &Job::default());
         }
-        Session::start(
-            &self.registry,
-            &plan,
-            vec![
-                Arc::new(Windows(self.app.clone())),
-                Arc::new(HeardLanguage(self.heard.clone())),
-            ],
-            &[],
-        )
+        let mut sinks: Vec<Arc<dyn EventSink>> = vec![
+            Arc::new(Windows(self.app.clone())),
+            Arc::new(HeardLanguage(self.heard.clone())),
+        ];
+        if settings.history.save {
+            sinks.push(Arc::new(history::writer(&self.app, self.history.clone())));
+        }
+        Session::start(&self.registry, &plan, sinks, &[])
     }
 
     pub fn detector(&self) -> Option<&dyn Provider> {

@@ -1,17 +1,4 @@
-/* What utilities cannot say on their own: the window chrome, native control parts and the view entrance. */
-[data-chrome='blend'] .side {
-  padding-top: 48px;
-}
-[data-chrome='blend'] .strip {
-  display: block;
-}
-[data-chrome='blend'] .pane {
-  padding-top: 4px;
-}
-.pane {
-  scrollbar-width: thin;
-}
-
+/* What utilities cannot say on their own: native control parts and the view entrance. */
 .select {
   appearance: none;
   padding-right: 28px;

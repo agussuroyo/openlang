@@ -3,7 +3,8 @@
   "windows": [
     "caption",
     "island",
-    "settings"
+    "settings",
+    "history"
   ],
   "permissions": [
     "core:default"

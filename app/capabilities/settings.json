@@ -1,7 +1,8 @@
 {
   "identifier": "settings",
   "windows": [
-    "settings"
+    "settings",
+    "history"
   ],
   "permissions": [
     "core:window:allow-start-dragging"

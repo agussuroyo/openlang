@@ -38,6 +38,25 @@ pub struct Settings {
     /// Starts and stops from any app, in the format of `hotkey::parse`.
     pub hotkey: String,
     pub speakers: Speakers,
+    pub history: HistorySettings,
+}
+
+/// Finished lines saved on this computer, never sent anywhere.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HistorySettings {
+    pub save: bool,
+    /// Sessions older than this are removed when the app starts.
+    pub keep_days: u32,
+}
+
+impl Default for HistorySettings {
+    fn default() -> Self {
+        Self {
+            save: true,
+            keep_days: 30,
+        }
+    }
 }
 
 /// How subtitles look. The caption window turns each field into CSS.
@@ -136,6 +155,7 @@ impl Default for Settings {
             sound_bars: true,
             hotkey: crate::hotkey::DEFAULT.into(),
             speakers: Speakers::default(),
+            history: HistorySettings::default(),
         }
     }
 }
@@ -174,6 +194,7 @@ impl Settings {
                 .collect::<Vec<_>>(),
         );
         self.subtitle = self.subtitle.fit();
+        self.history.keep_days = self.history.keep_days.clamp(1, 3650);
         if crate::hotkey::parse(&self.hotkey).is_err() {
             self.hotkey = crate::hotkey::DEFAULT.into();
         }
@@ -208,6 +229,11 @@ impl Settings {
                 island_mode: d.island_mode,
                 sound_bars: d.sound_bars,
                 hotkey: d.hotkey,
+                // Only at app start; whether to save at all is read when a session starts.
+                history: HistorySettings {
+                    keep_days: d.history.keep_days,
+                    ..s.history
+                },
                 ..s.clone()
             }
         };
@@ -473,6 +499,26 @@ mod tests {
         }));
         assert!(a.pipeline_differs(&Settings {
             target_language: "ja".into(),
+            ..a.clone()
+        }));
+    }
+
+    #[test]
+    fn only_turning_history_on_or_off_restarts_the_session() {
+        let a = Settings::default();
+        let keep = |keep_days| HistorySettings {
+            keep_days,
+            ..a.history
+        };
+        assert!(!a.pipeline_differs(&Settings {
+            history: keep(7),
+            ..a.clone()
+        }));
+        assert!(a.pipeline_differs(&Settings {
+            history: HistorySettings {
+                save: false,
+                ..a.history
+            },
             ..a.clone()
         }));
     }

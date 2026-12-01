@@ -4,7 +4,7 @@ import react from '@vitejs/plugin-react';
 import { defineConfig } from 'vite';
 
 // One page per window. The paths match the URLs the Rust side opens.
-const pages = ['caption', 'island', 'settings'];
+const pages = ['caption', 'island', 'settings', 'history'];
 
 export default defineConfig({
   base: './',
