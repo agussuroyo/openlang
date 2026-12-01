@@ -40,6 +40,17 @@ pub enum Speaker {
     Person { number: u8 },
 }
 
+/// How much work goes into telling voices apart; each level loads only the models it needs.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Speakers {
+    Off,
+    Labels,
+    /// Labels, and two voices at once are lifted apart before they are recognized.
+    #[default]
+    Separate,
+}
+
 impl Speaker {
     /// Who is known from the audio source alone.
     pub fn of(origin: Origin) -> Option<Self> {

@@ -35,6 +35,7 @@ pub struct Plan {
     pub target_language: String,
     pub allow_network: bool,
     pub partial_interval: Duration,
+    pub speakers: Speakers,
 }
 
 /// Where an extension can connect.

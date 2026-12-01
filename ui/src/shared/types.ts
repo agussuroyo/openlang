@@ -44,7 +44,11 @@ export interface Settings {
   island_mode: IslandMode;
   sound_bars: boolean;
   hotkey: string;
+  speakers: Speakers;
 }
+
+/** `openlang_core::domain::Speakers` */
+export type Speakers = 'off' | 'labels' | 'separate';
 
 /** `app/src/engine.rs` `Status` */
 export type Status =

@@ -276,6 +276,7 @@ fn plan(stt: &[&str], translators: &[&str]) -> Plan {
         target_language: "id".into(),
         allow_network: false,
         partial_interval: Duration::from_millis(10),
+        speakers: Speakers::Off,
     }
 }
 

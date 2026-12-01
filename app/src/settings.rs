@@ -2,6 +2,7 @@ use std::{collections::BTreeMap, fs, io::ErrorKind, path::PathBuf};
 
 use openlang_core::{
     Error, Result,
+    domain::Speakers,
     ports::{Descriptor, FieldKind, Options, SecretStore},
     registry::Registry,
     session::{Choice, Plan},
@@ -36,6 +37,7 @@ pub struct Settings {
     pub sound_bars: bool,
     /// Starts and stops from any app, in the format of `hotkey::parse`.
     pub hotkey: String,
+    pub speakers: Speakers,
 }
 
 /// How subtitles look. The caption window turns each field into CSS.
@@ -133,6 +135,7 @@ impl Default for Settings {
             island_mode: IslandMode::Always,
             sound_bars: true,
             hotkey: crate::hotkey::DEFAULT.into(),
+            speakers: Speakers::default(),
         }
     }
 }
@@ -235,6 +238,7 @@ impl Settings {
             target_language: self.target_language.clone(),
             allow_network: self.allow_network,
             partial_interval: Duration::from_millis(250),
+            speakers: self.speakers,
         })
     }
 
