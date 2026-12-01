@@ -5,6 +5,8 @@ mod client;
 mod server;
 mod services;
 mod speech;
+#[cfg(test)]
+mod tests;
 
 use std::sync::Arc;
 
@@ -12,7 +14,7 @@ use openlang_core::{Error, Result, registry::Registry};
 use serde_json::Value;
 
 use server::Server;
-pub use services::{Address, SERVICES, Service, SpeechApi, Translate};
+use services::{SERVICES, Service};
 
 pub fn register(registry: &mut Registry) {
     for service in SERVICES {
@@ -21,7 +23,7 @@ pub fn register(registry: &mut Registry) {
 }
 
 /// Adds the speech and translate entries of one service.
-pub fn add(registry: &mut Registry, service: Service) {
+fn add(registry: &mut Registry, service: Service) {
     if let Some(translate) = service.translate {
         registry
             .translators

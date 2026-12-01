@@ -7,8 +7,11 @@ use std::{
     time::Duration,
 };
 
+use crate::{
+    add, register,
+    services::{Address, SERVICES, Service},
+};
 use openlang_core::{domain::*, ports::*, registry::Registry};
-use openlang_provider_openai::{Address, SERVICES, Service};
 
 fn serve(status: &'static str, body: &'static str) -> (String, mpsc::Receiver<Vec<u8>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -47,7 +50,7 @@ fn serve(status: &'static str, body: &'static str) -> (String, mpsc::Receiver<Ve
 
 fn registry() -> Registry {
     let mut r = Registry::default();
-    openlang_provider_openai::register(&mut r);
+    register(&mut r);
     r
 }
 
@@ -69,7 +72,11 @@ fn translates() {
         r#"{"choices":[{"message":{"content":" Selamat pagi "}}]}"#,
     );
     let r = registry();
-    let mut s = r.translators[0].open(&job(&base, "k")).unwrap();
+    let mut s = r
+        .translator("openai-translate")
+        .unwrap()
+        .open(&job(&base, "k"))
+        .unwrap();
     assert_eq!(
         s.translate("Good \"morning\"", "en").unwrap(),
         "Selamat pagi"
@@ -105,7 +112,10 @@ fn hear(stt: &dyn SpeechToText, job: &Job) -> Vec<SttUpdate> {
 fn recognizes_an_utterance() {
     let (base, seen) = serve("200 OK", r#"{"text":"hello"}"#);
     let r = registry();
-    assert_eq!(hear(r.stt[0].as_ref(), &job(&base, ""))[0].text, "hello");
+    assert_eq!(
+        hear(r.stt("openai-speech").unwrap().as_ref(), &job(&base, ""))[0].text,
+        "hello"
+    );
     let request = seen.recv().unwrap();
     assert!(request.windows(4).any(|w| w == b"RIFF"));
 }
@@ -123,7 +133,11 @@ fn reports_server_errors_and_never_follows_redirects() {
     ] {
         let (base, _seen) = serve(status, body);
         let r = registry();
-        let mut s = r.translators[0].open(&job(&base, "")).unwrap();
+        let mut s = r
+            .translator("openai-translate")
+            .unwrap()
+            .open(&job(&base, ""))
+            .unwrap();
         let e = s.translate("x", "en").unwrap_err().to_string();
         assert!(e.contains(expect), "{e}");
     }
@@ -132,7 +146,7 @@ fn reports_server_errors_and_never_follows_redirects() {
 #[test]
 fn knows_what_leaves_this_computer() {
     let r = registry();
-    let p = &r.translators[0];
+    let p = &r.translator("openai-translate").unwrap();
     for (base, expected) in [
         ("http://localhost:11434/v1", Location::OnDevice),
         ("http://127.0.0.1:1/v1", Location::OnDevice),
@@ -150,12 +164,14 @@ fn knows_what_leaves_this_computer() {
 fn never_sends_a_key_unencrypted() {
     let r = registry();
     assert!(
-        r.translators[0]
+        r.translator("openai-translate")
+            .unwrap()
             .open(&job("http://api.example.com/v1", "secret"))
             .is_err()
     );
     assert!(
-        r.translators[0]
+        r.translator("openai-translate")
+            .unwrap()
             .open(&job("http://api.example.com/v1", ""))
             .is_ok()
     );
@@ -169,7 +185,7 @@ fn service(id: &str) -> Service {
 fn moved(id: &str, base: &str) -> Registry {
     let base = Box::leak(base.trim_end_matches("/v1").to_owned().into_boxed_str());
     let mut r = Registry::default();
-    openlang_provider_openai::add(
+    add(
         &mut r,
         Service {
             address: Address::Editable(base),
@@ -235,7 +251,7 @@ fn deepseek_hears_with_the_audio_file_only() {
 #[test]
 fn a_cloud_service_needs_a_key_and_shares_it() {
     let mut r = Registry::default();
-    openlang_provider_openai::add(&mut r, service("deepseek"));
+    add(&mut r, service("deepseek"));
     let job = |key| Job {
         options: options(&[("key", key)]),
         ..job("", key)
