@@ -374,6 +374,10 @@ impl Engine {
         }
         // Held so no Start runs meanwhile. A Cancel asked before the download throws its part away.
         let _session = lock(&self.session);
+        // A Resume may have started a session before the lock was had.
+        if !matches!(self.status(), Status::Paused { .. }) {
+            return Ok(());
+        }
         self.start_halt.ask(Halt::Cancel);
         let plan = self.settings().plan(&self.registry, self.secrets.as_ref());
         let discarded = plan.and_then(|plan| self.prepare_models(&plan));
@@ -476,10 +480,14 @@ impl Engine {
 
     pub fn toggle(&self) {
         // Starting can wait on a permission dialog; presses made meanwhile must not pile up.
-        // A reopen under way hears such a press as Stop.
+        // A reopen under way hears such a press as Stop. A Cancel of a paused Start runs nothing
+        // to stop, and a Pause would keep the part it throws away, so there the press is ignored.
         let running = match self.session.try_lock() {
             Ok(s) => s.is_some(),
             Err(TryLockError::Poisoned(e)) => e.into_inner().is_some(),
+            Err(TryLockError::WouldBlock) if matches!(self.status(), Status::Paused { .. }) => {
+                return;
+            }
             Err(TryLockError::WouldBlock) => {
                 self.stops_asked.fetch_add(1, SeqCst);
                 self.start_halt.ask(Halt::Pause);
