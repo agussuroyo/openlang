@@ -2,8 +2,11 @@
 
 use std::sync::Arc;
 
-use openlang_core::ports::{
-    Descriptor, FieldKind, Languages, Location, Options, Provider, Readiness, SpeechToText,
+use openlang_core::{
+    auto_language,
+    ports::{
+        Descriptor, FieldKind, Languages, Location, Options, Provider, Readiness, SpeechToText,
+    },
 };
 use serde::Serialize;
 
@@ -23,13 +26,13 @@ pub struct ProviderInfo {
 impl Engine {
     /// A recognizer that cannot find the language counts the detector a Start prepares with it.
     pub fn stt_info(&self, s: &Settings) -> Vec<ProviderInfo> {
-        let detects = self.registry.detector.is_some();
+        let detector = self.registry.detector.as_ref();
         let describe = |stt: &Arc<dyn SpeechToText>| {
             let options = self.options_shown(s, stt.descriptor());
             let job = job(&s.source_language, &s.target_language, &options);
-            let readiness = self.stt_to_prepare(stt, &job).readiness(&job);
+            let readiness = auto_language::to_prepare(stt, detector, &job).readiness(&job);
             let mut info = info(stt.as_ref(), &options, readiness);
-            info.languages.can_detect |= detects;
+            info.languages = auto_language::languages(stt.as_ref(), detector);
             info
         };
         self.registry.stt.iter().map(describe).collect()

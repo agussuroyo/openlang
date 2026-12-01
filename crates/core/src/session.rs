@@ -9,7 +9,7 @@ use std::{
 
 use crate::{
     Error, Result,
-    auto_language::Detection,
+    auto_language::{self, Detection},
     domain::*,
     graph::{Graph, GraphBuilder, NodeId, Port, Reporter},
     nodes::*,
@@ -39,6 +39,60 @@ pub struct Plan {
     pub allow_network: bool,
     pub partial_interval: Duration,
     pub speakers: Speakers,
+}
+
+/// A provider that must be ready before a plan starts, with the job it will run.
+pub struct Needed {
+    pub provider: Arc<dyn Provider>,
+    pub job: Job,
+    /// The session runs without it, such as the voice detector: loudness then decides.
+    pub optional: bool,
+}
+
+impl Plan {
+    /// The job of a provider with `options` in this plan.
+    pub fn job(&self, options: &Options) -> Job {
+        Job {
+            source: self.source_language.clone(),
+            target: self.target_language.clone(),
+            options: options.clone(),
+        }
+    }
+
+    /// What must be ready before this plan starts, after consent is checked. Only the preferred
+    /// recognizer and translator: fallbacks must already be usable. Speaker models are not
+    /// listed, a session starts without them (`Registry::speaker_models`).
+    pub fn needs(&self, registry: &Registry) -> Result<Vec<Needed>> {
+        let mut needs = Vec::new();
+        if let Some(c) = self.stt.first() {
+            let stt = registry.stt(&c.id)?;
+            check_consent(stt.as_ref(), &c.options, self.allow_network)?;
+            let job = self.job(&c.options);
+            let provider = auto_language::to_prepare(stt, registry.detector.as_ref(), &job);
+            needs.push(Needed {
+                provider,
+                job,
+                optional: false,
+            });
+        }
+        if let Some(c) = self.translators.first() {
+            let translator = registry.translator(&c.id)?;
+            check_consent(translator.as_ref(), &c.options, self.allow_network)?;
+            needs.push(Needed {
+                provider: translator.clone(),
+                job: self.job(&c.options),
+                optional: false,
+            });
+        }
+        if let Some(voice) = &registry.voice {
+            needs.push(Needed {
+                provider: voice.clone(),
+                job: Job::default(),
+                optional: true,
+            });
+        }
+        Ok(needs)
+    }
 }
 
 /// Where an extension can connect. Transcript and translation are lane A's only: lane B, the
@@ -189,22 +243,17 @@ impl Session {
             .resampler
             .clone()
             .ok_or_else(|| Error::Config("no resampler installed".into()))?;
-        let job = |c: &Choice| Job {
-            source: plan.source_language.clone(),
-            target: plan.target_language.clone(),
-            options: c.options.clone(),
-        };
         let mut stt = Vec::new();
         for c in &plan.stt {
             let p = registry.stt(&c.id)?.clone();
             check_consent(p.as_ref(), &c.options, plan.allow_network)?;
-            stt.push((p, job(c)));
+            stt.push((p, plan.job(&c.options)));
         }
         let mut translators = Vec::new();
         for c in &plan.translators {
             let p = registry.translator(&c.id)?.clone();
             check_consent(p.as_ref(), &c.options, plan.allow_network)?;
-            translators.push((p, job(c)));
+            translators.push((p, plan.job(&c.options)));
         }
         let sources = plan
             .sources

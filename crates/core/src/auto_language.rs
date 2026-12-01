@@ -166,16 +166,27 @@ pub fn needs_detector(stt: &dyn Provider, job: &Job) -> bool {
     job.source.is_none() && !stt.languages().can_detect
 }
 
-/// The provider that must be ready before `stt` can run `job`.
-pub fn to_prepare<'a>(
-    stt: &'a dyn Provider,
-    detector: Option<&'a dyn Provider>,
+/// The provider that must be ready before `stt` can run `job`: the detector when it finds
+/// the language for `stt`.
+pub fn to_prepare(
+    stt: &Arc<dyn SpeechToText>,
+    detector: Option<&Arc<dyn LanguageDetector>>,
     job: &Job,
-) -> &'a dyn Provider {
+) -> Arc<dyn Provider> {
     match detector {
-        Some(d) if needs_detector(stt, job) => d,
-        _ => stt,
+        Some(detector) if needs_detector(stt.as_ref(), job) => detector.clone(),
+        _ => stt.clone(),
     }
+}
+
+/// The languages of `stt`, which can detect when a detector finds the language for it.
+pub fn languages(
+    stt: &dyn SpeechToText,
+    detector: Option<&Arc<dyn LanguageDetector>>,
+) -> Languages {
+    let mut languages = stt.languages();
+    languages.can_detect |= detector.is_some();
+    languages
 }
 
 /// What the current recognizer hears, shared with its output.

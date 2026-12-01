@@ -15,13 +15,9 @@ use std::{
 
 use openlang_core::{
     Error, Result,
-    auto_language::needs_detector,
     domain::{EventBody, SessionEvent, Speakers},
-    ports::{
-        EventSink, Halt, HaltFlag, Job, Options, Progress, Provider, Readiness, SecretStore,
-        SpeechToText,
-    },
-    registry::{Registry, check_consent},
+    ports::{EventSink, Halt, HaltFlag, Job, Options, Progress, Provider, Readiness, SecretStore},
+    registry::Registry,
     session::{self, Plan, Session},
 };
 use serde::{Deserialize, Serialize};
@@ -241,39 +237,16 @@ impl Engine {
         Session::start(&self.registry, &plan, sinks, &[])
     }
 
-    /// Downloads what the preferred providers of `plan` still miss.
+    /// Downloads what `plan` still misses.
     fn prepare_models(&self, plan: &Plan, halt: &HaltFlag) -> Result<()> {
-        let job = |options: &Options| job(&plan.source_language, &plan.target_language, options);
-        // Only the preferred providers are prepared; fallbacks must already be usable.
-        if let Some(c) = plan.stt.first() {
-            let p = self.registry.stt(&c.id)?;
-            check_consent(p.as_ref(), &c.options, plan.allow_network)?;
-            let job = job(&c.options);
-            self.prepare(self.stt_to_prepare(p, &job), &job, halt)?;
-        }
-        if let Some(c) = plan.translators.first() {
-            let p = self.registry.translator(&c.id)?;
-            check_consent(p.as_ref(), &c.options, plan.allow_network)?;
-            self.prepare(p.clone(), &job(&c.options), halt)?;
-        }
-        // Every recognizer hears through it; under a megabyte. Without it captions still run on
-        // loudness, and the voice stage reports why.
-        if let Some(voice) = &self.registry.voice
-            && let Err(error @ (Error::Paused(_) | Error::Cancelled(_))) =
-                self.prepare(voice.clone(), &Job::default(), halt)
-        {
-            return Err(error);
+        for needed in plan.needs(&self.registry)? {
+            match self.prepare(needed.provider, &needed.job, halt) {
+                Err(error @ (Error::Paused(_) | Error::Cancelled(_))) => return Err(error),
+                Err(_) if needed.optional => {}
+                prepared => prepared?,
+            }
         }
         Ok(())
-    }
-
-    /// What must be ready before `stt` runs `job`: the language detector when `stt` cannot find
-    /// the language itself.
-    fn stt_to_prepare(&self, stt: &Arc<dyn SpeechToText>, job: &Job) -> Arc<dyn Provider> {
-        match &self.registry.detector {
-            Some(detector) if needs_detector(stt.as_ref(), job) => detector.clone(),
-            _ => stt.clone(),
-        }
     }
 
     pub fn registry(&self) -> &Registry {
