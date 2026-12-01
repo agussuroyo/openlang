@@ -59,9 +59,12 @@ fn like(frame: &AudioChunk, samples: Vec<f32>, speech: Option<f32>) -> Packet {
 /// began, and lane A gets the mix without it. Lane B hears nothing until two voices talk at once.
 /// While lifting, both lanes are only as late as the separator. The model loads, each voice is
 /// learnt and lifted on threads of their own, so lane A never waits for them: while the
-/// separator catches up on the audio kept, lane A gets the mix and only lane B waits.
+/// separator catches up on the audio kept, lane A gets the mix and only lane B waits. The model
+/// loads once a second voice is known, so a talk of one never loads it.
 pub struct SeparateNode {
     separator: Arc<dyn VoiceSeparator>,
+    /// The first voice known, until a second one starts the opener.
+    first_voice: Option<Speaker>,
     opener: Option<Opener>,
     /// The session asked for, while it opens.
     opening: Option<Opening>,
@@ -86,6 +89,7 @@ impl SeparateNode {
     pub fn new(separator: Arc<dyn VoiceSeparator>) -> Self {
         Self {
             separator,
+            first_voice: None,
             opener: None,
             opening: None,
             asked: 0,
@@ -145,6 +149,7 @@ impl SeparateNode {
         let out = started(&self.out)?;
         out.emit_on(LANE_A, Packet::Talkers(Arc::new(a)));
         out.emit_on(LANE_B, Packet::Talkers(Arc::new(b)));
+        self.warm(&said);
         let oldest = self.kept.front().map_or(said.from, |c| c.at);
         self.talk.forget(oldest);
         self.recall(&said);
@@ -213,17 +218,28 @@ impl SeparateNode {
         }
     }
 
-    fn opener(&self) -> Result<&Opener> {
-        self.opener
-            .as_ref()
-            .ok_or_else(|| Error::Graph("node used before start".into()))
+    /// Starts loading the separator once a second voice is known, before it talks over the first.
+    fn warm(&mut self, said: &Talkers) {
+        if self.opener.is_some() {
+            return;
+        }
+        for talker in &said.talkers {
+            let first = *self.first_voice.get_or_insert(talker.speaker);
+            if first != talker.speaker {
+                self.opener = Some(Opener::start(self.separator.clone()));
+                return;
+            }
+        }
     }
 
     /// Asks for a session lifting `talker` from `frame` on; lane A goes on meanwhile.
     fn begin(&mut self, frame: &AudioChunk, talker: &Talker) -> Result<()> {
         self.asked += 1;
         let ask = (self.asked, talker.enrollment.clone());
-        if self.opener()?.asks.send(ask).is_err() {
+        let opener = self
+            .opener
+            .get_or_insert_with(|| Opener::start(self.separator.clone()));
+        if opener.asks.send(ask).is_err() {
             return self.give_up(Error::Graph("voice separation stopped".into()));
         }
         self.opening = Some(Opening {
@@ -237,7 +253,10 @@ impl SeparateNode {
 
     /// Starts lifting once the session asked for is open.
     fn opened(&mut self) -> Result<()> {
-        let answers: Vec<Opened> = self.opener()?.opened.try_iter().collect();
+        let Some(opener) = &self.opener else {
+            return Ok(());
+        };
+        let answers: Vec<Opened> = opener.opened.try_iter().collect();
         for answer in answers {
             self.answered(answer)?;
         }
@@ -246,9 +265,9 @@ impl SeparateNode {
 
     /// At the end, the session asked for is waited for, as audio may come faster than real time.
     fn last_opened(&mut self, deadline: Instant) -> Result<()> {
-        while self.opening.is_some() {
+        while let Some(opener) = self.opening.as_ref().and(self.opener.as_ref()) {
             let left = deadline.saturating_duration_since(Instant::now());
-            let Ok(answer) = self.opener()?.opened.recv_timeout(left) else {
+            let Ok(answer) = opener.opened.recv_timeout(left) else {
                 return Ok(());
             };
             self.answered(answer)?;
@@ -476,7 +495,6 @@ impl Node for SeparateNode {
         &[PacketKind::Audio, PacketKind::Talkers]
     }
     fn start(&mut self, out: Emitter) -> Result<()> {
-        self.opener = Some(Opener::start(self.separator.clone()));
         self.out = Some(out);
         Ok(())
     }
@@ -1193,6 +1211,50 @@ mod tests {
         assert!(second.len() > 150, "{b:?}");
         assert!(second.iter().all(|c| c.sound), "silent: {second:?}");
         assert_no_time_lost(&b);
+    }
+
+    /// Counts its loads; lifting gives the mix back as the voice.
+    struct Counted(Arc<std::sync::atomic::AtomicUsize>);
+    impl Provider for Counted {
+        fn descriptor(&self) -> &Descriptor {
+            unimplemented!()
+        }
+        fn location(&self, _: &Options) -> Location {
+            Location::OnDevice
+        }
+        fn languages(&self) -> Languages {
+            unimplemented!()
+        }
+        fn readiness(&self, _: &Job) -> Readiness {
+            Readiness::Ready
+        }
+        fn prepare(&self, _: &Job, _: &dyn Fn(f32)) -> Result<()> {
+            Ok(())
+        }
+    }
+    impl VoiceSeparator for Counted {
+        fn warm(&self) -> Result<Warm> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(Box::new(()))
+        }
+        fn open(&self, _: &[f32]) -> Result<Box<dyn SeparatorSession>> {
+            Ok(Box::new(PacedSession(0.0)))
+        }
+    }
+
+    #[test]
+    fn the_separator_loads_only_once_a_second_voice_is_known() {
+        let loads = |told: &[(usize, Talkers)]| {
+            let counted = Counted(Arc::default());
+            let count = counted.0.clone();
+            play_told(counted, 20, told);
+            count.load(std::sync::atomic::Ordering::SeqCst)
+        };
+        let alone = [(9, said(0, 10, &[1])), (19, said(10, 20, &[1]))];
+        assert_eq!(loads(&alone), 0);
+        // Taking turns, never at once; the model loads while audio goes on.
+        let turns = [(5, said(0, 6, &[1])), (9, said(6, 10, &[2]))];
+        assert_eq!(loads(&turns), 1);
     }
 
     #[test]
