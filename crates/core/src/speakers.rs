@@ -30,19 +30,6 @@ impl Voices {
         Self::default()
     }
 
-    /// Starts with voices already known, such as ones remembered from earlier sessions.
-    pub fn seeded(known: Vec<(Speaker, Vec<f32>)>) -> Self {
-        let voices = known
-            .into_iter()
-            .map(|(speaker, print)| Voice {
-                speaker,
-                mean: unit(&print),
-                heard: 1,
-            })
-            .collect();
-        Self { voices }
-    }
-
     /// Who `vector` belongs to, from `length` of speech. `None` when it is unsure: a voice not
     /// heard before, from too little speech.
     pub fn hear(&mut self, vector: &[f32], length: Duration) -> Option<Speaker> {
@@ -163,12 +150,5 @@ mod tests {
         ninth[2 * MOST - 2] = 0.4;
         ninth[2 * MOST] = 0.9;
         assert_eq!(voices.hear(&ninth, LONG), person(MOST as u8));
-    }
-
-    #[test]
-    fn known_voices_keep_their_numbers_and_new_ones_follow() {
-        let mut voices = Voices::seeded(vec![(Speaker::Person { number: 3 }, voice(0, 0.0))]);
-        assert_eq!(voices.hear(&voice(0, 0.2), LONG), person(3));
-        assert_eq!(voices.hear(&voice(6, 0.0), LONG), person(4));
     }
 }
