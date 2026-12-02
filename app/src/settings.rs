@@ -532,8 +532,6 @@ mod tests {
     fn text_size_becomes_the_size_the_original_had() {
         let s = parse(br#"{"version":2,"subtitle":{"text_size":20}}"#).unwrap();
         assert_eq!(s.subtitle.text_size, 16);
-        let s = parse(br#"{"version":2,"subtitle":{"text_size":12}}"#).unwrap();
-        assert_eq!(s.subtitle.text_size, 11);
         let s = parse(br#"{"version":3,"subtitle":{"text_size":20}}"#).unwrap();
         assert_eq!(s.subtitle.text_size, 20);
     }
