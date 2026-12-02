@@ -184,6 +184,18 @@ impl<'a> Case<'a> {
                 report.translation.max
             ),
         );
+        // Dimmed words turn solid soon. Measured on an M1 Pro: medians up to 0.8 s for the
+        // original and 1.4 s for the translation, the longest 4.3 s and 4.7 s under music.
+        for (line, unsettled, median, max) in [
+            ("original", &report.unsettled_original, 900, 5000),
+            ("translation", &report.unsettled_translation, 1500, 5500),
+        ] {
+            want(
+                unsettled.median < contract::budget(median)
+                    && unsettled.max < contract::budget(max),
+                format!("{line} words stayed dimmed {unsettled:?}"),
+            );
+        }
         for (turn, (heard, needed)) in report.recall.iter().zip(&self.recall).enumerate() {
             want(
                 heard >= needed,
@@ -232,7 +244,7 @@ fn realtime_captions_keep_up_with_speech() {
     // are written as one, so those two turns may lose two.
     let conversation_recall = vec![0.85, 0.85, 0.85, 0.75, 0.75, 0.85];
     // Every case runs before any fails, so one run shows all of them.
-    let missed = [
+    let mut missed = [
         Case::new("en", &engines, monologue()),
         Case::new("narration without pauses", &engines, narration()),
         Case {
@@ -276,9 +288,11 @@ fn realtime_captions_keep_up_with_speech() {
     .into_iter()
     .flat_map(|case| case.check(&job))
     .collect::<Vec<_>>();
-    assert!(missed.is_empty(), "{missed:#?}");
     // Music alone is nobody talking.
     let music = contract::soundtrack(SPEECH_RATE * 12);
     let heard = contract::transcribe(&engines, &job, &music, contract::Pace::RealTime);
-    assert!(heard.is_empty(), "music became {heard:?}");
+    if !heard.is_empty() {
+        missed.push(format!("music became {heard:?}"));
+    }
+    assert!(missed.is_empty(), "{missed:#?}");
 }
