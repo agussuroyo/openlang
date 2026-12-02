@@ -25,7 +25,7 @@ use whisper_rs::{
 };
 
 pub fn register(registry: &mut Registry, models: PathBuf) {
-    openlang_models::remove_stale_parts(&models, 0);
+    openlang_models::remove_stale_parts(&models);
     whisper_rs::install_logging_hooks();
     registry.stt.push(Arc::new(Whisper {
         descriptor: Descriptor {
@@ -83,11 +83,13 @@ impl Provider for Whisper {
     fn readiness(&self, job: &Job) -> Readiness {
         self.model(&job.options).map_or_else(
             |e| unsupported(e.to_string()),
-            |m| m.readiness(&self.models),
+            |m| m.files(&self.models).readiness(),
         )
     }
     fn prepare(&self, job: &Job, progress: &Progress) -> Result<()> {
-        self.model(&job.options)?.download(&self.models, progress)
+        self.model(&job.options)?
+            .files(&self.models)
+            .fetch(progress)
     }
     fn can_halt(&self) -> bool {
         true
@@ -108,13 +110,15 @@ struct Loaded {
 /// Models in use, by file. Two lanes and the language detector share one copy.
 static MODELS: Shared<PathBuf, WhisperContext> = Shared::new();
 
-/// Callers check the model's readiness first, which also checks the processor.
-fn load(model: &Path) -> Result<Loaded> {
-    let shared = MODELS.get(&model.to_owned(), || {
-        let mut params = WhisperContextParameters::default();
-        params.flash_attn(true);
-        let context = WhisperContext::new_with_params(model, params).map_err(failed)?;
-        Ok(Arc::new(context))
+fn load(model: &models::Model, directory: &Path) -> Result<Loaded> {
+    let path = model.path(directory);
+    let shared = model.files(directory).load(|| {
+        MODELS.get(&path, || {
+            let mut params = WhisperContextParameters::default();
+            params.flash_attn(true);
+            let context = WhisperContext::new_with_params(&path, params).map_err(failed)?;
+            Ok(Arc::new(context))
+        })
     })?;
     Ok(Loaded {
         state: shared.create_state().map_err(failed)?,
@@ -124,8 +128,7 @@ fn load(model: &Path) -> Result<Loaded> {
 
 impl SpeechToText for Whisper {
     fn open(&self, job: &Job, out: SttOutput) -> Result<Box<dyn SttSession>> {
-        self.readiness(job).into_result()?;
-        let loaded = load(&self.model(&job.options)?.path(&self.models))?;
+        let loaded = load(self.model(&job.options)?, &self.models)?;
         let language = job
             .source
             .as_deref()

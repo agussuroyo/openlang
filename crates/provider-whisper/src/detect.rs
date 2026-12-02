@@ -8,7 +8,7 @@ use whisper_rs::get_lang_id;
 use crate::{Loaded, detect_language, load, models};
 
 /// The base model tells languages apart well, and Whisper speech shares the file.
-const MODEL: &models::Model = models::BASE;
+const MODEL: &models::Model = &models::BASE;
 const THREADS: usize = 2;
 
 pub struct WhisperDetector {
@@ -44,10 +44,10 @@ impl Provider for WhisperDetector {
         }
     }
     fn readiness(&self, _: &Job) -> Readiness {
-        MODEL.readiness(&self.models)
+        MODEL.files(&self.models).readiness()
     }
     fn prepare(&self, _: &Job, progress: &Progress) -> Result<()> {
-        MODEL.download(&self.models, progress)
+        MODEL.files(&self.models).fetch(progress)
     }
     fn can_halt(&self) -> bool {
         true
@@ -56,9 +56,8 @@ impl Provider for WhisperDetector {
 
 impl LanguageDetector for WhisperDetector {
     fn open(&self, allowed: Vec<String>) -> Result<Box<dyn DetectorSession>> {
-        MODEL.readiness(&self.models).into_result()?;
         Ok(Box::new(Detect {
-            loaded: load(&MODEL.path(&self.models))?,
+            loaded: load(MODEL, &self.models)?,
             allowed: allowed.iter().filter_map(|tag| get_lang_id(tag)).collect(),
         }))
     }

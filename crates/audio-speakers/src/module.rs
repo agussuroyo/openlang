@@ -105,11 +105,11 @@ impl<K: Kind> Module<K> {
 
     /// Loads on the caller's thread when no session holds the model; otherwise shares it.
     pub fn loaded(&self) -> Result<Arc<K::Loaded>> {
-        self.files().readiness().into_result()?;
-        self.loaded.get(&(), || K::load(&self.directory))
+        self.files()
+            .load(|| self.loaded.get(&(), || K::load(&self.directory)))
     }
 
-    fn files(&self) -> Bundle<'static> {
+    fn files(&self) -> Bundle {
         K::FILES
             .iter()
             .map(|file| {

@@ -41,10 +41,10 @@ impl Provider for Silero {
         Location::OnDevice
     }
     fn readiness(&self, _: &Job) -> Readiness {
-        SILERO.readiness(&self.models)
+        SILERO.files(&self.models).readiness()
     }
     fn prepare(&self, _: &Job, progress: &Progress) -> Result<()> {
-        SILERO.download(&self.models, progress)
+        SILERO.files(&self.models).fetch(progress)
     }
     fn can_halt(&self) -> bool {
         true
@@ -53,7 +53,6 @@ impl Provider for Silero {
 
 impl VoiceDetector for Silero {
     fn open(&self) -> Result<Box<dyn VoiceSession>> {
-        SILERO.readiness(&self.models).into_result()?;
         let path = SILERO.path(&self.models);
         let path = path
             .to_str()
@@ -61,8 +60,11 @@ impl VoiceDetector for Silero {
         let mut params = WhisperVadContextParams::new();
         params.set_n_threads(1);
         params.set_use_gpu(false);
+        let vad = SILERO
+            .files(&self.models)
+            .load(|| WhisperVadContext::new(path, params).map_err(failed))?;
         Ok(Box::new(Listen {
-            vad: WhisperVadContext::new(path, params).map_err(failed)?,
+            vad,
             heard: VecDeque::new(),
             waiting: 0,
         }))
