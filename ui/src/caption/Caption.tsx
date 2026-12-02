@@ -136,7 +136,7 @@ export function Caption() {
       sub.clear();
     }
     if (body.type === 'transcript') sub.heard(body.data.segment, body.data.text);
-    else if (body.type === 'translation') sub.said(body.data.segment, body.data.text);
+    else if (body.type === 'translation') sub.said(body.data.segment, body.data.text, body.data.settled);
   }
 
   function onPreview(on: boolean) {

@@ -8,6 +8,7 @@ export const QUIET_AFTER = 6000; // ms with nothing new
 export interface Line {
   text: string;
   final: boolean;
+  settled?: number; // how much of the text the engine will not change, in UTF-16 code units
 }
 
 // Segment ids are random, so `rank` is the order they were first seen: a late result of an older

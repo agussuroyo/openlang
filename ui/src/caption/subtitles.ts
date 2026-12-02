@@ -81,7 +81,8 @@ export function subtitles(turns: readonly [Turn, Turn], onQuiet: (quiet: boolean
       else holds.delete(turn);
     }
     if (segment?.original) turn.original.write(segment.original.text, segment.original.final);
-    if (segment?.translation) turn.translation.write(segment.translation.text, segment.translation.final);
+    const translation = segment?.translation;
+    if (translation) turn.translation.write(translation.text, translation.final, translation.settled);
     turn.label(speaker && speakerLabel(speaker));
   }
 
@@ -117,8 +118,8 @@ export function subtitles(turns: readonly [Turn, Turn], onQuiet: (quiet: boolean
     heard(segment: Heard, text: string) {
       update(segment, 'original', { text, final: segment.is_final });
     },
-    said(segment: Heard, text: string) {
-      update(segment, 'translation', { text, final: segment.is_final });
+    said(segment: Heard, text: string, settled = 0) {
+      update(segment, 'translation', { text, final: segment.is_final, settled });
     },
     clear() {
       clearTimeout(timer);

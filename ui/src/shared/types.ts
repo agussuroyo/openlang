@@ -202,7 +202,13 @@ export type Transcript = { segment: Segment,
  */
 language: string | null, text: string, };
 
-export type Translation = { segment: Segment, source: string, language: string, text: string, };
+export type Translation = { segment: Segment, source: string, language: string, text: string, 
+/**
+ * How much of `text` will not change before the final, in UTF-16 code units (as JavaScript
+ * counts): the translations of the leading clauses, and pieces of a growing clause, whose
+ * words settled (`settle.rs`). All of it in a final.
+ */
+settled: number, };
 
 /** Every event the windows can listen to, with what it carries. */
 export interface Events {

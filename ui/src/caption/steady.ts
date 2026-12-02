@@ -1,12 +1,13 @@
 // Writes one subtitle line so it reads steadily: words a partial may still rewrite are dimmed, so the eye rests
 // on the words that stay. A word is settled once two revisions in a row agree on it; a final settles them all,
-// and so does `fixed`, the length of the line's start already final.
+// and so does `fixed`, the length of the line's start the engine will not change.
 // Only the two text nodes that changed are written, and an empty line leaves its span :empty.
 export function steady(span: HTMLElement) {
   const settled = document.createTextNode('');
   const unsettled = document.createElement('span');
   unsettled.className = 'unsettled';
   let previous = '';
+  let shown = 0; // how much of `previous` is written settled
 
   function put(node: Node, text: string) {
     if (node.textContent !== text) node.textContent = text;
@@ -18,9 +19,11 @@ export function steady(span: HTMLElement) {
         this.clear();
         return;
       }
-      if (!final && text === previous) return; // the same revision again, not a second one agreeing
-      const at = final ? text.length : Math.max(fixed, settledLength(previous, text));
+      const again = !final && text === previous; // the same revision again, not a second one agreeing
+      const at = final ? text.length : Math.max(fixed, again ? shown : settledLength(previous, text));
+      if (again && at === shown) return;
       previous = final ? '' : text;
+      shown = at;
       if (settled.parentNode !== span) span.replaceChildren(settled, unsettled);
       put(settled, text.slice(0, at));
       put(unsettled, text.slice(at));
@@ -28,6 +31,7 @@ export function steady(span: HTMLElement) {
     // A new segment: nothing of the old one counts as agreement.
     clear() {
       previous = '';
+      shown = 0;
       span.replaceChildren();
     },
   };

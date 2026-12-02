@@ -95,6 +95,28 @@ fn a_final_does_not_hold_back_the_next_partial() {
     assert_eq!(clock.now(), began);
 }
 
+#[test]
+fn a_partial_tells_which_translated_clauses_settled() {
+    let echo: Arc<dyn Translator> = Arc::new(Echo::named("echo"));
+    let (mut node, clock) = translating(vec![(echo, job())], Duration::ZERO);
+    let id = SegmentId::new();
+    let settled = |node: &Driven<TranslateNode>| {
+        let got = node.translations();
+        got.iter()
+            .map(|t| t.text[..t.settled].to_owned())
+            .collect::<Vec<_>>()
+    };
+    node.handle(transcript(id, "Hello there, my", false));
+    settle(&clock);
+    assert_eq!(settled(&node), [""], "nothing agreed yet");
+    node.handle(transcript(id, "Hello there, my friend", false));
+    settle(&clock);
+    assert_eq!(settled(&node), ["echo:Hello there,"]);
+    node.handle(transcript(id, "Hello there, my friend.", true));
+    let final_ = &node.translations()[0];
+    assert_eq!(final_.settled, final_.text.len());
+}
+
 /// Holds unfinished speech, any text ending in "...", until the test drops the gate's feed.
 struct HeldOnPartials(Arc<Mutex<Inbox<()>>>);
 fake_provider!(HeldOnPartials, "slow");

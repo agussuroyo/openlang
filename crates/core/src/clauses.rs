@@ -20,10 +20,17 @@ enum Part<'a> {
     Ask(&'a str),
 }
 
+/// What one segment's partials translated.
+struct Known {
+    segment: SegmentId,
+    /// Translations by clause, or run of clauses, known by its words.
+    translated: HashMap<String, String>,
+}
+
 /// Clause translations of the latest segments, shared by their partials and their final.
 #[derive(Default)]
 pub struct Clauses {
-    segments: Mutex<VecDeque<(SegmentId, HashMap<String, String>)>>,
+    segments: Mutex<VecDeque<Known>>,
 }
 
 impl Clauses {
@@ -33,25 +40,41 @@ impl Clauses {
     ///
     /// Each call to a translator costs a fixed overhead. Unfinished speech still pays it per
     /// missing clause, and keeps each one, so the next partial can reuse it.
+    ///
+    /// Returns the translation and how much of it (in bytes) has settled: the translations of
+    /// the leading complete clauses within the first `settled` bytes of `text`, which the next
+    /// partial reuses as they are.
     pub fn translate_partial(
         &self,
         segment: SegmentId,
         text: &str,
+        settled: usize,
         separator: &str,
         mut translate: impl FnMut(&str) -> Result<String>,
-    ) -> Result<String> {
-        let parts = self
-            .plan(segment, text, false)
-            .into_iter()
-            .map(|part| match part {
-                Part::Known(known) => Ok(known),
+    ) -> Result<(String, usize)> {
+        let mut out = String::new();
+        let mut fixed = 0;
+        let mut steady = true;
+        for (part, end) in self.plan(segment, text, &split(text), false) {
+            let translated = match part {
+                Part::Known(known) => known,
                 Part::Ask(clause) => {
                     let translated = translate(clause)?;
                     self.put(segment, clause, &translated);
-                    Ok(translated)
+                    translated
                 }
-            });
-        Ok(parts.collect::<Result<Vec<_>>>()?.join(separator))
+            };
+            if !out.is_empty() {
+                out.push_str(separator);
+            }
+            out.push_str(&translated);
+            let complete = end < text.trim_end().len() || ends_clause(&text[..end]);
+            steady &= complete && end <= settled;
+            if steady {
+                fixed = out.len();
+            }
+        }
+        Ok((out, fixed))
     }
 
     /// Like `translate_partial`, for the final of `segment`. A final has no next partial, so its
@@ -64,9 +87,9 @@ impl Clauses {
         mut translate: impl FnMut(&str) -> Result<String>,
     ) -> Result<String> {
         let parts = self
-            .plan(segment, text, true)
+            .plan(segment, text, &split(text), true)
             .into_iter()
-            .map(|part| match part {
+            .map(|(part, _)| match part {
                 Part::Known(known) => Ok(known),
                 Part::Ask(run) => translate(run),
             });
@@ -74,9 +97,16 @@ impl Clauses {
     }
 
     /// What to ask the translator for: each run of clauses already known, the longest first, and
-    /// the rest, with missing clauses that follow each other joined when `join_missing`.
-    fn plan<'a>(&self, segment: SegmentId, text: &'a str, join_missing: bool) -> Vec<Part<'a>> {
-        let clauses = split(text);
+    /// the rest, with missing clauses that follow each other joined when `join_missing`. Each part
+    /// comes with where its source ends in `text`.
+    fn plan<'a>(
+        &self,
+        segment: SegmentId,
+        text: &'a str,
+        clauses: &[&'a str],
+        join_missing: bool,
+    ) -> Vec<(Part<'a>, usize)> {
+        let end = |clause: &str| clause.as_ptr() as usize - text.as_ptr() as usize + clause.len();
         let mut plan = Vec::new();
         let mut i = 0;
         while i < clauses.len() {
@@ -86,36 +116,48 @@ impl Clauses {
             });
             match (known, plan.last_mut()) {
                 (Some((j, known)), _) => {
-                    plan.push(Part::Known(known));
+                    plan.push((Part::Known(known), end(clauses[j])));
                     i = j;
                 }
-                (None, Some(Part::Ask(asked))) if join_missing => {
+                (None, Some((Part::Ask(asked), until))) if join_missing => {
                     *asked = span(text, asked, clauses[i]);
+                    *until = end(clauses[i]);
                 }
-                (None, _) => plan.push(Part::Ask(clauses[i])),
+                (None, _) => plan.push((Part::Ask(clauses[i]), end(clauses[i]))),
             }
             i += 1;
         }
         plan
     }
 
+    /// The translations of `segment`, remembered from now on as one of the latest.
+    fn entry(segments: &mut VecDeque<Known>, segment: SegmentId) -> &mut Known {
+        let at = match segments.iter().position(|k| k.segment == segment) {
+            Some(at) => at,
+            None => {
+                if segments.len() == RECENT_SEGMENTS {
+                    segments.pop_front();
+                }
+                segments.push_back(Known {
+                    segment,
+                    translated: HashMap::new(),
+                });
+                segments.len() - 1
+            }
+        };
+        &mut segments[at]
+    }
+
     fn get(&self, segment: SegmentId, clause: &str) -> Option<String> {
         let segments = lock(&self.segments);
-        let (_, known) = segments.iter().find(|(id, _)| *id == segment)?;
-        known.get(&key(clause)).cloned()
+        let known = segments.iter().find(|k| k.segment == segment)?;
+        known.translated.get(&key(clause)).cloned()
     }
 
     fn put(&self, segment: SegmentId, clause: &str, translated: &str) {
         let mut segments = lock(&self.segments);
-        if !segments.iter().any(|(id, _)| *id == segment) {
-            if segments.len() == RECENT_SEGMENTS {
-                segments.pop_front();
-            }
-            segments.push_back((segment, HashMap::new()));
-        }
-        if let Some((_, known)) = segments.iter_mut().find(|(id, _)| *id == segment) {
-            known.insert(key(clause), translated.to_owned());
-        }
+        let known = Self::entry(&mut segments, segment);
+        known.translated.insert(key(clause), translated.to_owned());
     }
 }
 
@@ -189,16 +231,42 @@ mod tests {
         };
         let c = Clauses::default();
         let id = SegmentId::new();
-        c.translate_partial(id, "Listeners, imagine", " ", upper)
+        c.translate_partial(id, "Listeners, imagine", 0, " ", upper)
             .unwrap();
         let out = c
-            .translate_partial(id, "Listeners, imagine a friend", " ", upper)
-            .unwrap();
+            .translate_partial(id, "Listeners, imagine a friend", 0, " ", upper)
+            .unwrap()
+            .0;
         assert_eq!(out, "LISTENERS, IMAGINE A FRIEND");
         assert_eq!(
             *asked.borrow(),
             ["Listeners,", "imagine", "imagine a friend"]
         );
+    }
+
+    #[test]
+    fn only_complete_clauses_whose_words_settled_are_settled() {
+        let c = Clauses::default();
+        let id = SegmentId::new();
+        let upper = |s: &str| Ok(s.to_uppercase());
+        let text = "Hello there, my friend, how";
+        let settled = |words: &str| {
+            c.translate_partial(id, text, words.len(), " ", upper)
+                .unwrap()
+        };
+        assert_eq!(settled("Hello"), ("HELLO THERE, MY FRIEND, HOW".into(), 0));
+        assert_eq!(settled("Hello there,").1, "HELLO THERE,".len());
+        assert_eq!(
+            settled("Hello there, my friend,").1,
+            "HELLO THERE, MY FRIEND,".len()
+        );
+        // The last clause may still grow.
+        assert_eq!(settled(text).1, "HELLO THERE, MY FRIEND,".len());
+        let done = "Hello there.";
+        let whole = c
+            .translate_partial(id, done, done.len(), " ", upper)
+            .unwrap();
+        assert_eq!(whole.1, done.len());
     }
 
     #[test]
@@ -210,7 +278,7 @@ mod tests {
         };
         let c = Clauses::default();
         let id = SegmentId::new();
-        c.translate_partial(id, "Hello there, my friend, how", " ", same)
+        c.translate_partial(id, "Hello there, my friend, how", 0, " ", same)
             .unwrap();
         asked.borrow_mut().clear();
         let out = c
@@ -229,7 +297,7 @@ mod tests {
         };
         let c = Clauses::default();
         let id = SegmentId::new();
-        c.translate_partial(id, "one, two, three", " ", same)
+        c.translate_partial(id, "one, two, three", 0, " ", same)
             .unwrap();
         asked.borrow_mut().clear();
         let out = c
@@ -254,7 +322,7 @@ mod tests {
             "we chose the park because it was sunny",
             "we chose the park because it was sunny so",
         ] {
-            c.translate_partial(id, partial, " ", same).unwrap();
+            c.translate_partial(id, partial, 0, " ", same).unwrap();
         }
         asked.borrow_mut().clear();
         let out = c
@@ -277,9 +345,9 @@ mod tests {
             Ok(s.to_owned())
         };
         let c = Clauses::default();
-        c.translate_partial(SegmentId::new(), "Hello, friend", " ", count)
+        c.translate_partial(SegmentId::new(), "Hello, friend", 0, " ", count)
             .unwrap();
-        c.translate_partial(SegmentId::new(), "Hello, friend", " ", count)
+        c.translate_partial(SegmentId::new(), "Hello, friend", 0, " ", count)
             .unwrap();
         assert_eq!(*asked.borrow(), 4);
     }
@@ -294,13 +362,13 @@ mod tests {
         let c = Clauses::default();
         let ids: Vec<_> = (0..=RECENT_SEGMENTS).map(|_| SegmentId::new()).collect();
         for id in &ids {
-            c.translate_partial(*id, "Hi.", " ", count).unwrap();
+            c.translate_partial(*id, "Hi.", 0, " ", count).unwrap();
         }
         *asked.borrow_mut() = 0;
-        c.translate_partial(ids[RECENT_SEGMENTS], "Hi.", " ", count)
+        c.translate_partial(ids[RECENT_SEGMENTS], "Hi.", 0, " ", count)
             .unwrap();
         assert_eq!(*asked.borrow(), 0, "the newest segment is known");
-        c.translate_partial(ids[0], "Hi.", " ", count).unwrap();
+        c.translate_partial(ids[0], "Hi.", 0, " ", count).unwrap();
         assert_eq!(*asked.borrow(), 1, "the oldest segment was forgotten");
     }
 
@@ -308,8 +376,9 @@ mod tests {
     fn clauses_are_joined_by_the_separator() {
         let c = Clauses::default();
         let out = c
-            .translate_partial(SegmentId::new(), "Yes, no", "", |s| Ok(s.to_owned()))
-            .unwrap();
+            .translate_partial(SegmentId::new(), "Yes, no", 0, "", |s| Ok(s.to_owned()))
+            .unwrap()
+            .0;
         assert_eq!(out, "Yes,no");
     }
 }

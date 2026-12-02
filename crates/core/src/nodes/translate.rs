@@ -18,6 +18,7 @@ use crate::{
     graph::{Emitter, Node, QueuePolicy},
     language::{UNDETERMINED, same_language, spaced},
     ports::*,
+    settle::Agreement,
     sync::lock,
 };
 
@@ -203,13 +204,22 @@ fn source(t: &Transcript) -> &str {
     t.language.as_deref().unwrap_or(UNDETERMINED)
 }
 
-fn translation(t: &Transcript, language: &str, text: String) -> Packet {
+/// The translation of `t`, of which the first `settled` bytes will not change.
+fn translation(t: &Transcript, language: &str, text: String, settled: usize) -> Packet {
+    let settled = text[..settled].encode_utf16().count();
     Packet::Translation(Arc::new(Translation {
         segment: t.segment.clone(),
         source: t.text.clone(),
         language: language.to_owned(),
         text,
+        settled,
     }))
+}
+
+/// A final's translation: all of it settled.
+fn final_translation(t: &Transcript, language: &str, text: String) -> Packet {
+    let settled = text.len();
+    translation(t, language, text, settled)
 }
 
 /// Segments whose final the partial worker must not replace, and whether it may still emit.
@@ -231,9 +241,12 @@ const ENDED_KEPT: usize = RECENT_SEGMENTS;
 /// Translates unfinished speech on its own thread with its own translators, so a final never
 /// waits for a partial. A busy worker skips to the newest partial.
 struct PartialWorker {
-    jobs: Feed<Arc<Transcript>>,
+    jobs: Feed<Unfinished>,
     delivery: Arc<(Mutex<Delivery>, Condvar)>,
 }
+
+/// A partial to translate, and how much of its text (in bytes) settled.
+type Unfinished = (Arc<Transcript>, usize);
 
 /// What the partial worker works with, besides its queue.
 struct Partials {
@@ -247,7 +260,7 @@ struct Partials {
 
 impl PartialWorker {
     fn start(partials: Partials) -> Self {
-        let (jobs, queue) = partials.clock.channel::<Arc<Transcript>>();
+        let (jobs, queue) = partials.clock.channel::<Unfinished>();
         let delivery = Arc::new((Mutex::new(Delivery::default()), Condvar::new()));
         let shared = delivery.clone();
         partials.clock.clone().spawn(move || {
@@ -260,7 +273,7 @@ impl PartialWorker {
         Self { jobs, delivery }
     }
 
-    fn send(&self, partial: Arc<Transcript>) {
+    fn send(&self, partial: Unfinished) {
         // Fails only once the worker is gone, which it reported; finals go on without it.
         let _ = self.jobs.send(partial);
     }
@@ -305,7 +318,7 @@ impl Drop for FinalUnderway<'_> {
 
 fn translate_partials(
     partials: Partials,
-    queue: &Inbox<Arc<Transcript>>,
+    queue: &Inbox<Unfinished>,
     delivery: &(Mutex<Delivery>, Condvar),
 ) {
     let Partials {
@@ -322,7 +335,7 @@ fn translate_partials(
     // When the next partial may start, and the finals ended by the last one: a final since then
     // lets a new segment's first partial start at once.
     let mut next: Option<(Instant, usize)> = None;
-    while let Some(mut t) = queue.recv() {
+    while let Some(mut job) = queue.recv() {
         // A newer partial replaces the one that waits.
         while let Some(at) = next.and_then(|(at, ended)| {
             let d = lock(state);
@@ -333,7 +346,7 @@ fn translate_partials(
             (at > clock.now()).then_some(at)
         }) {
             match queue.recv_until(at) {
-                Ok(newer) => t = newer,
+                Ok(newer) => job = newer,
                 Err(RecvTimeoutError::Timeout) => break,
                 Err(RecvTimeoutError::Disconnected) => return,
             }
@@ -343,8 +356,9 @@ fn translate_partials(
             .unwrap_or_else(PoisonError::into_inner)
             .ended_total;
         while let Ok(newer) = queue.recv_until(clock.now()) {
-            t = newer;
+            job = newer;
         }
+        let (t, settled) = job;
         next = Some((
             clock.now() + partial_interval(interval, chain.online()),
             began_after,
@@ -352,7 +366,9 @@ fn translate_partials(
         // Not reported: the final retries and reports it.
         let translate = |clause: &str| chain.translate(clause, source(&t), None);
         let id = t.segment.id;
-        let Ok(text) = clauses.translate_partial(id, &t.text, separator, translate) else {
+        let Ok((text, settled)) =
+            clauses.translate_partial(id, &t.text, settled, separator, translate)
+        else {
             continue;
         };
         let delivery = lock(state);
@@ -361,7 +377,7 @@ fn translate_partials(
         }
         let late = delivery.ended_total - began_after >= ENDED_KEPT;
         if !late && !delivery.ended.contains(&t.segment.id) {
-            out.emit(translation(&t, &target, text));
+            out.emit(translation(&t, &target, text, settled));
         }
     }
 }
@@ -387,6 +403,8 @@ pub struct TranslateNode {
     /// Set once the translators are open: at start in lane A, on the first transcript in lane B.
     partials: Option<PartialWorker>,
     translated: VecDeque<(Arc<Transcript>, String)>,
+    /// Which words of the partials settled.
+    agreement: Agreement,
     interval: Duration,
     out: Option<Emitter>,
     clock: Clock,
@@ -418,6 +436,7 @@ impl TranslateNode {
             clauses: Arc::default(),
             partials: None,
             translated: VecDeque::new(),
+            agreement: Agreement::default(),
             interval,
             out: None,
             clock,
@@ -481,11 +500,12 @@ impl Node for TranslateNode {
             return Err(not_started());
         };
         if let Some(text) = self.translated_before(&t) {
-            out.emit(translation(&t, &self.finals.target, text));
+            out.emit(final_translation(&t, &self.finals.target, text));
             return Ok(());
         }
         if !t.segment.is_final {
-            partials.send(t);
+            let settled = self.agreement.settled(t.segment.id, &t.text);
+            partials.send((t, settled));
             return Ok(());
         }
         let underway = partials.final_started(t.segment.id);
@@ -515,7 +535,7 @@ impl Node for TranslateNode {
         }
         let text = translated.unwrap_or_else(|_| t.text.clone());
         drop(underway);
-        out.emit(translation(&t, &target, text));
+        out.emit(final_translation(&t, &target, text));
         Ok(())
     }
     fn finish(&mut self) -> Result<()> {

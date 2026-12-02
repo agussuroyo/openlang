@@ -201,6 +201,7 @@ mod tests {
             source: "en".into(),
             language: "id".into(),
             text: text.into(),
+            settled: text.encode_utf16().count(),
         })
     }
 

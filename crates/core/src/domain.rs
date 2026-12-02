@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 /// Bump when a serialized event changes shape, so stored history stays readable.
-pub const EVENT_SCHEMA: u32 = 7;
+pub const EVENT_SCHEMA: u32 = 8;
 
 macro_rules! id {
     ($name:ident) => {
@@ -167,6 +167,10 @@ pub struct Translation {
     pub source: String,
     pub language: String,
     pub text: String,
+    /// How much of `text` will not change before the final, in UTF-16 code units (as JavaScript
+    /// counts): the translations of the leading clauses, and pieces of a growing clause, whose
+    /// words settled (`settle.rs`). All of it in a final.
+    pub settled: usize,
 }
 
 /// One voice talking, and what finds it in a mix of voices.

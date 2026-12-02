@@ -461,6 +461,8 @@ struct Arrival {
     segment: Segment,
     translated: bool,
     text: String,
+    /// How much of `text` (in bytes) the engine will not change.
+    fixed: usize,
 }
 
 /// How long a session fed at `Pace::Fast` says nothing before its engines count as caught up.
@@ -646,7 +648,13 @@ pub fn latency(engines: &Engines, job: &Job, talk: &Talk, stress: bool) -> Repor
     let recall = recall(talk, &finals);
     let mut caption = settle::Caption::default();
     for a in &arrivals {
-        caption.arrive(&a.segment, usize::from(a.translated), &a.text, a.at);
+        caption.arrive(
+            &a.segment,
+            usize::from(a.translated),
+            &a.text,
+            a.fixed,
+            a.at,
+        );
     }
     Report {
         unsettled_original: Latency::of(caption.unsettled(0)),
@@ -690,11 +698,22 @@ impl Arrivals {
     }
 }
 
+/// The bytes of `text`'s first `utf16` UTF-16 code units.
+fn bytes(text: &str, utf16: usize) -> usize {
+    let mut units = 0;
+    text.char_indices()
+        .find(|(_, c)| {
+            units += c.len_utf16();
+            units > utf16
+        })
+        .map_or(text.len(), |(at, _)| at)
+}
+
 impl EventSink for Arrivals {
     fn accept(&self, event: &SessionEvent) -> Result<()> {
-        let (segment, translated, text) = match &event.body {
-            EventBody::Transcript(t) => (&t.segment, false, &t.text),
-            EventBody::Translation(t) => (&t.segment, true, &t.text),
+        let (segment, translated, text, fixed) = match &event.body {
+            EventBody::Transcript(t) => (&t.segment, false, &t.text, 0),
+            EventBody::Translation(t) => (&t.segment, true, &t.text, bytes(&t.text, t.settled)),
             _ => return Ok(()),
         };
         self.list.lock().unwrap().push(Arrival {
@@ -702,6 +721,7 @@ impl EventSink for Arrivals {
             segment: segment.clone(),
             translated,
             text: text.clone(),
+            fixed,
         });
         self.arrived.notify_all();
         Ok(())
