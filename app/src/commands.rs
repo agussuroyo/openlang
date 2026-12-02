@@ -44,29 +44,31 @@ pub async fn background<T: Send + 'static>(
         .unwrap_or_else(|e| Err(Error::Provider(e.to_string())))
 }
 
+/// Blocks while engines are asked how ready they are.
+fn snapshot_of(app: &AppHandle, e: &Engine) -> Snapshot {
+    let s = e.settings();
+    Snapshot {
+        hotkey_works: hotkey::works(app, &s.hotkey),
+        sources: e
+            .registry()
+            .sources
+            .iter()
+            .map(|x| SourceInfo {
+                descriptor: x.descriptor().clone(),
+            })
+            .collect(),
+        stt: e.stt_info(&s),
+        translators: e.translator_info(&s),
+        text_size: TEXT_SIZE,
+        speakers: speaker_levels(e.registry()),
+        settings: s,
+    }
+}
+
 #[tauri::command]
 pub async fn snapshot(app: AppHandle, engine: State<'_, Shared>) -> Result<Snapshot> {
     let e = engine.inner().clone();
-    background(move || {
-        let s = e.settings();
-        Ok(Snapshot {
-            hotkey_works: hotkey::works(&app, &s.hotkey),
-            sources: e
-                .registry()
-                .sources
-                .iter()
-                .map(|x| SourceInfo {
-                    descriptor: x.descriptor().clone(),
-                })
-                .collect(),
-            stt: e.stt_info(&s),
-            translators: e.translator_info(&s),
-            text_size: TEXT_SIZE,
-            speakers: speaker_levels(e.registry()),
-            settings: s,
-        })
-    })
-    .await
+    background(move || Ok(snapshot_of(&app, &e))).await
 }
 
 /// Cheap state for a window that just loaded.
@@ -75,10 +77,19 @@ pub fn current(engine: State<'_, Shared>) -> (Settings, Status) {
     (engine.settings(), engine.status())
 }
 
+/// Returns the snapshot after the change: engines and the shortcut may be ready or not because of it.
 #[tauri::command]
-pub async fn save(engine: State<'_, Shared>, settings: Settings) -> Result<()> {
+pub async fn save(
+    app: AppHandle,
+    engine: State<'_, Shared>,
+    settings: Settings,
+) -> Result<Snapshot> {
     let e = engine.inner().clone();
-    background(move || e.update(|s| *s = s.edited(settings))).await
+    background(move || {
+        e.update(|s| *s = s.edited(settings))?;
+        Ok(snapshot_of(&app, &e))
+    })
+    .await
 }
 
 #[tauri::command]

@@ -11,17 +11,6 @@ type Section = 'subtitle' | 'history';
 type SaveIn = <K extends Section>(key: K, part: Partial<Settings[K]>) => Promise<void>;
 type SaveOption = (engine: string, key: string, value: string) => Promise<void>;
 
-// The snapshot reads these beyond the settings: engine readiness and languages, and whether the shortcut works.
-const RELOADS = new Set<keyof Settings>([
-  'stt',
-  'translators',
-  'options',
-  'allow_network',
-  'source_language',
-  'target_language',
-  'hotkey',
-]);
-
 export function useSettingsStore() {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [loading, setLoading] = useState(true);
@@ -46,13 +35,19 @@ export function useSettingsStore() {
   // Counts settings events. A snapshot is computed off the main thread and can take a while; if settings
   // arrived after it was asked for, they are newer than its copy, which is then not used.
   const events = useRef(0);
+  const apply = useCallback(
+    (snap: Snapshot, asked: number) => {
+      const newer = events.current === asked ? null : latest.current;
+      setSnapshot({ ...snap, settings: newer ?? take(snap.settings) });
+    },
+    [take],
+  );
 
   const load = useCallback(() => {
     const asked = events.current;
     return commands.snapshot().then(
       (snap) => {
-        const newer = events.current === asked ? null : latest.current;
-        setSnapshot({ ...snap, settings: newer ?? take(snap.settings) });
+        apply(snap, asked);
         setLoadProblem(null);
         setLoading(false);
       },
@@ -61,7 +56,7 @@ export function useSettingsStore() {
         setLoading(false);
       },
     );
-  }, [take]);
+  }, [apply]);
 
   // Saves run one after another so a slow one cannot overwrite a newer one.
   const save = useCallback<Save>(
@@ -72,10 +67,15 @@ export function useSettingsStore() {
       latest.current = next;
       setSnapshot((s) => s && { ...s, settings: next });
       const keys = Object.keys(change) as (keyof Settings)[];
-      const refresh = keys.some((k) => RELOADS.has(k));
       for (const k of keys) unsaved.current.set(k, (unsaved.current.get(k) ?? 0) + 1);
+      // A save answers with a new snapshot: engine readiness and the shortcut may change with it.
       queue.current = queue.current
-        .then(() => commands.save(next))
+        .then(() => {
+          const asked = events.current;
+          return commands.save(next).then((snap) => {
+            apply(snap, asked);
+          });
+        })
         .then(
           () => {
             setProblem(null);
@@ -84,17 +84,16 @@ export function useSettingsStore() {
             setProblem(e);
           },
         )
-        .then(async () => {
+        .then(() => {
           for (const k of keys) {
             const left = (unsaved.current.get(k) ?? 1) - 1;
             if (left) unsaved.current.set(k, left);
             else unsaved.current.delete(k);
           }
-          if (refresh) await load();
         });
       return queue.current;
     },
-    [load],
+    [apply],
   );
 
   const saveIn = useCallback<SaveIn>(

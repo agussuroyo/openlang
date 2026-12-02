@@ -22,7 +22,8 @@ export const commands = {
   platform: () => call<Platform>('platform'),
   current: () => call<[Settings, Status]>('current'),
   snapshot: () => call<Snapshot>('snapshot'),
-  save: (settings: Settings) => call<null>('save', { settings }),
+  /** Resolves to the snapshot after the change. */
+  save: (settings: Settings) => call<Snapshot>('save', { settings }),
   setSecret: (provider: string, key: string, value: string) =>
     call<null>('set_secret', { provider, key, value }),
   start: () => call<null>('start'),
