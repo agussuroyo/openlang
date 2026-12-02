@@ -735,10 +735,17 @@ fn speakers_plan() -> Plan {
 }
 
 /// Runs a session on `registry` until every lane said its last words. Returns what it said.
-fn listen((registry, length): (Registry, Duration), sinks: Vec<Arc<dyn EventSink>>) -> Arc<Recorder> {
+fn listen(
+    (registry, length): (Registry, Duration),
+    sinks: Vec<Arc<dyn EventSink>>,
+) -> Arc<Recorder> {
     let rec = Arc::new(Recorder::default());
     let (tx, heard) = mpsc::channel();
-    let sinks = [vec![rec.clone() as Arc<dyn EventSink>, Arc::new(HeardTo(tx))], sinks].concat();
+    let sinks = [
+        vec![rec.clone() as Arc<dyn EventSink>, Arc::new(HeardTo(tx))],
+        sinks,
+    ]
+    .concat();
     let s = Session::start(&registry, &speakers_plan(), sinks).unwrap();
     // Every chunk is told as a partial, so the first lane has heard it all once one ends there.
     let frame = speech_duration(FRAME);
