@@ -21,11 +21,10 @@ use crate::{
     language::{primary, same_tag},
     ports::*,
     sync::lock,
+    votes::{Verdict, Votes, WINDOW},
 };
 
 const RATE: usize = SPEECH_RATE;
-/// How much speech one detection hears.
-pub const WINDOW: usize = RATE * 3;
 /// How often a detection starts.
 const STEP: usize = RATE;
 /// How often a detection starts while a recognizer is open and no switch is pending.
@@ -42,118 +41,6 @@ const REPLAY: usize = RATE * 30;
 const OPEN_LIMIT: Duration = Duration::from_secs(3);
 /// How long a new recognizer's output waits for the last words of the one it replaces.
 const LAST_WORDS_LIMIT: Duration = Duration::from_secs(3);
-
-/// Opening needs one sure answer; switching needs the same new answer twice.
-const FIRST: Vote = Vote {
-    confidence: 0.5,
-    times: 1,
-};
-const SWITCH: Vote = Vote {
-    confidence: 0.6,
-    times: 2,
-};
-
-struct Vote {
-    confidence: f32,
-    times: u32,
-}
-
-/// Settles the spoken language from detector answers: one sure answer sets it, and switching
-/// to another needs the same new answer twice. `T` marks where each answer was heard.
-#[derive(Debug)]
-pub struct Votes<T> {
-    current: Option<String>,
-    /// `current` was confirmed by a sure answer, so a switch needs more.
-    settled: bool,
-    /// A new language, its answers so far, and where its first answer was heard.
-    candidate: Option<(String, u32, T)>,
-}
-
-/// What one answer decided.
-#[derive(Debug, PartialEq)]
-pub enum Verdict<T> {
-    /// Nothing changes yet.
-    Wait,
-    /// The answer agrees with the current language.
-    Agreed,
-    /// Switch to this language, first heard at `T`.
-    Switch(String, T),
-}
-
-impl<T> Default for Votes<T> {
-    fn default() -> Self {
-        Self {
-            current: None,
-            settled: false,
-            candidate: None,
-        }
-    }
-}
-
-impl<T: Copy> Votes<T> {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// The settled language, or the guess before it.
-    pub fn current(&self) -> Option<&str> {
-        self.current.as_deref()
-    }
-
-    pub fn settled(&self) -> bool {
-        self.settled
-    }
-
-    /// Starts from a guess, such as the language heard last time: one sure answer replaces it.
-    pub fn guess(&mut self, language: String) {
-        self.current = Some(language);
-        self.settled = false;
-        self.candidate = None;
-    }
-
-    /// A switch failed, so the language is again `language`, the one before it. With none, the
-    /// next sure answer sets it, as at the start.
-    pub fn back_to(&mut self, language: Option<String>) {
-        self.settled = language.is_some();
-        self.current = language;
-        self.candidate = None;
-    }
-
-    pub fn hear(&mut self, found: &Detected, at: T) -> Verdict<T> {
-        let rule = if self.settled { SWITCH } else { FIRST };
-        if found.confidence < rule.confidence {
-            self.candidate = None;
-            return Verdict::Wait;
-        }
-        if self.current().is_some_and(|c| same_tag(c, &found.language)) {
-            self.candidate = None;
-            self.settled = true;
-            return Verdict::Agreed;
-        }
-        let (times, first) = match &self.candidate {
-            Some((language, times, first)) if same_tag(language, &found.language) => {
-                (times + 1, *first)
-            }
-            _ => (1, at),
-        };
-        if times < rule.times {
-            self.candidate = Some((found.language.clone(), times, first));
-            return Verdict::Wait;
-        }
-        self.candidate = None;
-        self.current = Some(found.language.clone());
-        self.settled = true;
-        Verdict::Switch(found.language.clone(), first)
-    }
-
-    pub fn pending(&self) -> bool {
-        self.candidate.is_some()
-    }
-
-    pub fn clear(&mut self) {
-        self.candidate = None;
-    }
-}
 
 /// What Auto language needs besides the recognizer.
 #[derive(Clone)]
@@ -281,7 +168,7 @@ impl AutoLanguage {
             window: VecDeque::with_capacity(WINDOW),
             since_detection: 0,
             first_at: None,
-            votes: Votes::new(),
+            votes: Votes::default(),
             requests,
             answers: Some(answers),
         };

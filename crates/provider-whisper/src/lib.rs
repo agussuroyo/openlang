@@ -12,10 +12,10 @@ use std::{
 
 use openlang_core::{
     Error, Result,
-    auto_language::{self, Votes},
     domain::SPEECH_RATE,
     ports::*,
     registry::Registry,
+    votes::{self, Votes},
 };
 use openlang_models::Shared;
 use openlang_speech_chunks::{ChunkedSession, Heard, Recognizer};
@@ -140,7 +140,7 @@ impl SpeechToText for Whisper {
                 utterance: None,
                 heard: None,
                 checked: false,
-                votes: Votes::new(),
+                votes: Votes::default(),
                 languages: (0..=get_lang_max_id()).collect(),
             },
             out,
@@ -171,7 +171,7 @@ const PARTIAL_EVERY: Duration = Duration::from_millis(300);
 /// Whisper rejects anything shorter than a second.
 const SHORTEST: usize = SPEECH_RATE * 11 / 10;
 /// Enough sound to trust the detected language for the rest of the utterance.
-const DETECT_AFTER: usize = auto_language::WINDOW;
+const DETECT_AFTER: usize = votes::WINDOW;
 /// An utterance detected this surely as another language is heard in it before the session
 /// switches, as in a meeting held in several languages (measured: real changes 93 to 100 %).
 const SURE: f32 = 0.9;

@@ -470,8 +470,8 @@ fn found(language: &str, confidence: f32) -> Detected {
 
 #[test]
 fn one_sure_answer_sets_the_language_and_a_switch_needs_two() {
-    use openlang_core::auto_language::{Verdict, Votes};
-    let mut votes = Votes::new();
+    use openlang_core::votes::{Verdict, Votes};
+    let mut votes = Votes::default();
     assert_eq!(votes.hear(&found("ms", 0.4), 0), Verdict::Wait);
     assert_eq!(
         votes.hear(&found("id", 0.7), 1),

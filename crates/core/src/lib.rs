@@ -19,5 +19,6 @@ mod sync;
 mod timeline;
 pub mod utterance;
 pub mod voice;
+pub mod votes;
 
 pub use error::{Error, Result};
