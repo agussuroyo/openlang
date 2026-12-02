@@ -1,10 +1,9 @@
-import { speakerLabel } from '../shared/speakers';
-import type { SubtitleShow } from '../shared/types';
+import { speakerKey } from '../shared/speakers';
+import type { Origin, Speaker, SubtitleShow } from '../shared/types';
 
 // Which segments the caption shows, decided from what was heard and the time alone, so the screen is
 // the same however the results arrived. subtitles.ts only draws the answer.
 export const QUIET_AFTER = 6000; // ms with nothing new
-const YOU = speakerLabel({ kind: 'you' });
 
 export interface Line {
   text: string;
@@ -16,7 +15,8 @@ export interface Line {
 export interface Segment {
   id: string;
   rank: number;
-  speaker: string | null;
+  origin: Origin;
+  speaker: Speaker | null;
   overlaps: string[]; // ids of segments still talking when this one was first seen
   original?: Line;
   translation?: Line;
@@ -26,7 +26,7 @@ export interface Segment {
 export interface Screen {
   current: Segment | null;
   previous: Segment | null;
-  labels: { current: string | null; previous: string | null };
+  labels: { current: Speaker | null; previous: Speaker | null };
   next: number | null; // when time alone changes the screen
 }
 
@@ -35,25 +35,25 @@ const shownLine = (segment: Segment, mode: SubtitleShow) =>
 // Talking while its words are not final, whatever is shown: a translation that never ends is not a lane.
 export const live = (segment: Segment) => segment.original?.final === false;
 
-// Known to be two people: both known and different, or one is You and the other unknown, since the
+// Known to be two people: both known and different, or heard from different sides, since the
 // microphone is always You and system audio never is.
-function differ(a: string | null, b: string | null): boolean {
-  if (a !== null && b !== null) return a !== b;
-  return (a === YOU) !== (b === YOU);
+function differ(a: Pick<Segment, 'origin' | 'speaker'>, b: Segment): boolean {
+  if (a.speaker && b.speaker) return speakerKey(a.speaker) !== speakerKey(b.speaker);
+  return a.origin !== b.origin;
 }
 
 // A sentence whose speaker is not told yet counts as said by whoever finished the sentence before it, so one
 // speaker's turn above never blinks. Only for choosing that turn: its label waits for the real speaker.
 // A lane that talked over it is someone else, so it never lends its speaker.
-function speakerOf(current: Segment, fresh: Segment[]): string | null {
+function speakerOf(current: Segment, fresh: Segment[]): Speaker | null {
   if (current.speaker !== null) return current.speaker;
   const before = fresh.find(
     (segment) =>
       segment.rank < current.rank &&
       !live(segment) &&
       !current.overlaps.includes(segment.id) &&
-      segment.speaker !== null &&
-      segment.speaker !== YOU,
+      segment.origin === current.origin &&
+      segment.speaker !== null,
   );
   return before?.speaker ?? null;
 }
@@ -80,8 +80,11 @@ export function layout(segments: Iterable<Segment>, voices: number, now: number,
     (current.speaker === null ? fresh.find((segment) => current.overlaps.includes(segment.id)) : undefined);
   const speaker = lane ? current.speaker : speakerOf(current, fresh);
   const previous =
-    lane ?? fresh.find((segment) => segment !== current && differ(speaker, segment.speaker)) ?? null;
-  const labelled = voices > 1 || current.speaker === YOU || previous?.speaker === YOU;
+    lane ??
+    fresh.find((segment) => segment !== current && differ({ origin: current.origin, speaker }, segment)) ??
+    null;
+  const you = (segment: Segment | null) => segment?.speaker?.kind === 'you';
+  const labelled = voices > 1 || you(current) || you(previous);
   if (!labelled) return { current, previous, labels: { current: null, previous: null }, next };
   return {
     current,

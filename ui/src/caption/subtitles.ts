@@ -1,11 +1,14 @@
-import { speakerLabel } from '../shared/speakers';
-import type { Speaker, SubtitleShow } from '../shared/types';
+import { speakerKey, speakerLabel } from '../shared/speakers';
+import type { Segment as Said, Speaker, SubtitleShow } from '../shared/types';
 import { layout, live, QUIET_AFTER, type Line, type Screen, type Segment } from './layout';
 import type { Steady } from './steady';
 
 // Movie style subtitles in turns: the newest at the bottom, and above it, dimmed, the turn before. layout.ts
 // decides what is shown; this only draws it. Plain objects, not React state: partials arrive many times a second.
 const KEEP = 40; // segments remembered, so a late result of an older one is known
+
+/** What the caption needs of a transcript's or translation's segment. */
+export type Heard = Pick<Said, 'id' | 'origin' | 'speaker' | 'is_final'>;
 
 export type Role = 'current' | 'previous' | 'hidden';
 
@@ -19,7 +22,7 @@ export interface Turn {
 
 export function subtitles(turns: readonly [Turn, Turn], onQuiet: (quiet: boolean) => void) {
   const segments = new Map<string, Segment>();
-  const voices = new Set<string>(); // speakers heard this session
+  const voices = new Set<string>(); // keys of the speakers heard this session
   const holds = new Map<Turn, string>(); // turn -> id of the segment it shows
   let bottom = turns[0];
   let mode: SubtitleShow = 'both';
@@ -30,25 +33,32 @@ export function subtitles(turns: readonly [Turn, Turn], onQuiet: (quiet: boolean
   const other = (turn: Turn) => (turn === turns[0] ? turns[1] : turns[0]);
   const turnOf = (id: string) => turns.find((turn) => holds.get(turn) === id);
 
-  function remember(id: string, speaker: Speaker | null, now: number): Segment {
+  function remember({ id, origin, speaker }: Heard, now: number): Segment {
     let segment = segments.get(id);
     if (!segment) {
       const talking = [...segments.values()].filter((other) => live(other) && now - other.at < QUIET_AFTER);
-      segment = { id, rank: ++seq, speaker: null, overlaps: talking.map((other) => other.id), at: now };
+      segment = {
+        id,
+        rank: ++seq,
+        origin,
+        speaker: null,
+        overlaps: talking.map((other) => other.id),
+        at: now,
+      };
       segments.set(id, segment);
       if (segments.size > KEEP) segments.delete(segments.keys().next().value as string);
     }
     if (speaker) {
-      segment.speaker = speakerLabel(speaker);
-      voices.add(segment.speaker);
+      segment.speaker = speaker;
+      voices.add(speakerKey(speaker));
     }
     return segment;
   }
 
   // New words keep a segment fresh, except a late result of one that already ended and went quiet.
-  function update(id: string, speaker: Speaker | null, line: 'original' | 'translation', heard: Line) {
+  function update(said: Heard, line: 'original' | 'translation', heard: Line) {
     const now = Date.now();
-    const segment = remember(id, speaker, now);
+    const segment = remember(said, now);
     const before = segment[line];
     const changed = before?.text !== heard.text || before.final !== heard.final;
     const gone = segment.original?.final === true && now - segment.at >= QUIET_AFTER;
@@ -64,7 +74,7 @@ export function subtitles(turns: readonly [Turn, Turn], onQuiet: (quiet: boolean
   }
 
   // A turn rewrites its lines from empty only when it gets another segment.
-  function fill(turn: Turn, segment: Segment | null, label: string | null) {
+  function fill(turn: Turn, segment: Segment | null, speaker: Speaker | null) {
     if (holds.get(turn) !== segment?.id) {
       turn.original.clear();
       turn.translation.clear();
@@ -73,7 +83,7 @@ export function subtitles(turns: readonly [Turn, Turn], onQuiet: (quiet: boolean
     }
     if (segment?.original) turn.original.write(segment.original.text, segment.original.final);
     if (segment?.translation) turn.translation.write(segment.translation.text, segment.translation.final);
-    turn.label(label);
+    turn.label(speaker && speakerLabel(speaker));
   }
 
   // The turn that showed a segment keeps it, so the bottom one moving up slides into place.
@@ -105,11 +115,11 @@ export function subtitles(turns: readonly [Turn, Turn], onQuiet: (quiet: boolean
       mode = next;
       draw();
     },
-    heard(id: string, speaker: Speaker | null, text: string, final: boolean) {
-      update(id, speaker, 'original', { text, final });
+    heard(segment: Heard, text: string) {
+      update(segment, 'original', { text, final: segment.is_final });
     },
-    said(id: string, speaker: Speaker | null, text: string, final: boolean) {
-      update(id, speaker, 'translation', { text, final });
+    said(segment: Heard, text: string) {
+      update(segment, 'translation', { text, final: segment.is_final });
     },
     clear() {
       clearTimeout(timer);

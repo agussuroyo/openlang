@@ -6,7 +6,7 @@ import type { SessionEvent, Settings, Status } from '../shared/types';
 import { useDrag } from '../shared/useDrag';
 import { useTauriEvents } from '../shared/useTauriEvents';
 import { applyStyle } from './style';
-import { subtitles, type Subtitles } from './subtitles';
+import { subtitles, type Heard, type Subtitles } from './subtitles';
 import { turn } from './turn';
 
 const visible = (e: Element) => getComputedStyle(e).display !== 'none';
@@ -25,6 +25,9 @@ function fitHeight(main: HTMLElement) {
   const turns = stacked(main, (t) => stacked(t, slot));
   void commands.fitCaption(Math.ceil(parseFloat(page.paddingTop) + parseFloat(page.paddingBottom) + turns));
 }
+
+// What the caption shows while Settings is open and nothing is heard.
+const SAMPLE: Heard = { id: 'sample', origin: 'system', speaker: null, is_final: true };
 
 function TurnSlots() {
   return (
@@ -92,8 +95,8 @@ export function Caption() {
   }, []);
 
   function sample() {
-    subtitle.current?.heard('sample', null, 'Original text', true);
-    subtitle.current?.said('sample', null, 'Drag me anywhere on the screen.', true);
+    subtitle.current?.heard(SAMPLE, 'Original text');
+    subtitle.current?.said(SAMPLE, 'Drag me anywhere on the screen.');
   }
 
   function applySettings(settings: Settings) {
@@ -114,13 +117,8 @@ export function Caption() {
   function onSession({ body }: SessionEvent) {
     const sub = subtitle.current;
     if (!state.current.live || !sub) return;
-    if (body.type === 'transcript') {
-      const { segment, text } = body.data;
-      sub.heard(segment.id, segment.speaker, text, segment.is_final);
-    } else if (body.type === 'translation') {
-      const { segment, text } = body.data;
-      sub.said(segment.id, segment.speaker, text, segment.is_final);
-    }
+    if (body.type === 'transcript') sub.heard(body.data.segment, body.data.text);
+    else if (body.type === 'translation') sub.said(body.data.segment, body.data.text);
   }
 
   function onPreview(on: boolean) {
