@@ -184,11 +184,12 @@ impl<'a> Case<'a> {
                 report.translation.max
             ),
         );
-        // Dimmed words turn solid soon. Measured on an M1 Pro: medians up to 0.8 s for the
-        // original and 1.4 s for the translation, the longest 4.3 s and 4.7 s under music.
+        // Dimmed words turn solid soon. Measured on an M1 Pro, idle and with another job loading
+        // every core: medians up to 1.0 s for either line, the longest 6.1 s in a conversation
+        // over music, where a word waits for its final.
         for (line, unsettled, median, max) in [
-            ("original", &report.unsettled_original, 900, 5000),
-            ("translation", &report.unsettled_translation, 1500, 5500),
+            ("original", &report.unsettled_original, 1300, 7000),
+            ("translation", &report.unsettled_translation, 1300, 7000),
         ] {
             want(
                 unsettled.median < contract::budget(median)
