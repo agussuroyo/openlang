@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod background;
 #[cfg(test)]
 mod bindings;
 mod commands;
@@ -11,11 +12,13 @@ mod lock;
 mod modules;
 mod placement;
 mod settings;
+mod shell;
 mod windows;
 
 use std::{
     fs,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use tauri::{
@@ -84,7 +87,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let secrets = Box::new(settings::Keychain(KEYCHAIN));
     let history = history::Store::new(history_folder);
     let engine = engine::Engine::new(
-        app.handle().clone(),
+        Arc::new(shell::Desktop(app.handle().clone())),
         modules::registry(&models),
         file,
         secrets,

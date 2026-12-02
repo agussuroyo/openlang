@@ -7,6 +7,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
 
 use crate::{
+    background::background,
     engine::{DownloadTarget, Engine, ProviderInfo, Shared, Status},
     hotkey,
     placement::{Edge, Place},
@@ -33,15 +34,6 @@ pub struct Snapshot {
     text_size: (u32, u32),
     /// The speaker levels this computer can run.
     speakers: Vec<Speakers>,
-}
-
-/// Runs blocking work off the main thread.
-pub async fn background<T: Send + 'static>(
-    f: impl FnOnce() -> Result<T> + Send + 'static,
-) -> Result<T> {
-    tauri::async_runtime::spawn_blocking(f)
-        .await
-        .unwrap_or_else(|e| Err(Error::Provider(e.to_string())))
 }
 
 /// Blocks while engines are asked how ready they are.

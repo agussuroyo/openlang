@@ -103,7 +103,11 @@ export type Readiness = { "state": "ready" } | { "state": "needs_download", byte
 /**
  * A line just saved, for the history window to show while the session runs.
  */
-export type SavedLine = { session: string, line: HistoryLine, };
+export type SavedLine = { 
+/**
+ * The id of its session.
+ */
+session: string, line: HistoryLine, };
 
 /**
  * Identity and timing shared by everything derived from one stretch of speech.

@@ -3,11 +3,7 @@
 
 use std::marker::PhantomData;
 
-use openlang_core::{
-    Error, Result,
-    domain::{EventBody, SessionEvent},
-    ports::EventSink,
-};
+use openlang_core::domain::SessionEvent;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 
@@ -16,7 +12,6 @@ use crate::{
     history::Saved,
     placement::Edge,
     settings::Settings,
-    windows::Floating,
 };
 
 /// An event the windows listen to, named once, carrying a `T`.
@@ -74,19 +69,4 @@ events! {
     EDGES: (Edge, Edge) = "edges";
     /// A line just saved, for the history window to show while the session runs.
     HISTORY_LINE: Saved = "history_line";
-}
-
-/// Sends each session event to the window that shows it: words to the caption, the rest to the island.
-pub struct SessionWindows(pub AppHandle);
-
-impl EventSink for SessionWindows {
-    fn accept(&self, event: &SessionEvent) -> Result<()> {
-        let target = match event.body {
-            EventBody::Transcript(_) | EventBody::Translation(_) => Floating::Caption,
-            _ => Floating::Island,
-        };
-        SESSION
-            .emit_to(&self.0, target.label(), event)
-            .map_err(|e| Error::Provider(format!("window: {e}")))
-    }
 }

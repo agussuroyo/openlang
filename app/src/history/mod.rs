@@ -10,33 +10,16 @@ use tauri::{AppHandle, Manager, State};
 pub use store::{Entry, Store, Summary, now_ms};
 pub use writer::Writer;
 
-use crate::{commands::background, events, windows::HISTORY};
+use crate::background::background;
 
 /// A line just saved, for the history window to show while the session runs.
 #[derive(Clone, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[cfg_attr(test, ts(rename = "SavedLine"))]
 pub struct Saved {
-    session: String,
-    line: Entry,
-}
-
-/// Saves a session into the conversation `file` while `saving` says so; the history window, when
-/// open, hears each line.
-pub fn writer(
-    app: &AppHandle,
-    store: Store,
-    file: u64,
-    saving: impl Fn() -> bool + Send + 'static,
-) -> Writer {
-    let app = app.clone();
-    Writer::start(store, file, saving, move |session, line| {
-        let saved = Saved {
-            session: session.to_string(),
-            line: line.clone(),
-        };
-        let _ = events::HISTORY_LINE.emit_to(&app, HISTORY.label, &saved);
-    })
+    /// The id of its session.
+    pub session: String,
+    pub line: Entry,
 }
 
 #[tauri::command]

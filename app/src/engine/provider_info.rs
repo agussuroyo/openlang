@@ -5,12 +5,12 @@ use std::sync::Arc;
 use openlang_core::{
     auto_language,
     ports::{
-        Descriptor, FieldKind, Languages, Location, Options, Provider, Readiness, SpeechToText,
+        Descriptor, FieldKind, Job, Languages, Location, Options, Provider, Readiness, SpeechToText,
     },
 };
 use serde::Serialize;
 
-use super::{Engine, job};
+use super::Engine;
 use crate::settings::Settings;
 
 #[derive(Serialize)]
@@ -57,6 +57,15 @@ impl Engine {
     fn options_shown(&self, s: &Settings, d: &Descriptor) -> Options {
         s.options_for(d, self.secrets.as_ref())
             .unwrap_or_else(|_| s.options.get(d.id).cloned().unwrap_or_default())
+    }
+}
+
+/// What a provider is asked to work with: from `source` (`None` detects) into `target`.
+fn job(source: &Option<String>, target: &str, options: &Options) -> Job {
+    Job {
+        source: source.clone(),
+        target: target.to_owned(),
+        options: options.clone(),
     }
 }
 
