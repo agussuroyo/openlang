@@ -185,11 +185,13 @@ impl<'a> Case<'a> {
             ),
         );
         // Dimmed words turn solid soon. Measured on an M1 Pro, idle and with another job loading
-        // every core: medians up to 1.0 s for either line, the longest 6.1 s in a conversation
-        // over music, where a word waits for its final.
+        // every core: original medians up to 1.0 s, the longest 6.1 s in a conversation over
+        // music, where a word waits for its final. A translated word settles only with its whole
+        // clause, so it never changes: medians up to 2.8 s, the longest 7.4 s in a 25-word
+        // sentence told without a comma.
         for (line, unsettled, median, max) in [
             ("original", &report.unsettled_original, 1300, 7000),
-            ("translation", &report.unsettled_translation, 1300, 7000),
+            ("translation", &report.unsettled_translation, 3700, 9500),
         ] {
             want(
                 unsettled.median < contract::budget(median)
@@ -197,6 +199,16 @@ impl<'a> Case<'a> {
                 format!("{line} words stayed dimmed {unsettled:?}"),
             );
         }
+        // A solid word is a promise: the translation never rewrites it while the words it
+        // translates stay. Whisper rewriting words it agreed on (`changed_original`) is the
+        // recognizer's doing, and changes their translation too (`changed_translation_rewritten`).
+        want(
+            report.changed_translation.is_empty(),
+            format!(
+                "solid translated words changed: {:#?}",
+                report.changed_translation
+            ),
+        );
         for (turn, (heard, needed)) in report.recall.iter().zip(&self.recall).enumerate() {
             want(
                 heard >= needed,
