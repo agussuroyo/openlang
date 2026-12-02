@@ -131,7 +131,7 @@ pub trait Provider: Send + Sync {
 #[derive(Debug, Clone, PartialEq)]
 pub struct SttUpdate {
     pub text: String,
-    /// Detected language; `None` means the one that was asked for.
+    /// Detected language; `None` means the one that was asked for, or, with Auto, not known.
     pub language: Option<String>,
     /// Offsets from the first pushed sample.
     pub start: Duration,

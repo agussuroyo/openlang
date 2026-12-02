@@ -16,7 +16,8 @@ pub struct Entry {
     /// When the speech began, in unix milliseconds.
     pub at: u64,
     pub speaker: Option<Speaker>,
-    pub language: String,
+    /// `None` when it was not known.
+    pub language: Option<String>,
     pub text: String,
     pub translation: Option<String>,
 }
@@ -203,7 +204,7 @@ mod tests {
         Entry {
             at,
             speaker: Some(Speaker::Person { number: 1 }),
-            language: "en".into(),
+            language: Some("en".into()),
             text: text.into(),
             translation: Some("Halo".into()),
         }

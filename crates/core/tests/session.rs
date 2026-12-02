@@ -773,7 +773,7 @@ fn transcript_of(id: SegmentId, text: &str, is_final: bool) -> Packet {
             end: Duration::ZERO,
             is_final,
         },
-        language: "en-US".into(),
+        language: Some("en-US".into()),
         text: text.into(),
     }))
 }

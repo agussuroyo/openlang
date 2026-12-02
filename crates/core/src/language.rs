@@ -1,5 +1,9 @@
 //! BCP 47 language tags, as far as captions need them.
 
+/// BCP 47 for a language not known. Translators get it when the recognizer did not say which
+/// language it heard.
+pub const UNDETERMINED: &str = "und";
+
 /// `en-US` and `en` are the same language for translation purposes.
 pub fn primary(tag: &str) -> &str {
     tag.split(['-', '_']).next().unwrap_or(tag)

@@ -27,7 +27,8 @@ struct Segmenter {
     id: SegmentId,
     revision: u32,
     origin: Origin,
-    language: String,
+    /// The language asked for; `None` for Auto.
+    language: Option<String>,
     offset: Option<Duration>,
     /// Text of the last partial, to close the segment when its final comes back empty.
     last: String,
@@ -37,7 +38,7 @@ struct Segmenter {
 }
 
 impl Segmenter {
-    fn new(origin: Origin, language: String) -> Self {
+    fn new(origin: Origin, language: Option<String>) -> Self {
         Self {
             id: SegmentId::new(),
             revision: 0,
@@ -72,7 +73,7 @@ impl Segmenter {
                 end,
                 is_final: u.is_final,
             },
-            language: u.language.unwrap_or_else(|| self.language.clone()),
+            language: u.language.or_else(|| self.language.clone()),
             text: u.text,
         };
         self.revision += 1;
@@ -135,10 +136,7 @@ impl SttNode {
         origin: Origin,
         lane: Lane,
     ) -> Self {
-        let language = providers
-            .first()
-            .and_then(|(_, j)| j.source.clone())
-            .unwrap_or_else(|| "und".into());
+        let language = providers.first().and_then(|(_, j)| j.source.clone());
         let segmenter = Segmenter::new(origin, language);
         Self {
             providers,
@@ -316,7 +314,7 @@ mod tests {
 
     #[test]
     fn a_final_is_told_again_once_its_voice_is_known() {
-        let mut s = Segmenter::new(Origin::System, "en".into());
+        let mut s = Segmenter::new(Origin::System, Some("en".into()));
         let old = s.transcript(update("long ago", 0, 1));
         let first = s.transcript(update("hi", 10, 11));
         assert_eq!(first.segment.speaker, None);

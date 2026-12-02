@@ -134,7 +134,7 @@ export interface Platform {
   privacy: Origin[];
 }
 
-/** `crates/core/src/domain.rs` `SessionEvent`, `EventBody` (EVENT_SCHEMA 5). Only the fields the windows read. */
+/** `crates/core/src/domain.rs` `SessionEvent`, `EventBody` (EVENT_SCHEMA 6). Only the fields the windows read. */
 export type Origin = 'system' | 'microphone';
 export type Speaker = { kind: 'you' } | { kind: 'person'; number: number };
 interface Segment {
@@ -144,7 +144,7 @@ interface Segment {
 }
 export type EventBody =
   | { type: 'started'; data: unknown }
-  | { type: 'transcript'; data: { segment: Segment; language: string; text: string } }
+  | { type: 'transcript'; data: { segment: Segment; language: string | null; text: string } }
   | { type: 'translation'; data: { segment: Segment; text: string } }
   | { type: 'silent'; data: { origin: Origin; silent: boolean } }
   | { type: 'level'; data: { origin: Origin; level: number } }
@@ -162,7 +162,7 @@ export interface HistoryLine {
   /** Unix milliseconds. */
   at: number;
   speaker: Speaker | null;
-  language: string;
+  language: string | null;
   text: string;
   translation: string | null;
 }

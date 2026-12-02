@@ -24,7 +24,7 @@ pub struct Line {
     /// When the speech began, from the start of the session.
     pub at: Duration,
     pub speaker: Option<Speaker>,
-    pub language: String,
+    pub language: Option<String>,
     pub text: String,
     pub translation: Option<String>,
 }
@@ -190,7 +190,7 @@ mod tests {
     fn said(id: SegmentId, text: &str, is_final: bool) -> EventBody {
         EventBody::Transcript(Transcript {
             segment: segment(id, is_final, 1),
-            language: "en".into(),
+            language: Some("en".into()),
             text: text.into(),
         })
     }

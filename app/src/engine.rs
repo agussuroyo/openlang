@@ -113,9 +113,9 @@ impl EventSink for HeardLanguage {
     fn accept(&self, event: &SessionEvent) -> Result<()> {
         if let EventBody::Transcript(t) = &event.body
             && t.segment.is_final
-            && t.language != "und"
+            && let Some(language) = &t.language
         {
-            *lock(&self.0) = Some(t.language.clone());
+            *lock(&self.0) = Some(language.clone());
         }
         Ok(())
     }

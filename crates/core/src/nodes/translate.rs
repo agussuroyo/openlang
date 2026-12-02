@@ -15,7 +15,7 @@ use crate::{
     clauses::{Clauses, RECENT_SEGMENTS},
     domain::*,
     graph::{Emitter, Node, QueuePolicy},
-    language::{same_language, spaced},
+    language::{UNDETERMINED, same_language, spaced},
     ports::*,
     sync::lock,
 };
@@ -184,6 +184,11 @@ fn partial_interval(planned: Duration, online: bool) -> Duration {
     planned
 }
 
+/// The language `t` is in, as translators take it.
+fn source(t: &Transcript) -> &str {
+    t.language.as_deref().unwrap_or(UNDETERMINED)
+}
+
 fn translation(t: &Transcript, language: &str, text: String) -> Packet {
     Packet::Translation(Arc::new(Translation {
         segment: t.segment.clone(),
@@ -329,7 +334,7 @@ fn translate_partials(
             began_after,
         ));
         // Not reported: the final retries and reports it.
-        let translate = |clause: &str| chain.translate(clause, &t.language, None);
+        let translate = |clause: &str| chain.translate(clause, source(&t), None);
         let id = t.segment.id;
         let Ok(text) = clauses.translate_partial(id, &t.text, separator, translate) else {
             continue;
@@ -462,7 +467,7 @@ impl Node for TranslateNode {
         let (finals, last_call) = (&mut self.finals, &mut self.last_call);
         let mut translate = |text: &str| {
             let began = Instant::now();
-            let translated = finals.translate(text, &t.language, Some(out));
+            let translated = finals.translate(text, source(&t), Some(out));
             *last_call = began.elapsed();
             translated
         };
@@ -589,7 +594,7 @@ mod tests {
                 end: Duration::from_secs(1),
                 is_final: false,
             },
-            language: "en".into(),
+            language: Some("en".into()),
             text: "hello".into(),
         };
         graph.input().emit(Packet::Transcript(Arc::new(partial)));
@@ -630,7 +635,7 @@ mod tests {
                 end: Duration::from_secs(1),
                 is_final: true,
             },
-            language: "en".into(),
+            language: Some("en".into()),
             text: "hello there".into(),
         };
         let mut again = first.clone();

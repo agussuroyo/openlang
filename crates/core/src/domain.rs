@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 /// Bump when a serialized event changes shape, so stored history stays readable.
-pub const EVENT_SCHEMA: u32 = 5;
+pub const EVENT_SCHEMA: u32 = 6;
 
 macro_rules! id {
     ($name:ident) => {
@@ -110,7 +110,11 @@ pub const fn speech_samples(duration: Duration) -> usize {
 pub struct AudioChunk {
     pub format: AudioFormat,
     pub samples: Vec<f32>,
-    /// Offset from the start of the session.
+    /// Where the chunk begins, from the start of the session. The pump stamps it on the
+    /// session's one clock: when the audio arrived, less its length. Every stage that changes the
+    /// samples (the resampler, `EnhanceNode`, `VoiceNode`) counts on from the first chunk it got,
+    /// so after them it is that arrival plus the audio heard since. It falls behind real time when
+    /// samples are lost, the source reopens or the clocks drift, which `SeparateNode` allows for.
     pub at: Duration,
     pub segment: Option<SegmentId>,
     /// Chance this chunk is speech, from 0 to 1. The voice stage sends one `voice::FRAME` per
@@ -146,7 +150,8 @@ pub struct Segment {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Transcript {
     pub segment: Segment,
-    pub language: String,
+    /// `None` while Auto was asked for and the recognizer did not say which it heard.
+    pub language: Option<String>,
     pub text: String,
 }
 
