@@ -5,7 +5,7 @@ use openlang_core::{
     domain::Speakers,
     ports::{Descriptor, FieldKind, Options, SecretStore},
     registry::Registry,
-    session::{self, Choice, Plan},
+    session::{Choice, Plan},
 };
 use serde::{Deserialize, Serialize};
 
@@ -334,7 +334,6 @@ impl Settings {
             language_hint: self.heard_language.clone(),
             target_language: self.target_language.clone(),
             allow_network: self.allow_network,
-            partial_interval: session::PARTIAL_INTERVAL,
             speakers: self.speakers,
         })
     }

@@ -23,8 +23,8 @@ pub struct Choice {
     pub options: Options,
 }
 
-/// How often partials are translated, unless a plan asks otherwise.
-pub const PARTIAL_INTERVAL: Duration = Duration::from_millis(250);
+/// How often partials are translated.
+const PARTIAL_INTERVAL: Duration = Duration::from_millis(250);
 
 #[derive(Debug, Clone)]
 pub struct Plan {
@@ -37,7 +37,6 @@ pub struct Plan {
     pub language_hint: Option<String>,
     pub target_language: String,
     pub allow_network: bool,
-    pub partial_interval: Duration,
     pub speakers: Speakers,
 }
 
@@ -153,7 +152,6 @@ struct Speech {
     translators: Vec<(Arc<dyn Translator>, Job)>,
     detection: Option<Detection>,
     target_language: String,
-    partial_interval: Duration,
 }
 
 impl Speech {
@@ -171,7 +169,7 @@ impl Speech {
         let translate = TranslateNode::new(
             self.translators.clone(),
             self.target_language.clone(),
-            self.partial_interval,
+            PARTIAL_INTERVAL,
             lane,
         );
         let transcript = b.add_from(Box::new(stt), &[from])?;
@@ -313,7 +311,6 @@ impl Session {
                 hint: plan.language_hint.clone(),
             }),
             target_language: plan.target_language.clone(),
-            partial_interval: plan.partial_interval,
         };
         // One clock for all lanes keeps the conversation in order.
         let clock = Instant::now();

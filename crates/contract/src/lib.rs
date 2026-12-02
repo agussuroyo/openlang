@@ -15,7 +15,7 @@ use openlang_core::{
     ports::*,
     realtime::{self, AudioReader},
     registry::Registry,
-    session::{Choice, PARTIAL_INTERVAL, Plan, Session},
+    session::{Choice, Plan, Session},
     voice::level,
 };
 
@@ -468,7 +468,6 @@ fn play(engines: &Engines, job: &Job, samples: &[f32], stress: bool) -> (Instant
         language_hint,
         target_language: job.target.clone(),
         allow_network: false,
-        partial_interval: PARTIAL_INTERVAL,
         speakers: openlang_core::domain::Speakers::Off,
     };
     registry.stt.push(engines.stt.clone());
