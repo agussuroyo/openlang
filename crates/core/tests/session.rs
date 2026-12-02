@@ -328,11 +328,7 @@ fn final_words_are_delivered_before_the_session_ends() {
 #[test]
 fn partial_and_final_share_a_segment() {
     let rec = Arc::new(Recorder::default());
-    let s = Session::start(
-        &registry(),
-        &plan(&["stt"], &["good"]),
-        vec![rec.clone()])
-    .unwrap();
+    let s = Session::start(&registry(), &plan(&["stt"], &["good"]), vec![rec.clone()]).unwrap();
     // A final replaces its partial still waiting in the queue, so the partial must arrive first.
     let waited = Instant::now();
     while rec.transcripts().is_empty() && waited.elapsed() < Duration::from_secs(5) {
@@ -354,9 +350,7 @@ fn partial_and_final_share_a_segment() {
 #[test]
 fn falls_back_to_the_next_provider() {
     let rec = Arc::new(Recorder::default());
-    run(
-        plan(&["bad", "stt"], &["bad", "good"]),
-        vec![rec.clone()]);
+    run(plan(&["bad", "stt"], &["bad", "good"]), vec![rec.clone()]);
     assert_eq!(rec.finals()[0].text, "good:hello world");
     assert!(
         rec.events()
@@ -387,7 +381,8 @@ fn a_broken_history_sink_does_not_stop_captions() {
     let rec = Arc::new(Recorder::default());
     run(
         plan(&["stt"], &["good"]),
-        vec![Arc::new(Broken), rec.clone()]);
+        vec![Arc::new(Broken), rec.clone()],
+    );
     assert_eq!(rec.finals().len(), 1);
 }
 
@@ -478,9 +473,9 @@ impl Node for Speaker {
 fn incompatible_nodes_are_rejected() {
     let mut g = GraphBuilder::default();
     let root = g.root(Box::new(Voice)).unwrap();
-    let err = g.add(Box::new(Voice), &[root]);
+    let err = g.add_from(Box::new(Voice), &[root.into()]);
     assert!(matches!(err, Err(Error::Graph(_))));
-    g.add(Box::new(Speaker), &[root]).unwrap();
+    g.add_from(Box::new(Speaker), &[root.into()]).unwrap();
 }
 
 struct Panics;
@@ -516,7 +511,7 @@ fn a_panicking_node_is_reported_and_contained() {
             speech: None,
         })));
     }
-    graph.finish();
+    drop(graph);
     assert_eq!(*seen.lock().unwrap(), ["panics"]);
 }
 
@@ -598,7 +593,8 @@ fn nodes_started_before_one_that_fails_to_start_are_finished() {
     let (tx, finished) = mpsc::channel();
     let mut g = GraphBuilder::default();
     let root = g.root(Box::new(TellsFinish(tx))).unwrap();
-    g.add(Box::new(RefusesToStart), &[root]).unwrap();
+    g.add_from(Box::new(RefusesToStart), &[root.into()])
+        .unwrap();
     assert!(g.start(Arc::new(|_, _| {})).is_err());
     finished.recv_timeout(Duration::from_secs(1)).unwrap();
 }
@@ -645,8 +641,11 @@ fn recognize(speech: Speech, chunks: usize) -> (Vec<String>, Vec<Transcript>) {
     let mut g = GraphBuilder::default();
     let node = SttNode::new(vec![(stt, job())], None, Origin::System, Lane::A);
     let root = g.root(Box::new(node)).unwrap();
-    g.add(Box::new(Collect(tx, &[PacketKind::Transcript])), &[root])
-        .unwrap();
+    g.add_from(
+        Box::new(Collect(tx, &[PacketKind::Transcript])),
+        &[root.into()],
+    )
+    .unwrap();
     let graph = g
         .start(Arc::new(move |n, _| log.lock().unwrap().push(n.to_owned())))
         .unwrap();
@@ -658,7 +657,7 @@ fn recognize(speech: Speech, chunks: usize) -> (Vec<String>, Vec<Transcript>) {
             speech: None,
         })));
     }
-    graph.finish();
+    drop(graph);
     let transcripts = rx
         .try_iter()
         .filter_map(|(p, _)| match p {
@@ -730,8 +729,11 @@ fn a_final_does_not_hold_back_the_next_partial() {
         Lane::A,
     );
     let root = g.root(Box::new(node)).unwrap();
-    g.add(Box::new(Collect(tx, &[PacketKind::Translation])), &[root])
-        .unwrap();
+    g.add_from(
+        Box::new(Collect(tx, &[PacketKind::Translation])),
+        &[root.into()],
+    )
+    .unwrap();
     let graph = g.start(Arc::new(|_, _| {})).unwrap();
     let t = Instant::now();
     graph.input().emit(transcript("one", true));
@@ -741,7 +743,7 @@ fn a_final_does_not_hold_back_the_next_partial() {
         .collect();
     assert_eq!(got.len(), 2);
     assert!(got[1].1.duration_since(t) < Duration::from_secs(1));
-    graph.finish();
+    drop(graph);
 }
 
 /// Holds unfinished speech, any text ending in "...", until the test lets it go.
@@ -820,8 +822,11 @@ fn translating(
     let mut g = GraphBuilder::default();
     let node = TranslateNode::new(chain, "id".into(), partial_interval, Lane::A);
     let root = g.root(Box::new(node)).unwrap();
-    g.add(Box::new(Collect(tx, &[PacketKind::Translation])), &[root])
-        .unwrap();
+    g.add_from(
+        Box::new(Collect(tx, &[PacketKind::Translation])),
+        &[root.into()],
+    )
+    .unwrap();
     (g.start(Arc::new(|_, _| {})).unwrap(), rx)
 }
 
@@ -834,7 +839,7 @@ fn a_final_is_not_held_back_by_a_slow_partial() {
     // Comes while the partial is still held.
     assert_eq!(next_translation(&h.out), "slow:two");
     drop(h.release);
-    h.graph.finish();
+    drop(h.graph);
 }
 
 #[test]
@@ -849,7 +854,7 @@ fn a_late_partial_never_replaces_its_final() {
     // Partials are translated in order, so this one comes after the late one was dropped.
     h.graph.input().emit(transcript("three", false));
     assert_eq!(next_translation(&h.out), "slow:three");
-    h.graph.finish();
+    drop(h.graph);
 }
 
 /// Answers at once, and remembers every text it was asked.
@@ -897,7 +902,7 @@ fn a_fast_translator_translates_a_final_whole_once_it_is_known_to_be_fast() {
     // Its speed is not known yet: the final reuses the clause its partial translated.
     assert_eq!(say("Hello, th", "Hello, there"), ["there"]);
     assert_eq!(say("Bye, no", "Bye, now"), ["Bye, now"]);
-    graph.finish();
+    drop(graph);
 }
 
 #[test]
@@ -944,7 +949,7 @@ fn the_preferred_translator_answers_again_once_its_model_arrived() {
     assert_eq!(said("one"), "cloud:one");
     *arrived.lock().unwrap() = true;
     assert_eq!(said("two"), "local:two");
-    graph.finish();
+    drop(graph);
 }
 
 /// Waits for the user to install something, and counts how often it is asked.
@@ -976,7 +981,7 @@ fn a_translator_waiting_for_the_user_is_not_asked_every_sentence() {
     let asked = *opens.lock().unwrap();
     assert_eq!(said_finally(&graph, &rx, "two"), "cloud:two");
     assert_eq!(*opens.lock().unwrap(), asked);
-    graph.finish();
+    drop(graph);
 }
 
 /// Says `text` as a final and waits for its translation.
@@ -1023,7 +1028,7 @@ fn a_fallback_stays_open_while_the_preferred_model_downloads() {
         assert_eq!(said_finally(&graph, &rx, text), format!("cloud:{text}"));
     }
     assert_eq!(*opens.lock().unwrap(), 1);
-    graph.finish();
+    drop(graph);
 }
 
 #[test]
@@ -1049,7 +1054,7 @@ fn an_online_fallback_for_partials_slows_the_next_partials() {
     said("one");
     said("one two");
     assert!(said("one two three") >= Duration::from_secs(1));
-    graph.finish();
+    drop(graph);
 }
 
 /// Says every frame is 80 % speech, one frame late. Fails to open, or to hear once it heard
@@ -1109,7 +1114,7 @@ fn run_audio(node: Box<dyn Node>, audio: &[f32]) -> (Vec<String>, Vec<AudioChunk
     let (tx, rx) = mpsc::channel();
     let mut g = GraphBuilder::default();
     let root = g.root(node).unwrap();
-    g.add(Box::new(Collect(tx, &[PacketKind::Audio])), &[root])
+    g.add_from(Box::new(Collect(tx, &[PacketKind::Audio])), &[root.into()])
         .unwrap();
     let graph = g
         .start(Arc::new(move |n, _| log.lock().unwrap().push(n.to_owned())))
@@ -1122,7 +1127,7 @@ fn run_audio(node: Box<dyn Node>, audio: &[f32]) -> (Vec<String>, Vec<AudioChunk
             speech: None,
         })));
     }
-    graph.finish();
+    drop(graph);
     let chunks = rx
         .try_iter()
         .filter_map(|(p, _)| match p {

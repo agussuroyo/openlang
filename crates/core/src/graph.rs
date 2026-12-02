@@ -24,7 +24,7 @@ pub trait Node: Send {
     fn emits(&self) -> &'static [PacketKind];
 
     fn queue(&self) -> QueuePolicy {
-        QueuePolicy::Block(256)
+        QueuePolicy::Block
     }
 
     /// The emitter may be cloned and used from any thread until `finish` returns.
@@ -43,11 +43,14 @@ pub trait Node: Send {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QueuePolicy {
-    /// Slows the producer down when full. Nothing is lost.
-    Block(usize),
+    /// Slows the producer down once `BLOCK_CAPACITY` packets wait. Nothing is lost.
+    Block,
     /// A newer partial replaces the queued partial of the same segment. Finals are never lost.
     Coalesce,
 }
+
+/// Packets a `Block` queue holds before its producer waits.
+const BLOCK_CAPACITY: usize = 256;
 
 pub type Reporter = Arc<dyn Fn(&str, Error) + Send + Sync>;
 
@@ -58,6 +61,8 @@ struct QueueState {
 
 struct Queue {
     policy: QueuePolicy,
+    /// Packets a `Block` queue holds before its producer waits.
+    capacity: usize,
     state: Mutex<QueueState>,
     changed: Condvar,
     cancelled: Arc<AtomicBool>,
@@ -67,6 +72,7 @@ impl Queue {
     fn new(policy: QueuePolicy, open_inputs: usize, cancelled: Arc<AtomicBool>) -> Arc<Self> {
         Arc::new(Self {
             policy,
+            capacity: BLOCK_CAPACITY,
             state: Mutex::new(QueueState {
                 items: VecDeque::new(),
                 open_inputs,
@@ -79,8 +85,8 @@ impl Queue {
     fn push(&self, packet: Packet) {
         let mut s = lock(&self.state);
         match self.policy {
-            QueuePolicy::Block(capacity) => {
-                while s.items.len() >= capacity && !self.cancelled.load(SeqCst) {
+            QueuePolicy::Block => {
+                while s.items.len() >= self.capacity && !self.cancelled.load(SeqCst) {
                     s = self.changed.wait(s).unwrap_or_else(PoisonError::into_inner);
                 }
             }
@@ -168,12 +174,22 @@ pub(crate) struct Probe(Vec<Arc<Queue>>);
 #[cfg(test)]
 impl Probe {
     pub(crate) fn new(outputs: usize, reporter: Reporter) -> (Self, Emitter) {
+        // Nobody takes from these queues until the test does, so they never fill.
         let queues: Vec<Arc<Queue>> = (0..outputs)
-            .map(|_| Queue::new(QueuePolicy::Block(usize::MAX), 1, Arc::default()))
+            .map(|_| {
+                let mut queue = Queue::new(QueuePolicy::Block, 1, Arc::default());
+                Arc::get_mut(&mut queue).expect("just made").capacity = usize::MAX;
+                queue
+            })
             .collect();
         let targets = queues.iter().enumerate().map(|(output, queue)| Target {
             output,
-            accepts: PacketKind::ALL,
+            accepts: &[
+                PacketKind::Audio,
+                PacketKind::Talkers,
+                PacketKind::Transcript,
+                PacketKind::Translation,
+            ],
             queue: queue.clone(),
         });
         let out = Emitter {
@@ -224,12 +240,6 @@ pub struct GraphBuilder {
 }
 
 impl GraphBuilder {
-    /// Adds a node fed by the first output of `from`.
-    pub fn add(&mut self, node: Box<dyn Node>, from: &[NodeId]) -> Result<NodeId> {
-        let ports: Vec<Port> = from.iter().map(|&id| id.into()).collect();
-        self.add_from(node, &ports)
-    }
-
     /// Adds a node fed by `from`. Because inputs must already exist, the graph cannot have cycles.
     pub fn add_from(&mut self, node: Box<dyn Node>, from: &[Port]) -> Result<NodeId> {
         if from.is_empty() {
@@ -387,13 +397,9 @@ impl Graph {
         self.input.clone()
     }
 
-    /// Lets every queued packet and every final segment through, then stops.
-    pub fn finish(mut self) {
-        self.close();
-    }
-
-    /// Like `finish`, but a node that has not returned by `deadline` is left behind and its
-    /// output discarded. Returns the names of the nodes left behind.
+    /// Lets every queued packet and every final segment through, then stops; dropping the graph
+    /// does the same without a deadline. A node that has not returned by `deadline` is left
+    /// behind and its output discarded. Returns the names of the nodes left behind.
     pub fn finish_by(mut self, deadline: Instant) -> Vec<String> {
         self.closed = true;
         self.input.close();

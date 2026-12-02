@@ -596,7 +596,7 @@ mod tests {
         while lock(&reports).is_empty() && waited.elapsed() < Duration::from_secs(5) {
             std::thread::sleep(Duration::from_millis(10));
         }
-        graph.finish();
+        drop(graph);
         let error = Error::Graph("partial translation panicked".into());
         assert_eq!(*lock(&reports), [("translate".to_owned(), error)]);
     }
@@ -638,7 +638,7 @@ mod tests {
         for t in [&first, &again] {
             graph.input().emit(Packet::Transcript(Arc::new(t.clone())));
         }
-        graph.finish();
+        drop(graph);
         let got = lock(&got);
         assert_eq!(calls.load(Relaxed), 1);
         assert_eq!(got.len(), 2, "{got:?}");

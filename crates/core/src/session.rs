@@ -173,11 +173,11 @@ impl Speech {
             lane,
         );
         let transcript = b.add_from(Box::new(stt), &[from])?;
-        let translation = b.add(Box::new(translate), &[transcript])?;
+        let translation = b.add_from(Box::new(translate), &[transcript.into()])?;
         for sink in sinks {
-            b.add(
+            b.add_from(
                 Box::new(SinkNode::new(sink.clone(), session)),
-                &[transcript, translation],
+                &[transcript.into(), translation.into()],
             )?;
         }
         Ok(())
@@ -214,19 +214,19 @@ fn speech_lanes(
     let Some(stage) = stage else {
         return Ok((voice.into(), None));
     };
-    let speakers = b.add(
+    let speakers = b.add_from(
         Box::new(SpeakerNode::new(
             stage.overlap.clone(),
             stage.embedder.clone(),
         )),
-        &[voice],
+        &[voice.into()],
     )?;
     let Some(separator) = stage.separator else {
         return Ok((speakers.into(), None));
     };
-    let separate = b.add(
+    let separate = b.add_from(
         Box::new(SeparateNode::new(separator.clone(), detector)),
-        &[speakers],
+        &[speakers.into()],
     )?;
     Ok((
         separate.output(Lane::A.output()),
@@ -260,11 +260,7 @@ fn broadcast(sinks: &[Arc<dyn EventSink>], session: SessionId, body: EventBody) 
 }
 
 impl Session {
-    pub fn start(
-        registry: &Registry,
-        plan: &Plan,
-        sinks: Vec<Arc<dyn EventSink>>,
-    ) -> Result<Self> {
+    pub fn start(registry: &Registry, plan: &Plan, sinks: Vec<Arc<dyn EventSink>>) -> Result<Self> {
         if plan.sources.is_empty() {
             return Err(Error::Config("no audio source selected".into()));
         }
@@ -344,17 +340,21 @@ impl Session {
                 let raw = b.root(Box::new(TransformNode::new(
                     resampler.create(enhancer.format()),
                 )))?;
-                let lifted = b.add(Box::new(EnhanceNode::new(enhancer.clone())), &[raw])?;
-                b.add(
+                let lifted =
+                    b.add_from(Box::new(EnhanceNode::new(enhancer.clone())), &[raw.into()])?;
+                b.add_from(
                     Box::new(TransformNode::new(resampler.create(AudioFormat::SPEECH))),
-                    &[lifted],
+                    &[lifted.into()],
                 )?
             }
             None => b.root(Box::new(TransformNode::new(
                 resampler.create(AudioFormat::SPEECH),
             )))?,
         };
-        let voice = b.add(Box::new(VoiceNode::new(registry.voice.clone())), &[audio])?;
+        let voice = b.add_from(
+            Box::new(VoiceNode::new(registry.voice.clone())),
+            &[audio.into()],
+        )?;
         let stage = speaker_stage(registry, plan, origin);
         let (a, second) = speech_lanes(&mut b, stage, voice, registry.voice.clone())?;
         speech.lane(&mut b, a, Lane::A, origin, &self.sinks, self.id)?;
