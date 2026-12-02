@@ -88,13 +88,18 @@ impl Client {
         let mut reply = request.send(body).map_err(failed)?;
         let status = reply.status();
         let text = reply.body_mut().read_to_string().map_err(failed)?;
-        let value: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        let value = serde_json::from_str::<Value>(&text);
         if !status.is_success() {
-            let detail = value["error"]["message"].as_str().unwrap_or_default();
+            // A refusal without JSON still says its status.
+            let detail = value
+                .as_ref()
+                .ok()
+                .and_then(|v| v["error"]["message"].as_str());
             return Err(Error::Provider(format!(
-                "the server answered {status} {detail}"
+                "the server answered {status} {}",
+                detail.unwrap_or_default()
             )));
         }
-        Ok(value)
+        value.map_err(|e| Error::Provider(format!("the server's answer is not JSON: {e}")))
     }
 }
