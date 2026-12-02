@@ -78,6 +78,8 @@ impl Download {
         }
         let _owner = Owner::take(path, progress)?;
         let part = part_of(path);
+        // A part that cannot be removed here goes later, once stale (`remove_stale_parts`), so
+        // these removals are not reported.
         if path.is_file() {
             let _ = fs::remove_file(&part);
             return Ok(());
@@ -153,6 +155,7 @@ impl Download {
             Ok(_) => Err(failed("the file does not match its checksum")),
             Err(e) => Err(e),
         };
+        // Left behind on failure, it goes later, once stale (`remove_stale_parts`).
         let _ = fs::remove_file(part_path);
         if let Some(unpacked) = unpacked {
             let _ = fs::remove_file(unpacked);

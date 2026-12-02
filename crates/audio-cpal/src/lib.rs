@@ -222,6 +222,7 @@ mod follow {
             self.stop.store(true, Relaxed);
             if let Some(thread) = self.thread.take() {
                 thread.thread().unpark();
+                // The capture is closing; a watcher that panicked has nothing left to follow.
                 let _ = thread.join();
             }
         }

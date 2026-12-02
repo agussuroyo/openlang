@@ -202,6 +202,7 @@ pub mod speech {
 
     impl Drop for Session {
         fn drop(&mut self) {
+            // Dropped without `finish`: nobody waits for its last words or its error.
             let _ = self.finish();
         }
     }

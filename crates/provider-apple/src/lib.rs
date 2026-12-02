@@ -249,6 +249,7 @@ struct Translation {
 impl TranslatorSession for Translation {
     fn translate(&mut self, text: &str, source: &str) -> Result<String> {
         if let Some(warm) = self.warm.take() {
+            // A warm-up that panicked leaves no session; one is opened below.
             self.session = warm.join().ok();
         }
         if self.source != source {
