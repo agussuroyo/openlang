@@ -380,16 +380,7 @@ impl Session {
         clock: Instant,
     ) -> Result<Pipeline> {
         let (sinks, id) = (self.sinks.clone(), self.id);
-        let reporter: Reporter = Arc::new(move |node, error| {
-            broadcast(
-                &sinks,
-                id,
-                EventBody::Failed {
-                    node: node.into(),
-                    error,
-                },
-            );
-        });
+        let reporter: Reporter = Arc::new(move |body| broadcast(&sinks, id, body));
         let opened = source.open()?;
         let graph = builder.start(reporter)?;
         let pump = Pump {

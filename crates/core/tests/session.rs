@@ -11,7 +11,7 @@ use std::{
 use openlang_core::{
     Error, Result,
     domain::*,
-    graph::{Emitter, Graph, GraphBuilder, Node},
+    graph::{Emitter, Graph, GraphBuilder, Node, Reporter},
     nodes::{EnhanceNode, Lane, SttNode, TranslateNode, VoiceNode},
     ports::*,
     realtime::{self, AudioReader},
@@ -484,6 +484,14 @@ fn incompatible_nodes_are_rejected() {
     g.add_from(Box::new(Speaker), &[root.into()]).unwrap();
 }
 
+/// The node a `Failed` event names.
+fn failed_node(body: EventBody) -> Option<String> {
+    match body {
+        EventBody::Failed { node, .. } => Some(node),
+        _ => None,
+    }
+}
+
 struct Panics;
 impl Node for Panics {
     fn name(&self) -> String {
@@ -507,7 +515,9 @@ fn a_panicking_node_is_reported_and_contained() {
     let mut g = GraphBuilder::default();
     g.root(Box::new(Panics)).unwrap();
     let graph = g
-        .start(Arc::new(move |n, _| log.lock().unwrap().push(n.to_owned())))
+        .start(Arc::new(move |body| {
+            log.lock().unwrap().extend(failed_node(body))
+        }))
         .unwrap();
     for _ in 0..300 {
         graph.input().emit(Packet::Audio(Arc::new(AudioChunk {
@@ -545,7 +555,7 @@ impl Node for Stuck {
 fn a_stuck_provider_cannot_block_stop() {
     let mut g = GraphBuilder::default();
     g.root(Box::new(Stuck)).unwrap();
-    let graph = g.start(Arc::new(|_, _| {})).unwrap();
+    let graph = g.start(Arc::new(|_| {})).unwrap();
     let t = Instant::now();
     assert_eq!(
         graph.finish_by(Instant::now() + Duration::from_millis(200)),
@@ -601,7 +611,7 @@ fn nodes_started_before_one_that_fails_to_start_are_finished() {
     let root = g.root(Box::new(TellsFinish(tx))).unwrap();
     g.add_from(Box::new(RefusesToStart), &[root.into()])
         .unwrap();
-    assert!(g.start(Arc::new(|_, _| {})).is_err());
+    assert!(g.start(Arc::new(|_| {})).is_err());
     finished.recv_timeout(Duration::from_secs(1)).unwrap();
 }
 
@@ -653,7 +663,9 @@ fn recognize(speech: Speech, chunks: usize) -> (Vec<String>, Vec<Transcript>) {
     )
     .unwrap();
     let graph = g
-        .start(Arc::new(move |n, _| log.lock().unwrap().push(n.to_owned())))
+        .start(Arc::new(move |body| {
+            log.lock().unwrap().extend(failed_node(body))
+        }))
         .unwrap();
     for _ in 0..chunks {
         graph.input().emit(Packet::Audio(Arc::new(AudioChunk {
@@ -740,7 +752,7 @@ fn a_final_does_not_hold_back_the_next_partial() {
         &[root.into()],
     )
     .unwrap();
-    let graph = g.start(Arc::new(|_, _| {})).unwrap();
+    let graph = g.start(Arc::new(|_| {})).unwrap();
     let t = Instant::now();
     graph.input().emit(transcript("one", true));
     graph.input().emit(transcript("two", false));
@@ -824,6 +836,15 @@ fn translating(
     chain: Vec<(Arc<dyn Translator>, Job)>,
     partial_interval: Duration,
 ) -> (Graph, mpsc::Receiver<(Packet, Instant)>) {
+    translating_told(chain, partial_interval, Arc::new(|_| {}))
+}
+
+/// Like `translating`, with what the node tells going to `told`.
+fn translating_told(
+    chain: Vec<(Arc<dyn Translator>, Job)>,
+    partial_interval: Duration,
+    told: Reporter,
+) -> (Graph, mpsc::Receiver<(Packet, Instant)>) {
     let (tx, rx) = mpsc::channel();
     let mut g = GraphBuilder::default();
     let node = TranslateNode::new(chain, "id".into(), partial_interval, Lane::A);
@@ -833,7 +854,7 @@ fn translating(
         &[root.into()],
     )
     .unwrap();
-    (g.start(Arc::new(|_, _| {})).unwrap(), rx)
+    (g.start(told).unwrap(), rx)
 }
 
 #[test]
@@ -895,7 +916,7 @@ fn a_fast_translator_translates_a_final_whole_once_it_is_known_to_be_fast() {
     let mut g = GraphBuilder::default();
     let node = TranslateNode::new(vec![(fast, job())], "id".into(), Duration::ZERO, Lane::A);
     g.root(Box::new(node)).unwrap();
-    let graph = g.start(Arc::new(|_, _| {})).unwrap();
+    let graph = g.start(Arc::new(|_| {})).unwrap();
     let say = |partial: &str, end: &str| {
         let id = SegmentId::new();
         graph.input().emit(transcript_of(id, partial, false));
@@ -956,6 +977,46 @@ fn the_preferred_translator_answers_again_once_its_model_arrived() {
     *arrived.lock().unwrap() = true;
     assert_eq!(said("two"), "local:two");
     drop(graph);
+}
+
+#[test]
+fn a_translator_tells_once_that_its_missing_model_arrived() {
+    let arrived = Arc::new(Mutex::new(false));
+    let local: Arc<dyn Translator> = Arc::new(Downloading {
+        base: Base {
+            d: descriptor("local"),
+            location: Location::OnDevice,
+        },
+        arrived: arrived.clone(),
+    });
+    let cloud = registry().translator("cloud").unwrap().clone();
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let log = told.clone();
+    let (graph, rx) = translating_told(
+        vec![(local, job()), (cloud, job())],
+        Duration::ZERO,
+        Arc::new(move |body| log.lock().unwrap().push(body)),
+    );
+    let said = |text: &str| said_finally(&graph, &rx, text);
+    said("one");
+    *arrived.lock().unwrap() = true;
+    said("two");
+    said("three");
+    drop(graph);
+    let told = told.lock().unwrap();
+    assert!(
+        matches!(
+            &told[..],
+            [
+                EventBody::Failed {
+                    error: Error::ModelMissing(_),
+                    ..
+                },
+                EventBody::Arrived { .. }
+            ]
+        ),
+        "{told:?}"
+    );
 }
 
 /// Waits for the user to install something, and counts how often it is asked.
@@ -1123,7 +1184,9 @@ fn run_audio(node: Box<dyn Node>, audio: &[f32]) -> (Vec<String>, Vec<AudioChunk
     g.add_from(Box::new(Collect(tx, &[PacketKind::Audio])), &[root.into()])
         .unwrap();
     let graph = g
-        .start(Arc::new(move |n, _| log.lock().unwrap().push(n.to_owned())))
+        .start(Arc::new(move |body| {
+            log.lock().unwrap().extend(failed_node(body))
+        }))
         .unwrap();
     for (i, part) in audio.chunks(700).enumerate() {
         graph.input().emit(Packet::Audio(Arc::new(AudioChunk {

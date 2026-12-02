@@ -678,7 +678,7 @@ mod tests {
         let clock = Clock::manual();
         let models = Arc::new(models(&clock));
         let mut node = SpeakerNode::timed(models.clone(), models, clock.clone());
-        let (probe, out) = Probe::new(1, Arc::new(|_, _| {}));
+        let (probe, out) = Probe::new(1, Arc::new(|_| {}));
         node.start(out).unwrap();
         (node, clock, probe)
     }

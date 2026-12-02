@@ -1302,7 +1302,7 @@ mod tests {
             let (reported, now) = (reports.clone(), clock.clone());
             let (probe, out) = Probe::new(
                 2,
-                Arc::new(move |_: &str, _| reported.lock().unwrap().push(now.now() - began)),
+                Arc::new(move |_| reported.lock().unwrap().push(now.now() - began)),
             );
             let (probe, lanes) = (Arc::new(probe), Lanes::default());
             let (seen, heard) = (probe.clone(), lanes.clone());

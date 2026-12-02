@@ -14,7 +14,6 @@ import { innerWidth, shape, type Shape, type View } from './shape';
 const SETTLE = 700; // ms the window keeps its larger size while the island shrinks
 const COLLAPSE = 5000; // ms the panel stays open
 const PROMPT_HINT = 5000; // ms before "Starting" points at the macOS dialog
-const FETCH_QUIET = 8000; // ms without model_missing that means the model arrived
 
 /** Runs a command on a press; a failure shows on the island. */
 type Run = (command: () => Promise<unknown>) => () => void;
@@ -45,7 +44,7 @@ export function Island() {
   const [download, setDownload] = useState<Download | null>(null);
   const [slowStart, setSlowStart] = useState(false);
   const [startedAt, setStartedAt] = useState(0);
-  const timers = useRef({ collapse: 0, fetching: 0 });
+  const timers = useRef({ collapse: 0 });
   const listening = useRef(false);
 
   useDrag('island');
@@ -91,7 +90,6 @@ export function Island() {
     const t = timers.current;
     return () => {
       clearTimeout(t.collapse);
-      clearTimeout(t.fetching);
     };
   }, []);
 
@@ -159,13 +157,10 @@ export function Island() {
       setNote(body.data.silent ? 'silent' : 'listening');
     } else if (body.type === 'failed' && body.data.error.code === 'model_missing') {
       // A newly heard language fetches its model while captions go on. Each sentence reports it
-      // again until the model is there, so a quiet while means it arrived. It is never an error.
-      if (!live) return;
-      setNote('fetching');
-      clearTimeout(timers.current.fetching);
-      timers.current.fetching = setTimeout(() => {
-        setNote('listening');
-      }, FETCH_QUIET);
+      // again until the model is there, which `arrived` tells. It is never an error.
+      if (live) setNote('fetching');
+    } else if (body.type === 'arrived') {
+      setNote((n) => (n === 'fetching' ? 'listening' : n));
     } else if (body.type === 'failed') {
       fail(body.data.error);
     }

@@ -31,6 +31,8 @@ struct TranslatorChain {
     retry_preferred_at: Instant,
     /// The translator that answered last is online. Shared with the twin, whichever answers.
     online: Arc<AtomicBool>,
+    /// Translators that reported their model missing and have not answered since.
+    missing: Vec<usize>,
 }
 
 /// The first translator of the chain.
@@ -60,6 +62,7 @@ impl TranslatorChain {
             session: None,
             retry_preferred_at: Instant::now(),
             online,
+            missing: Vec::new(),
         }
     }
 
@@ -135,9 +138,20 @@ impl TranslatorChain {
     ) -> Result<String> {
         let translated = self.translate_with(provider, text, source);
         match &translated {
-            Ok(_) => self.online.store(self.is_online(provider), Relaxed),
+            Ok(_) => {
+                self.online.store(self.is_online(provider), Relaxed);
+                if let Some(out) = report
+                    && let Some(at) = self.missing.iter().position(|&p| p == provider)
+                {
+                    self.missing.swap_remove(at);
+                    out.arrived();
+                }
+            }
             Err(e) => {
                 if let Some(out) = report {
+                    if matches!(e, Error::ModelMissing(_)) && !self.missing.contains(&provider) {
+                        self.missing.push(provider);
+                    }
                     out.report(e.clone());
                 }
             }
@@ -575,8 +589,10 @@ mod tests {
         let reports = Arc::new(Mutex::new(Vec::new()));
         let log = reports.clone();
         let graph = graph
-            .start(Arc::new(move |node, error| {
-                lock(&log).push((node.to_owned(), error));
+            .start(Arc::new(move |body| {
+                if let EventBody::Failed { node, error } = body {
+                    lock(&log).push((node, error));
+                }
             }))
             .unwrap();
         let partial = Transcript {
@@ -619,7 +635,7 @@ mod tests {
         graph
             .add_from(Box::new(sink), &[translate.output(0)])
             .unwrap();
-        let graph = graph.start(Arc::new(|_, _| {})).unwrap();
+        let graph = graph.start(Arc::new(|_| {})).unwrap();
         let first = Transcript {
             segment: Segment {
                 id: SegmentId::new(),

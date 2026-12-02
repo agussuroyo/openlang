@@ -19,7 +19,7 @@ export type DownloadTarget = "start" | "speakers";
 
 export type Edge = "start" | "middle" | "end";
 
-export type EventBody = { "type": "started", "data": SessionInfo } | { "type": "transcript", "data": Transcript } | { "type": "translation", "data": Translation } | { "type": "silent", "data": { origin: Origin, silent: boolean, } } | { "type": "level", "data": { origin: Origin, level: number, } } | { "type": "overrun", "data": { origin: Origin, lost_samples: number, } } | { "type": "failed", "data": { node: string, error: AppError, } } | { "type": "ended", "data": { ended_at_unix_ms: number, } };
+export type EventBody = { "type": "started", "data": SessionInfo } | { "type": "transcript", "data": Transcript } | { "type": "translation", "data": Translation } | { "type": "silent", "data": { origin: Origin, silent: boolean, } } | { "type": "level", "data": { origin: Origin, level: number, } } | { "type": "overrun", "data": { origin: Origin, lost_samples: number, } } | { "type": "failed", "data": { node: string, error: AppError, } } | { "type": "arrived", "data": { node: string, } } | { "type": "ended", "data": { ended_at_unix_ms: number, } };
 
 /**
  * One setting a provider needs. The settings screen is drawn from these.

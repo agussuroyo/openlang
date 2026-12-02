@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 /// Bump when a serialized event changes shape, so stored history stays readable.
-pub const EVENT_SCHEMA: u32 = 6;
+pub const EVENT_SCHEMA: u32 = 7;
 
 macro_rules! id {
     ($name:ident) => {
@@ -265,6 +265,11 @@ pub enum EventBody {
     Failed {
         node: String,
         error: crate::Error,
+    },
+    /// A model `node` reported missing (`Failed` with `ModelMissing`) is there now, such as a
+    /// translation model that downloaded for a newly heard language.
+    Arrived {
+        node: String,
     },
     /// Sent after every final segment has been delivered.
     Ended {

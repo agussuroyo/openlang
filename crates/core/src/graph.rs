@@ -14,7 +14,7 @@ use std::{
 
 use crate::{
     Error, Result,
-    domain::{Packet, PacketKind},
+    domain::{EventBody, Packet, PacketKind},
     sync::lock,
 };
 
@@ -52,7 +52,8 @@ pub enum QueuePolicy {
 /// Packets a `Block` queue holds before its producer waits.
 const BLOCK_CAPACITY: usize = 256;
 
-pub type Reporter = Arc<dyn Fn(&str, Error) + Send + Sync>;
+/// Hears what nodes tell the session: a `Failed` or an `Arrived` event.
+pub type Reporter = Arc<dyn Fn(EventBody) + Send + Sync>;
 
 struct QueueState {
     items: VecDeque<Packet>,
@@ -156,7 +157,17 @@ impl Emitter {
     }
 
     pub fn report(&self, error: Error) {
-        (self.reporter)(&self.name, error);
+        (self.reporter)(EventBody::Failed {
+            node: self.name.to_string(),
+            error,
+        });
+    }
+
+    /// Tells that a model this node reported missing is there now.
+    pub fn arrived(&self) {
+        (self.reporter)(EventBody::Arrived {
+            node: self.name.to_string(),
+        });
     }
 
     fn close(&self) {
