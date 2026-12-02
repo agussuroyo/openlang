@@ -1,5 +1,7 @@
 //! What every provider must do, checked the same way for all of them. Used by tests only.
 
+mod settle;
+
 use std::{
     path::PathBuf,
     sync::{
@@ -299,6 +301,7 @@ pub fn budget(millis: u64) -> Duration {
 pub struct Latency {
     pub count: usize,
     pub median: Duration,
+    pub p90: Duration,
     pub max: Duration,
 }
 
@@ -309,6 +312,7 @@ impl Latency {
         Self {
             count: late.len(),
             median: late[late.len() / 2],
+            p90: late[late.len() * 9 / 10],
             max: late[late.len() - 1],
         }
     }
@@ -334,6 +338,11 @@ pub struct Report {
     pub longest_wait: Duration,
     /// Share of each turn's words found in the final transcripts.
     pub recall: Vec<f32>,
+    /// For each word of the caption's original line, from when it was first shown to when it
+    /// stopped being dimmed: two revisions in a row agreed on it, or it became final.
+    pub unsettled_original: Latency,
+    /// The same for the translation's line.
+    pub unsettled_translation: Latency,
 }
 
 /// What runs a session: the recognizer, the translator, Auto language and voice detection.
@@ -635,7 +644,13 @@ pub fn latency(engines: &Engines, job: &Job, talk: &Talk, stress: bool) -> Repor
         .map(|a| a.text.clone())
         .collect();
     let recall = recall(talk, &finals);
+    let mut caption = settle::Caption::default();
+    for a in &arrivals {
+        caption.arrive(&a.segment, usize::from(a.translated), &a.text, a.at);
+    }
     Report {
+        unsettled_original: Latency::of(caption.unsettled(0)),
+        unsettled_translation: Latency::of(caption.unsettled(1)),
         first_original: first(false),
         first_text: first(true),
         transcript: after_speech(false),

@@ -17,6 +17,13 @@ const MONOLOGUE: &str = "Listeners, imagine a friend asks, would you rather have
      way. [[slnc 900]] Last weekend we had Saturday afternoon free, so we talked about it over \
      breakfast, and in the end we chose the park, because the weather was perfect.";
 
+/// About 20 s told without a pause, as a narrator in a film: no pause ends a sentence.
+const NARRATION: &str = "The old lighthouse stood at the edge of the cliff for more than a \
+     hundred years and every night its keeper climbed the stairs to light the lamp. Ships far out \
+     at sea watched for the beam and knew the rocks were near. One winter a storm broke the \
+     great window and the keeper carried a lantern up the stairs himself so the light would \
+     never go out.";
+
 /// Who says what, how long after the one before (negative: over their last words), and how
 /// loud against the others.
 const CONVERSATION: &[(&str, &str, i64, f32)] = &[
@@ -82,6 +89,10 @@ fn bilingual() -> Talk {
         })
 }
 
+fn narration() -> Talk {
+    Talk::default().turn(&contract::speak("Samantha", NARRATION), NARRATION, 0, 0.0)
+}
+
 fn monologue() -> Talk {
     Talk::default().turn(&contract::speak("Samantha", MONOLOGUE), MONOLOGUE, 0, 0.0)
 }
@@ -132,47 +143,54 @@ impl<'a> Case<'a> {
         }
     }
 
-    fn check(self, job: &Job) {
+    /// What this case missed, after printing what it measured.
+    fn check(self, job: &Job) -> Vec<String> {
         let Self { name, .. } = self;
         let report = contract::latency(self.engines, job, &self.talk, self.stress);
         println!("{name}: {report:#?}");
+        let mut missed = Vec::new();
+        let mut want = |ok: bool, what: String| {
+            if !ok {
+                missed.push(format!("{name}: {what}"));
+            }
+        };
         let gap = report
             .translation
             .median
             .saturating_sub(report.transcript.median);
-        assert!(
+        want(
             gap < contract::budget(600),
-            "{name}: translation adds {gap:?}"
+            format!("translation adds {gap:?}"),
         );
-        assert!(
+        want(
             report.partial_lag.median < contract::budget(600),
-            "{name}: partials lag {:?}",
-            report.partial_lag.median
+            format!("partials lag {:?}", report.partial_lag.median),
         );
         for first in [&report.first_original, &report.first_text] {
-            assert!(
+            want(
                 first.max < contract::budget(self.first_text),
-                "{name}: a sentence's first words took {:?}",
-                first.max
+                format!("a sentence's first words took {:?}", first.max),
             );
         }
         // Captions hide after 6 s without news; while anyone talks they must keep coming.
-        assert!(
+        want(
             report.longest_wait < contract::budget(2000),
-            "{name}: nothing new for {:?}",
-            report.longest_wait
+            format!("nothing new for {:?}", report.longest_wait),
         );
-        assert!(
+        want(
             report.translation.max < contract::budget(2000),
-            "{name}: a sentence waited {:?} after its end",
-            report.translation.max
+            format!(
+                "a sentence waited {:?} after its end",
+                report.translation.max
+            ),
         );
         for (turn, (heard, needed)) in report.recall.iter().zip(&self.recall).enumerate() {
-            assert!(
+            want(
                 heard >= needed,
-                "{name}: turn {turn} heard {heard:.2} of its words"
+                format!("turn {turn} heard {heard:.2} of its words"),
             );
         }
+        missed
     }
 }
 
@@ -213,8 +231,10 @@ fn realtime_captions_keep_up_with_speech() {
     // One word in a short turn may go. Moira starts over Fred's last words: two voices at once
     // are written as one, so those two turns may lose two.
     let conversation_recall = vec![0.85, 0.85, 0.85, 0.75, 0.75, 0.85];
-    for case in [
+    // Every case runs before any fails, so one run shows all of them.
+    let missed = [
         Case::new("en", &engines, monologue()),
+        Case::new("narration without pauses", &engines, narration()),
         Case {
             stress: true,
             ..Case::new("en, busy", &engines, monologue())
@@ -252,9 +272,11 @@ fn realtime_captions_keep_up_with_speech() {
                 conversation(true).with_music(-6.0),
             )
         },
-    ] {
-        case.check(&job);
-    }
+    ]
+    .into_iter()
+    .flat_map(|case| case.check(&job))
+    .collect::<Vec<_>>();
+    assert!(missed.is_empty(), "{missed:#?}");
     // Music alone is nobody talking.
     let music = contract::soundtrack(SPEECH_RATE * 12);
     let heard = contract::transcribe(&engines, &job, &music, contract::Pace::RealTime);
