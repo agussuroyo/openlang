@@ -89,6 +89,16 @@ impl Clock {
         }
         from.recv_timeout(deadline.saturating_duration_since(Instant::now()))
     }
+
+    /// Waits on the thread that drives the clock for what a helper sends: `None` once nothing
+    /// more can come.
+    pub(crate) fn recv<T>(&self, from: &Inbox<T>) -> Option<T> {
+        #[cfg(test)]
+        if let Some(manual) = &self.manual {
+            return manual.recv(&from.from);
+        }
+        from.from.recv().ok()
+    }
 }
 
 impl<T> Feed<T> {
@@ -414,6 +424,21 @@ mod manual {
                 state.running += sleeping - state.sleepers.len();
                 self.changed.notify_all();
             }
+        }
+
+        /// Waits as long as helpers may still send; a message nobody will send panics.
+        pub(super) fn recv<T>(&self, from: &Receiver<T>) -> Option<T> {
+            let mut answer = None;
+            let never = self.now() + Duration::from_secs(365 * 24 * 3600);
+            self.wait_until(never, || {
+                answer = match from.try_recv() {
+                    Ok(work) => Some(Some(work)),
+                    Err(TryRecvError::Disconnected) => Some(None),
+                    Err(TryRecvError::Empty) => None,
+                };
+                answer.is_some()
+            });
+            answer.expect("waited for what no helper will send")
         }
 
         pub(super) fn on_advance(&self, seen: Seen) {

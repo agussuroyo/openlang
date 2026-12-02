@@ -1,21 +1,10 @@
-use std::{
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering::SeqCst},
-        mpsc::{Receiver, channel},
-    },
-    thread,
-    time::{Duration, Instant},
-};
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 
-use openlang_core::{
-    Error, Result,
-    auto_language::{AutoLanguage, Detection, needs_detector},
-    domain::*,
-    ports::*,
+use super::*;
+use crate::{
+    clock::{Clock, Feed, Inbox},
+    domain::AudioFormat,
 };
-
-const RATE: usize = openlang_core::domain::SPEECH_RATE;
 
 fn descriptor() -> Descriptor {
     Descriptor {
@@ -47,10 +36,11 @@ struct Stt {
     descriptor: Descriptor,
     opened: Arc<Mutex<Vec<(String, usize)>>>,
     /// `prepare` waits until the test lets it go; `None` means nothing to download.
-    download: Option<Mutex<Receiver<()>>>,
+    download: Option<Mutex<Inbox<()>>>,
     downloaded: AtomicBool,
     /// How long a session takes to say its last words.
     last_words: Duration,
+    clock: Clock,
 }
 impl Provider for Stt {
     fn descriptor(&self) -> &Descriptor {
@@ -72,13 +62,12 @@ impl Provider for Stt {
         let Some(gate) = &self.download else {
             return Ok(());
         };
-        let wait = Duration::from_secs(10);
-        match gate.lock().unwrap().recv_timeout(wait) {
-            Ok(()) => {
+        match gate.lock().unwrap().recv() {
+            Some(()) => {
                 self.downloaded.store(true, SeqCst);
                 Ok(())
             }
-            Err(_) => Err(Error::Graph("the download was never let go".into())),
+            None => Err(Error::Graph("the download was given up".into())),
         }
     }
 }
@@ -88,6 +77,7 @@ impl SpeechToText for Stt {
         opened.push((job.source.clone().unwrap(), 0));
         Ok(Box::new(Session {
             last_words: self.last_words,
+            clock: self.clock.clone(),
             index: opened.len() - 1,
             opened: self.opened.clone(),
             out,
@@ -96,6 +86,7 @@ impl SpeechToText for Stt {
 }
 struct Session {
     last_words: Duration,
+    clock: Clock,
     index: usize,
     opened: Arc<Mutex<Vec<(String, usize)>>>,
     out: SttOutput,
@@ -114,7 +105,7 @@ impl SttSession for Session {
     }
     /// Says its last words a little later, as a real recognizer does.
     fn finish(&mut self) -> Result<()> {
-        thread::sleep(self.last_words);
+        self.clock.sleep(self.last_words);
         (self.out)(Ok(SttUpdate {
             text: "last".into(),
             language: None,
@@ -162,22 +153,33 @@ struct Run {
     errors: Arc<Mutex<Vec<Error>>>,
     detections: Arc<Mutex<usize>>,
     second: u64,
+    clock: Clock,
 }
 
 fn run(answers: Vec<(&'static str, f32)>) -> Run {
-    run_with(answers, None, Duration::from_millis(50), None)
+    run_with(answers, None, LAST_WORDS, None, Clock::manual())
 }
 
 /// Heard `hint` last time.
 fn run_hinted(answers: Vec<(&'static str, f32)>, hint: &str) -> Run {
-    run_with(answers, None, Duration::from_millis(50), Some(hint.into()))
+    run_with(
+        answers,
+        None,
+        LAST_WORDS,
+        Some(hint.into()),
+        Clock::manual(),
+    )
 }
+
+/// How long a recognizer usually takes to say its last words.
+const LAST_WORDS: Duration = Duration::from_millis(50);
 
 fn run_with(
     answers: Vec<(&'static str, f32)>,
-    download: Option<Mutex<Receiver<()>>>,
+    download: Option<Mutex<Inbox<()>>>,
     last_words: Duration,
     hint: Option<String>,
+    clock: Clock,
 ) -> Run {
     let opened = Arc::new(Mutex::default());
     let heard = Arc::new(Mutex::new(Vec::new()));
@@ -194,6 +196,7 @@ fn run_with(
         download,
         downloaded: AtomicBool::new(false),
         last_words,
+        clock: clock.clone(),
     });
     let detection = Detection {
         detector: Arc::new(Detector {
@@ -203,7 +206,7 @@ fn run_with(
         }),
         hint,
     };
-    let auto = AutoLanguage::open(stt, Job::default(), &detection, out).unwrap();
+    let auto = AutoLanguage::timed(stt, Job::default(), &detection, out, clock.clone()).unwrap();
     Run {
         auto,
         opened,
@@ -211,11 +214,12 @@ fn run_with(
         errors,
         detections,
         second: 0,
+        clock,
     }
 }
 
 impl Run {
-    /// Pushes one second of audio per step and gives the detector time to answer.
+    /// Pushes one second of audio per step, as it comes in real time.
     fn speak(&mut self, seconds: u64) {
         for _ in 0..seconds {
             let chunk = AudioChunk {
@@ -226,30 +230,14 @@ impl Run {
             };
             self.auto.push(&chunk).unwrap();
             self.second += 1;
-            thread::sleep(Duration::from_millis(30));
+            self.clock
+                .advance_to(self.clock.now() + Duration::from_secs(1));
         }
     }
 
     fn opened(&self) -> Vec<(String, usize)> {
         self.opened.lock().unwrap().clone()
     }
-}
-
-#[test]
-fn only_auto_on_a_recognizer_that_cannot_detect_needs_the_detector() {
-    let stt = Stt {
-        descriptor: descriptor(),
-        opened: Arc::default(),
-        download: None,
-        downloaded: AtomicBool::new(false),
-        last_words: Duration::ZERO,
-    };
-    assert!(needs_detector(&stt, &Job::default()));
-    let chosen = Job {
-        source: Some("en-US".into()),
-        ..Job::default()
-    };
-    assert!(!needs_detector(&stt, &chosen));
 }
 
 #[test]
@@ -328,18 +316,13 @@ fn a_recognizer_that_never_finishes_cannot_hold_up_the_new_language() {
         None,
         Duration::from_secs(60),
         None,
+        Clock::manual(),
     );
     r.speak(11);
-    let new_language = || {
-        let heard = r.heard.lock().unwrap();
-        heard.iter().any(|u| u.language.as_deref() == Some("en"))
-    };
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while !new_language() && Instant::now() < deadline {
-        thread::sleep(Duration::from_millis(10));
-    }
-    assert!(new_language(), "the new language was held");
+    r.clock.advance_to(r.clock.now() + LAST_WORDS_LIMIT);
     let heard = r.heard.lock().unwrap();
+    let new_language = heard.iter().any(|u| u.language.as_deref() == Some("en"));
+    assert!(new_language, "the new language was held");
     assert!(
         heard.iter().all(|u| u.text != "last"),
         "late words were dropped"
@@ -349,12 +332,14 @@ fn a_recognizer_that_never_finishes_cannot_hold_up_the_new_language() {
 #[test]
 fn a_slow_download_never_holds_up_the_audio() {
     // The download lasts until it is let go: a push that waited for it would never end.
-    let (let_go, gate) = channel();
+    let clock = Clock::manual();
+    let (let_go, gate): (Feed<()>, _) = clock.channel();
     let mut r = run_with(
         vec![("id", 0.9)],
         Some(Mutex::new(gate)),
-        Duration::from_millis(50),
+        LAST_WORDS,
         None,
+        clock,
     );
     r.speak(8);
     assert!(r.opened().is_empty());
@@ -369,8 +354,9 @@ fn detections(answers: Vec<(&'static str, f32)>, hint: Option<&str>) -> usize {
     let mut r = run_with(
         answers,
         None,
-        Duration::from_millis(50),
+        LAST_WORDS,
         hint.map(Into::into),
+        Clock::manual(),
     );
     r.speak(15);
     *r.detections.lock().unwrap()
@@ -402,10 +388,10 @@ fn unsure_answers_are_ignored() {
 fn stops_at_once_when_nobody_spoke() {
     let mut r = run(vec![]);
     r.speak(1);
-    let started = Instant::now();
+    let started = r.clock.now();
     r.auto.finish().unwrap();
-    // Nothing is opening, so stopping never waits the opening limit of 3 s.
-    assert!(started.elapsed() < Duration::from_secs(1));
+    // Nothing is opening, so stopping never waits the opening limit.
+    assert_eq!(r.clock.now(), started);
 }
 
 #[test]
@@ -452,35 +438,4 @@ fn a_hint_the_recognizer_cannot_hear_is_ignored() {
     let mut r = run_hinted(vec![], "fr");
     r.speak(2);
     assert!(r.opened().is_empty());
-}
-
-fn found(language: &str, confidence: f32) -> Detected {
-    Detected {
-        language: language.into(),
-        confidence,
-    }
-}
-
-#[test]
-fn one_sure_answer_sets_the_language_and_a_switch_needs_two() {
-    use openlang_core::votes::{Verdict, Votes};
-    let mut votes = Votes::default();
-    assert_eq!(votes.hear(&found("ms", 0.4), 0), Verdict::Wait);
-    assert_eq!(
-        votes.hear(&found("id", 0.7), 1),
-        Verdict::Switch("id".into(), 1)
-    );
-    assert_eq!((votes.current(), votes.settled()), (Some("id"), true));
-    assert_eq!(votes.hear(&found("id", 0.9), 2), Verdict::Agreed);
-    // A neighbouring language once, even sure, does not move a settled one.
-    assert_eq!(votes.hear(&found("ms", 0.8), 3), Verdict::Wait);
-    assert!(votes.pending());
-    // An unsure answer in between starts the count again.
-    assert_eq!(votes.hear(&found("ms", 0.3), 4), Verdict::Wait);
-    assert!(!votes.pending());
-    assert_eq!(votes.hear(&found("en", 0.8), 5), Verdict::Wait);
-    assert_eq!(
-        votes.hear(&found("en", 0.8), 6),
-        Verdict::Switch("en".into(), 5)
-    );
 }
