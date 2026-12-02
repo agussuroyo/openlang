@@ -16,7 +16,7 @@ use openlang_core::{
     ports::*,
     realtime::{self, AudioReader},
     registry::Registry,
-    session::{Choice, Extension, Plan, Session, Taps},
+    session::{Choice, Plan, Session},
     voice::FRAME,
 };
 
@@ -300,7 +300,7 @@ impl AudioSource for Watched {
 
 /// Runs a session and stops it once each of its sources opened: a stop then hears all the
 /// audio they gave.
-fn run(p: Plan, sinks: Vec<Arc<dyn EventSink>>, ext: &[Arc<dyn Extension>]) {
+fn run(p: Plan, sinks: Vec<Arc<dyn EventSink>>) {
     let mut registry = registry();
     let opened = Arc::new(AtomicUsize::new(0));
     for source in &mut registry.sources {
@@ -309,7 +309,7 @@ fn run(p: Plan, sinks: Vec<Arc<dyn EventSink>>, ext: &[Arc<dyn Extension>]) {
             opened: opened.clone(),
         });
     }
-    let s = Session::start(&registry, &p, sinks, ext).unwrap();
+    let s = Session::start(&registry, &p, sinks).unwrap();
     let waited = Instant::now();
     while opened.load(SeqCst) < p.sources.len() && waited.elapsed() < Duration::from_secs(5) {
         std::thread::sleep(Duration::from_millis(1));
@@ -320,7 +320,7 @@ fn run(p: Plan, sinks: Vec<Arc<dyn EventSink>>, ext: &[Arc<dyn Extension>]) {
 #[test]
 fn final_words_are_delivered_before_the_session_ends() {
     let rec = Arc::new(Recorder::default());
-    run(plan(&["stt"], &["good"]), vec![rec.clone()], &[]);
+    run(plan(&["stt"], &["good"]), vec![rec.clone()]);
     assert_eq!(rec.finals()[0].text, "good:hello world");
     assert!(matches!(rec.events().first(), Some(EventBody::Started(_))));
     assert!(matches!(rec.events().last(), Some(EventBody::Ended { .. })));
@@ -332,9 +332,7 @@ fn partial_and_final_share_a_segment() {
     let s = Session::start(
         &registry(),
         &plan(&["stt"], &["good"]),
-        vec![rec.clone()],
-        &[],
-    )
+        vec![rec.clone()])
     .unwrap();
     // A final replaces its partial still waiting in the queue, so the partial must arrive first.
     let waited = Instant::now();
@@ -359,9 +357,7 @@ fn falls_back_to_the_next_provider() {
     let rec = Arc::new(Recorder::default());
     run(
         plan(&["bad", "stt"], &["bad", "good"]),
-        vec![rec.clone()],
-        &[],
-    );
+        vec![rec.clone()]);
     assert_eq!(rec.finals()[0].text, "good:hello world");
     assert!(
         rec.events()
@@ -373,9 +369,9 @@ fn falls_back_to_the_next_provider() {
 #[test]
 fn network_provider_needs_consent() {
     let mut p = plan(&["stt"], &["good", "cloud"]);
-    assert!(Session::start(&registry(), &p, vec![], &[]).is_err());
+    assert!(Session::start(&registry(), &p, vec![]).is_err());
     p.allow_network = true;
-    Session::start(&registry(), &p, vec![], &[]).unwrap().stop();
+    Session::start(&registry(), &p, vec![]).unwrap().stop();
 }
 
 #[test]
@@ -383,7 +379,7 @@ fn same_language_is_not_translated() {
     let rec = Arc::new(Recorder::default());
     let mut p = plan(&["stt"], &["good"]);
     p.target_language = "en".into();
-    run(p, vec![rec.clone()], &[]);
+    run(p, vec![rec.clone()]);
     assert_eq!(rec.finals()[0].text, "hello world");
 }
 
@@ -392,9 +388,7 @@ fn a_broken_history_sink_does_not_stop_captions() {
     let rec = Arc::new(Recorder::default());
     run(
         plan(&["stt"], &["good"]),
-        vec![Arc::new(Broken), rec.clone()],
-        &[],
-    );
+        vec![Arc::new(Broken), rec.clone()]);
     assert_eq!(rec.finals().len(), 1);
 }
 
@@ -403,30 +397,34 @@ fn two_sources_share_one_session_and_keep_their_origin() {
     let rec = Arc::new(Recorder::default());
     let mut p = plan(&["stt"], &["good"]);
     p.sources.push("mic".into());
-    run(p, vec![rec.clone()], &[]);
+    run(p, vec![rec.clone()]);
     let mut origins: Vec<_> = rec.finals().iter().map(|t| t.segment.origin).collect();
     origins.sort_by_key(|o| *o as u8);
     assert_eq!(origins, [Origin::System, Origin::Microphone]);
 }
 
-/// Cannot be attached to the lane of its origin.
-struct RefusesOrigin(Origin);
-impl Extension for RefusesOrigin {
-    fn attach(&self, _: &mut GraphBuilder, taps: &Taps) -> Result<()> {
-        if taps.origin == self.0 {
-            return Err(Error::Config("no room".into()));
-        }
-        Ok(())
+/// A microphone that cannot be opened.
+struct Refused(Descriptor);
+impl AudioSource for Refused {
+    fn descriptor(&self) -> &Descriptor {
+        &self.0
+    }
+    fn origin(&self) -> Origin {
+        Origin::Microphone
+    }
+    fn open(&self) -> Result<(AudioReader, Box<dyn Capture>)> {
+        Err(Error::Config("no room".into()))
     }
 }
 
 #[test]
-fn a_source_that_fails_to_build_stops_the_sources_already_started() {
+fn a_source_that_fails_to_open_stops_the_sources_already_started() {
     let rec = Arc::new(Recorder::default());
     let mut p = plan(&["stt"], &["good"]);
     p.sources.push("mic".into());
-    let refuses: Arc<dyn Extension> = Arc::new(RefusesOrigin(Origin::Microphone));
-    let started = Session::start(&registry(), &p, vec![rec.clone()], &[refuses]);
+    let mut registry = registry();
+    registry.sources[1] = Arc::new(Refused(descriptor("mic")));
+    let started = Session::start(&registry, &p, vec![rec.clone()]);
     assert!(started.is_err());
     assert!(matches!(rec.events().last(), Some(EventBody::Ended { .. })));
     let origins: Vec<_> = rec.finals().iter().map(|t| t.segment.origin).collect();
@@ -436,7 +434,7 @@ fn a_source_that_fails_to_build_stops_the_sources_already_started() {
 #[test]
 fn events_survive_serialization() {
     let rec = Arc::new(Recorder::default());
-    run(plan(&["stt"], &["good"]), vec![rec.clone()], &[]);
+    run(plan(&["stt"], &["good"]), vec![rec.clone()]);
     for e in rec.0.lock().unwrap().iter() {
         let json = serde_json::to_string(e).unwrap();
         assert!(json.contains(&format!("\"schema\":{EVENT_SCHEMA}")));
@@ -444,10 +442,8 @@ fn events_survive_serialization() {
     }
 }
 
-/// Stands in for future speech synthesis: final translations become audio, slowly.
-struct Voice {
-    out: Option<Emitter>,
-}
+/// Turns translations into audio, as speech synthesis would.
+struct Voice;
 impl Node for Voice {
     fn name(&self) -> String {
         "voice".into()
@@ -458,27 +454,12 @@ impl Node for Voice {
     fn emits(&self) -> &'static [PacketKind] {
         &[PacketKind::Audio]
     }
-    fn start(&mut self, out: Emitter) -> Result<()> {
-        self.out = Some(out);
-        Ok(())
-    }
-    fn handle(&mut self, p: Packet) -> Result<()> {
-        if let (Packet::Translation(t), Some(out)) = (p, &self.out)
-            && t.segment.is_final
-        {
-            std::thread::sleep(Duration::from_millis(300));
-            out.emit(Packet::Audio(Arc::new(AudioChunk {
-                format: AudioFormat::SPEECH,
-                samples: vec![0.1; 160],
-                at: t.segment.start,
-                segment: Some(t.segment.id),
-                speech: None,
-            })));
-        }
+    fn handle(&mut self, _: Packet) -> Result<()> {
         Ok(())
     }
 }
-struct Speaker(mpsc::Sender<(SegmentId, Instant)>);
+/// Plays audio.
+struct Speaker;
 impl Node for Speaker {
     fn name(&self) -> String {
         "speaker".into()
@@ -489,56 +470,18 @@ impl Node for Speaker {
     fn emits(&self) -> &'static [PacketKind] {
         &[]
     }
-    fn handle(&mut self, p: Packet) -> Result<()> {
-        if let Packet::Audio(a) = p {
-            self.0.send((a.segment.unwrap(), Instant::now())).unwrap();
-        }
+    fn handle(&mut self, _: Packet) -> Result<()> {
         Ok(())
     }
-}
-struct SpokenOutput(Mutex<mpsc::Sender<(SegmentId, Instant)>>);
-impl Extension for SpokenOutput {
-    fn attach(&self, g: &mut GraphBuilder, taps: &Taps) -> Result<()> {
-        let voice = g.add(Box::new(Voice { out: None }), &[taps.translation])?;
-        g.add(Box::new(Speaker(self.0.lock().unwrap().clone())), &[voice])?;
-        Ok(())
-    }
-}
-struct CaptionTime(Mutex<Option<(SegmentId, Instant)>>);
-impl EventSink for CaptionTime {
-    fn accept(&self, e: &SessionEvent) -> Result<()> {
-        if let EventBody::Translation(t) = &e.body
-            && t.segment.is_final
-        {
-            *self.0.lock().unwrap() = Some((t.segment.id, Instant::now()));
-        }
-        Ok(())
-    }
-}
-
-#[test]
-fn spoken_output_can_be_attached_without_delaying_text() {
-    let (tx, rx) = mpsc::channel();
-    let captions = Arc::new(CaptionTime(Mutex::new(None)));
-    run(
-        plan(&["stt"], &["good"]),
-        vec![captions.clone()],
-        &[Arc::new(SpokenOutput(Mutex::new(tx)))],
-    );
-    let (spoken, spoken_at) = rx.try_recv().unwrap();
-    let (shown, shown_at) = captions.0.lock().unwrap().unwrap();
-    assert_eq!(spoken, shown);
-    assert!(spoken_at.duration_since(shown_at) > Duration::from_millis(200));
 }
 
 #[test]
 fn incompatible_nodes_are_rejected() {
-    let (tx, _rx) = mpsc::channel();
     let mut g = GraphBuilder::default();
-    let root = g.root(Box::new(Voice { out: None })).unwrap();
-    let err = g.add(Box::new(Voice { out: None }), &[root]);
+    let root = g.root(Box::new(Voice)).unwrap();
+    let err = g.add(Box::new(Voice), &[root]);
     assert!(matches!(err, Err(Error::Graph(_))));
-    g.add(Box::new(Speaker(tx)), &[root]).unwrap();
+    g.add(Box::new(Speaker), &[root]).unwrap();
 }
 
 struct Panics;
@@ -963,7 +906,7 @@ fn a_fast_translator_translates_a_final_whole_once_it_is_known_to_be_fast() {
 #[test]
 fn a_failed_final_translation_closes_with_the_original_text() {
     let rec = Arc::new(Recorder::default());
-    run(plan(&["stt"], &["bad"]), vec![rec.clone()], &[]);
+    run(plan(&["stt"], &["bad"]), vec![rec.clone()]);
     assert_eq!(rec.finals()[0].text, "hello world");
     let failures = rec
         .events()
@@ -1637,7 +1580,7 @@ fn listen(audio: Vec<f32>, slow: Slow) -> (Arc<Recorder>, Duration) {
     p.speakers = Speakers::Separate;
     let registry = speakers_registry(audio, slow);
     let started = Instant::now();
-    let s = Session::start(&registry, &p, vec![rec.clone(), first.clone()], &[]).unwrap();
+    let s = Session::start(&registry, &p, vec![rec.clone(), first.clone()]).unwrap();
     std::thread::sleep(Duration::from_millis(300));
     s.stop();
     let first = first.0.lock().unwrap().expect("no words");
@@ -1752,7 +1695,7 @@ fn the_second_lane_opens_a_recognizer_only_once_two_voices_talk() {
         let mut p = plan(&["tones"], &["good"]);
         p.sources = vec!["recording".into()];
         p.speakers = Speakers::Separate;
-        let s = Session::start(&registry, &p, vec![], &[]).unwrap();
+        let s = Session::start(&registry, &p, vec![]).unwrap();
         std::thread::sleep(Duration::from_millis(300));
         s.stop();
         assert_eq!(opens.load(SeqCst), opened);
@@ -1770,7 +1713,7 @@ fn told_apart(speakers: Speakers) -> Vec<Origin> {
         separator: Duration::ZERO,
     };
     let registry = speakers_registry(two_at_once(), slow);
-    let s = Session::start(&registry, &p, vec![rec.clone()], &[]).unwrap();
+    let s = Session::start(&registry, &p, vec![rec.clone()]).unwrap();
     s.stop();
     match rec.events().into_iter().next() {
         Some(EventBody::Started(info)) => info.told_apart,

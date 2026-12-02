@@ -106,8 +106,8 @@ To add one, write a crate that implements `SpeechToText`, `Translator` or `Audio
 exposes `register`, then add one feature to `app/Cargo.toml` and one line to `modules.rs`. The
 Settings page draws itself from the module's `Descriptor`, so the UI needs no change.
 
-To add a new branch to the pipeline, such as spoken translation or history, implement
-`Extension` or `EventSink`. `crates/core/tests/session.rs` shows both.
+To receive what a session hears, such as for history, implement `EventSink`.
+`crates/core/tests/session.rs` shows one.
 
 Tests that speak with `say` run only on macOS. The first `make test-models` downloads about 60 MB of
 Whisper and 120 MB of Bergamot models. Architecture notes live in `CLAUDE.md`.

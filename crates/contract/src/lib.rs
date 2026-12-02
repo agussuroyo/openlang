@@ -488,7 +488,7 @@ fn play(engines: &Engines, job: &Job, samples: &[f32], stress: bool) -> (Instant
         .collect();
     let sink = Arc::new(Arrivals::default());
     let began = Instant::now();
-    let session = Session::start(&registry, &plan, vec![sink.clone()], &[]).unwrap();
+    let session = Session::start(&registry, &plan, vec![sink.clone()]).unwrap();
     std::thread::sleep(speech_duration(samples.len()) + Duration::from_secs(3));
     session.stop();
     done.store(true, SeqCst);

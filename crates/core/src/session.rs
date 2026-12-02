@@ -141,21 +141,6 @@ fn preferred(choices: &[Choice]) -> &[Choice] {
     &choices[..choices.len().min(1)]
 }
 
-/// Where an extension can connect. Transcript and translation are lane A's only: lane B, the
-/// second voice in an overlap, is not tapped yet.
-pub struct Taps {
-    pub session: SessionId,
-    pub origin: Origin,
-    pub audio: NodeId,
-    pub transcript: NodeId,
-    pub translation: NodeId,
-}
-
-/// Adds branches, such as spoken output or note taking, without touching the live pipeline.
-pub trait Extension: Send + Sync {
-    fn attach(&self, graph: &mut GraphBuilder, taps: &Taps) -> Result<()>;
-}
-
 /// The graph of one source and the thread that feeds it.
 struct Pipeline {
     graph: Graph,
@@ -172,8 +157,7 @@ struct Speech {
 }
 
 impl Speech {
-    /// Wires recognition, translation and the sinks of `lane` after `from`. Returns the
-    /// transcript and translation nodes.
+    /// Wires recognition, translation and the sinks of `lane` after `from`.
     fn lane(
         &self,
         b: &mut GraphBuilder,
@@ -182,7 +166,7 @@ impl Speech {
         origin: Origin,
         sinks: &[Arc<dyn EventSink>],
         session: SessionId,
-    ) -> Result<(NodeId, NodeId)> {
+    ) -> Result<()> {
         let stt = SttNode::new(self.stt.clone(), self.detection.clone(), origin, lane);
         let translate = TranslateNode::new(
             self.translators.clone(),
@@ -198,7 +182,7 @@ impl Speech {
                 &[transcript, translation],
             )?;
         }
-        Ok((transcript, translation))
+        Ok(())
     }
 }
 
@@ -282,7 +266,6 @@ impl Session {
         registry: &Registry,
         plan: &Plan,
         sinks: Vec<Arc<dyn EventSink>>,
-        extensions: &[Arc<dyn Extension>],
     ) -> Result<Self> {
         if plan.sources.is_empty() {
             return Err(Error::Config("no audio source selected".into()));
@@ -336,14 +319,7 @@ impl Session {
         let clock = Instant::now();
         for source in sources {
             let opened = session
-                .build(
-                    registry,
-                    plan,
-                    &speech,
-                    &resampler,
-                    extensions,
-                    source.origin(),
-                )
+                .build(registry, plan, &speech, &resampler, source.origin())
                 .and_then(|b| session.open_pipeline(b, source, clock));
             match opened {
                 Ok(pipeline) => session.pipelines.push(pipeline),
@@ -356,14 +332,13 @@ impl Session {
         Ok(session)
     }
 
-    /// The graph of one source, from its audio to the sinks and extensions.
+    /// The graph of one source, from its audio to the sinks.
     fn build(
         &self,
         registry: &Registry,
         plan: &Plan,
         speech: &Speech,
         resampler: &Arc<dyn TransformFactory>,
-        extensions: &[Arc<dyn Extension>],
         origin: Origin,
     ) -> Result<GraphBuilder> {
         let mut b = GraphBuilder::default();
@@ -385,20 +360,9 @@ impl Session {
         let voice = b.add(Box::new(VoiceNode::new(registry.voice.clone())), &[audio])?;
         let stage = speaker_stage(registry, plan, origin);
         let (a, second) = speech_lanes(&mut b, stage, voice, registry.voice.clone())?;
-        let (transcript, translation) =
-            speech.lane(&mut b, a, Lane::A, origin, &self.sinks, self.id)?;
+        speech.lane(&mut b, a, Lane::A, origin, &self.sinks, self.id)?;
         if let Some(from) = second {
             speech.lane(&mut b, from, Lane::B, origin, &self.sinks, self.id)?;
-        }
-        let taps = Taps {
-            session: self.id,
-            origin,
-            audio,
-            transcript,
-            translation,
-        };
-        for e in extensions {
-            e.attach(&mut b, &taps)?;
         }
         Ok(b)
     }

@@ -243,7 +243,7 @@ impl Engine {
             Arc::new(HeardLanguage(self.heard.clone())),
             Arc::new(writer),
         ];
-        Session::start(&self.registry, &plan, sinks, &[])
+        Session::start(&self.registry, &plan, sinks)
     }
 
     /// Downloads what a Start waits for and still misses. What it needs later downloads while
