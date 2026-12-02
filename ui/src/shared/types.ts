@@ -158,9 +158,13 @@ export type Snapshot = { settings: Settings,
  */
 hotkey_works: boolean, sources: Array<SourceInfo>, stt: Array<ProviderInfo>, translators: Array<ProviderInfo>, 
 /**
- * True when two voices talking at once can be lifted apart on this computer.
+ * The smallest and largest subtitle text size.
  */
-separates: boolean, };
+text_size: [number, number], 
+/**
+ * The speaker levels this computer can run.
+ */
+speakers: Array<Speakers>, };
 
 export type SourceInfo = { descriptor: Descriptor, };
 

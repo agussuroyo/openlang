@@ -95,6 +95,9 @@ impl Default for SubtitleStyle {
     }
 }
 
+/// The smallest and largest subtitle text size, in pixels.
+pub const TEXT_SIZE: (u32, u32) = (11, 40);
+
 impl SubtitleStyle {
     /// Both lines now share one size: the one the smaller original line had.
     fn original_size(self) -> Self {
@@ -116,7 +119,7 @@ impl SubtitleStyle {
                     .all(|x| x.is_alphanumeric() || x == ' ' || x == '-')
         };
         Self {
-            text_size: self.text_size.clamp(11, 40),
+            text_size: self.text_size.clamp(TEXT_SIZE.0, TEXT_SIZE.1),
             font: self.font.filter(is_font_name),
             color: if is_hex(&self.color) {
                 self.color
@@ -203,7 +206,7 @@ impl Settings {
         if crate::hotkey::parse(&self.hotkey).is_err() {
             self.hotkey = crate::hotkey::DEFAULT.into();
         }
-        if self.speakers == Speakers::Separate && r.separator.is_none() {
+        if !speaker_levels(r).contains(&self.speakers) {
             self.speakers = Speakers::Labels;
         }
         self
@@ -352,6 +355,15 @@ pub struct Changes {
     pub hotkey: bool,
     /// The blur behind the caption was switched on or off.
     pub backdrop: bool,
+}
+
+/// The speaker levels this computer can run: Separate needs a separator.
+pub fn speaker_levels(r: &Registry) -> Vec<Speakers> {
+    let mut levels = vec![Speakers::Off, Speakers::Labels];
+    if r.separator.is_some() {
+        levels.push(Speakers::Separate);
+    }
+    levels
 }
 
 pub fn secret_key(provider: &str, field: &str) -> String {

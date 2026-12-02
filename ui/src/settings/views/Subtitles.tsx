@@ -76,8 +76,7 @@ function Preview(props: { size: number; show: SubtitleShow; backdrop: boolean; s
 
 export function Subtitles() {
   const { snapshot, settings: s, save, saveIn } = useStore();
-  // Separation needs a separator; the Rust side turns a saved 'separate' into 'labels' without one.
-  const speakers = SPEAKERS.filter(([value]) => value !== 'separate' || snapshot.separates);
+  const speakers = SPEAKERS.filter(([value]) => snapshot.speakers.includes(value));
   // The size while the slider moves; the saved one otherwise, so a change from elsewhere shows.
   const [dragged, setDragged] = useState<number | null>(null);
   const size = dragged ?? s.subtitle.text_size;
@@ -90,8 +89,8 @@ export function Subtitles() {
         <Stack>
           <Slider
             label="Text size"
-            min={11}
-            max={40}
+            min={snapshot.text_size[0]}
+            max={snapshot.text_size[1]}
             value={size}
             unit="px"
             onInput={setDragged}

@@ -1,6 +1,6 @@
 use openlang_core::{
     Error, Result,
-    domain::Origin,
+    domain::{Origin, Speakers},
     ports::{Descriptor, Halt},
 };
 use serde::Serialize;
@@ -10,7 +10,7 @@ use crate::{
     engine::{DownloadTarget, Engine, ProviderInfo, Shared, Status},
     hotkey,
     placement::{Edge, Place},
-    settings::Settings,
+    settings::{Settings, TEXT_SIZE, speaker_levels},
     windows::{self, Floating},
 };
 
@@ -29,8 +29,10 @@ pub struct Snapshot {
     sources: Vec<SourceInfo>,
     stt: Vec<ProviderInfo>,
     translators: Vec<ProviderInfo>,
-    /// True when two voices talking at once can be lifted apart on this computer.
-    separates: bool,
+    /// The smallest and largest subtitle text size.
+    text_size: (u32, u32),
+    /// The speaker levels this computer can run.
+    speakers: Vec<Speakers>,
 }
 
 /// Runs blocking work off the main thread.
@@ -59,7 +61,8 @@ pub async fn snapshot(app: AppHandle, engine: State<'_, Shared>) -> Result<Snaps
                 .collect(),
             stt: e.stt_info(&s),
             translators: e.translator_info(&s),
-            separates: e.registry().separator.is_some(),
+            text_size: TEXT_SIZE,
+            speakers: speaker_levels(e.registry()),
             settings: s,
         })
     })
