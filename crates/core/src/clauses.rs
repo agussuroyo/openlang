@@ -141,7 +141,8 @@ impl Clauses {
 
     /// The settled translations `text` still starts with, joined by `separator` as they were
     /// shown, and the text after their words. Settled translations whose words `text` no longer
-    /// starts with are forgotten.
+    /// starts with are forgotten. Each ends as its words now end in `text`: a partial often ends
+    /// with a full stop where the speaker goes on, and its final has a comma there.
     fn settled<'a>(&self, segment: SegmentId, text: &'a str, separator: &str) -> (String, &'a str) {
         let said = words(text);
         let mut segments = lock(&self.segments);
@@ -159,13 +160,16 @@ impl Clauses {
             })
             .count();
         known.settled.truncate(kept);
-        let words: usize = known.settled.iter().map(|s| s.words.len()).sum();
-        let Some(last) = words.checked_sub(1) else {
-            return (String::new(), text);
-        };
-        let out = known.settled.iter().map(|s| s.translated.as_str());
-        let out = out.collect::<Vec<_>>().join(separator);
-        (out, after(text, said[last].0))
+        let mut parts = Vec::new();
+        let mut rest = text;
+        let mut at = 0;
+        for settled in &known.settled {
+            at += settled.words.len();
+            rest = after(text, said[at - 1].0);
+            let source = text[..text.len() - rest.len()].trim_end();
+            parts.push(clause_end(source, settled.translated.clone(), separator));
+        }
+        (parts.join(separator), rest)
     }
 
     /// Settles `translated`, the translation of the words of `said` after those already
@@ -588,6 +592,22 @@ mod tests {
         assert_eq!(*asked.borrow(), 0, "the newest segment is known");
         c.translate_partial(ids[0], "Hi.", 0, " ", count).unwrap();
         assert_eq!(*asked.borrow(), 1, "the oldest segment was forgotten");
+    }
+
+    #[test]
+    fn a_settled_translation_ends_as_its_words_now_end() {
+        let c = Clauses::default();
+        let id = SegmentId::new();
+        let same = |s: &str| Ok(s.to_owned());
+        c.translate_partial(id, "Almost. I", 0, " ", same).unwrap();
+        let (out, settled) = c
+            .translate_partial(id, "Almost. I still", "Almost.".len(), " ", same)
+            .unwrap();
+        assert_eq!(&out[..settled], "Almost.");
+        let out = c
+            .translate_final(id, "Almost, I still need them.", " ", Rest::Whole, same)
+            .unwrap();
+        assert_eq!(out, "Almost, I still need them.");
     }
 
     #[test]
