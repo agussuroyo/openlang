@@ -6,7 +6,7 @@ use std::{
     sync::Mutex,
 };
 
-use crate::{Result, domain::SegmentId, graph::lock, language::ends_clause};
+use crate::{Result, domain::SegmentId, language::ends_clause, sync::lock};
 
 /// Recent segments a translate node remembers: their clause translations here, and in
 /// `TranslateNode` the finals ended and their translations. It must cover every final that can

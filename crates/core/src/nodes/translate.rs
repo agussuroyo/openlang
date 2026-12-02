@@ -14,9 +14,10 @@ use crate::{
     Error, Result,
     clauses::{Clauses, RECENT_SEGMENTS},
     domain::*,
-    graph::{Emitter, Node, QueuePolicy, lock},
+    graph::{Emitter, Node, QueuePolicy},
     language::{same_language, spaced},
     ports::*,
+    sync::lock,
 };
 
 /// Translators in order of preference: a failing one hands the text to the next.

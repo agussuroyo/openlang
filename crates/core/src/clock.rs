@@ -177,7 +177,7 @@ mod manual {
         time::{Duration, Instant},
     };
 
-    use crate::graph::lock;
+    use crate::sync::lock;
 
     /// Helpers that do not go idle this long in real time hang the test.
     const HANG: Duration = Duration::from_secs(30);

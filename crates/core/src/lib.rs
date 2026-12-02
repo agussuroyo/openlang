@@ -15,6 +15,7 @@ pub mod realtime;
 pub mod registry;
 pub mod session;
 mod speakers;
+mod sync;
 mod timeline;
 pub mod utterance;
 pub mod voice;

@@ -5,7 +5,7 @@ use std::{
     collections::VecDeque,
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
-        Arc, Condvar, Mutex, MutexGuard, PoisonError,
+        Arc, Condvar, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering::SeqCst},
     },
     thread::JoinHandle,
@@ -15,6 +15,7 @@ use std::{
 use crate::{
     Error, Result,
     domain::{Packet, PacketKind},
+    sync::lock,
 };
 
 pub trait Node: Send {
@@ -60,10 +61,6 @@ struct Queue {
     state: Mutex<QueueState>,
     changed: Condvar,
     cancelled: Arc<AtomicBool>,
-}
-
-pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Queue {

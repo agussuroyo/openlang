@@ -9,8 +9,9 @@ use crate::{
     Error, Result,
     auto_language::{AutoLanguage, Detection, needs_detector},
     domain::*,
-    graph::{Emitter, Node, lock},
+    graph::{Emitter, Node},
     ports::*,
+    sync::lock,
     timeline::Timeline,
 };
 

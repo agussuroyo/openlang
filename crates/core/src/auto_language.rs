@@ -18,9 +18,9 @@ use std::{
 use crate::{
     Error, Result,
     domain::{AudioChunk, SPEECH_RATE, Speaker, speech_duration},
-    graph::lock,
     language::{primary, same_tag},
     ports::*,
+    sync::lock,
 };
 
 const RATE: usize = SPEECH_RATE;
