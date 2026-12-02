@@ -61,7 +61,6 @@ fn like(frame: &AudioChunk, samples: Vec<f32>, speech: Option<f32>) -> Packet {
         format: frame.format,
         samples,
         at: frame.at,
-        segment: frame.segment,
         speech,
     }))
 }
@@ -1156,7 +1155,6 @@ mod tests {
             format: AudioFormat::SPEECH,
             samples,
             at: speech_duration(at),
-            segment: None,
             speech: Some(1.0),
         })
     }

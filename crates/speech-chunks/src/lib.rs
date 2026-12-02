@@ -477,7 +477,6 @@ mod tests {
             format: AudioFormat::SPEECH,
             samples: samples.to_vec(),
             at: Duration::ZERO,
-            segment: None,
             speech,
         }
     }
@@ -771,7 +770,6 @@ mod tests {
                     format: AudioFormat::SPEECH,
                     samples,
                     at: Duration::ZERO,
-                    segment: None,
                     speech: None,
                 })
                 .unwrap();

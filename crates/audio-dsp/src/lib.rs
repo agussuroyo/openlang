@@ -119,7 +119,6 @@ impl MonoResampler {
             format: self.output,
             samples,
             at: self.next_at.unwrap_or_default(),
-            segment: None,
             speech: None,
         };
         self.next_at = Some(chunk.end());
@@ -200,7 +199,6 @@ mod tests {
             },
             samples,
             at: Duration::from_secs(5),
-            segment: None,
             speech: None,
         }
     }

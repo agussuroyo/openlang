@@ -39,7 +39,6 @@ impl EnhanceNode {
             format: self.enhancer.format(),
             samples,
             at: self.at.unwrap_or_default(),
-            segment: None,
             speech: None,
         };
         self.at = Some(chunk.end());

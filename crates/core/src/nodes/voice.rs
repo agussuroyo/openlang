@@ -127,7 +127,6 @@ impl Marker {
                     format: AudioFormat::SPEECH,
                     samples,
                     at,
-                    segment: None,
                     speech: Some(chance),
                 })
             })

@@ -194,7 +194,6 @@ pub fn speech(stt: &dyn SpeechToText, job: &Job, samples: &[f32]) -> (String, Op
             format: AudioFormat::SPEECH,
             samples: part.to_vec(),
             at: Duration::ZERO,
-            segment: None,
             speech: None,
         };
         session.push(&chunk).unwrap();

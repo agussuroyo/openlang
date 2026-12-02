@@ -102,7 +102,6 @@ fn hear(stt: &dyn SpeechToText, job: &Job) -> Vec<SttUpdate> {
         format: AudioFormat::SPEECH,
         samples,
         at: Duration::ZERO,
-        segment: None,
         speech: None,
     })
     .unwrap();

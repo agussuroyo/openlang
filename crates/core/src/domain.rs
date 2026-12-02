@@ -109,7 +109,7 @@ pub const fn speech_samples(duration: Duration) -> usize {
     }
 }
 
-/// Interleaved PCM. Used for captured audio and, with `segment` set, for synthesized speech.
+/// Interleaved PCM.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AudioChunk {
     pub format: AudioFormat,
@@ -120,7 +120,6 @@ pub struct AudioChunk {
     /// so after them it is that arrival plus the audio heard since. It falls behind real time when
     /// samples are lost, the source reopens or the clocks drift, which `SeparateNode` allows for.
     pub at: Duration,
-    pub segment: Option<SegmentId>,
     /// Chance this chunk is speech, from 0 to 1. The voice stage sends one `voice::FRAME` per
     /// chunk with it set; before that stage it is `None`.
     pub speech: Option<f32>,

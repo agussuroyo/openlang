@@ -702,7 +702,6 @@ mod tests {
                 format: AudioFormat::SPEECH,
                 samples: vec![0.1; FRAME],
                 at: speech_duration(i * FRAME),
-                segment: None,
                 speech: Some(if i < speech_until { 1.0 } else { 0.0 }),
             })))
             .unwrap();
@@ -757,7 +756,6 @@ mod tests {
             format: AudioFormat::SPEECH,
             samples: vec![0.1; FRAME],
             at: Duration::ZERO,
-            segment: None,
             speech: Some(1.0),
         })))
         .unwrap();

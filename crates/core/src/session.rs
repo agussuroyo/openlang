@@ -533,7 +533,6 @@ impl Pump {
             format,
             samples,
             at: self.clock.elapsed().saturating_sub(length),
-            segment: None,
             speech: None,
         };
         if chunk.is_silence() {

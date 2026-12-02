@@ -514,7 +514,6 @@ fn a_panicking_node_is_reported_and_contained() {
             format: AudioFormat::SPEECH,
             samples: vec![],
             at: Duration::ZERO,
-            segment: None,
             speech: None,
         })));
     }
@@ -657,7 +656,6 @@ fn recognize(speech: Speech, chunks: usize) -> (Vec<String>, Vec<Transcript>) {
             format: AudioFormat::SPEECH,
             samples: vec![0.1; 160],
             at: Duration::ZERO,
-            segment: None,
             speech: None,
         })));
     }
@@ -1122,7 +1120,6 @@ fn run_audio(node: Box<dyn Node>, audio: &[f32]) -> (Vec<String>, Vec<AudioChunk
             format: AudioFormat::SPEECH,
             samples: part.to_vec(),
             at: Duration::from_secs(2) + speech_duration(i * 700),
-            segment: None,
             speech: None,
         })));
     }

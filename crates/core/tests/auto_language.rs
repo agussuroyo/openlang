@@ -222,7 +222,6 @@ impl Run {
                 format: AudioFormat::SPEECH,
                 samples: vec![0.1; RATE],
                 at: Duration::from_secs(self.second),
-                segment: None,
                 speech: None,
             };
             self.auto.push(&chunk).unwrap();
