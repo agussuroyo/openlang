@@ -14,6 +14,7 @@ mod progress;
 pub mod realtime;
 pub mod registry;
 pub mod session;
+pub mod settle;
 mod speakers;
 mod sync;
 #[cfg(test)]
