@@ -57,9 +57,10 @@ impl VoiceDetector for Silero {
         let mut params = WhisperVadContextParams::new();
         params.set_n_threads(1);
         params.set_use_gpu(false);
-        let vad = SILERO
-            .files(&self.models)
-            .load(|| WhisperVadContext::new(path, params).map_err(failed))?;
+        let vad = SILERO.files(&self.models).load(|| {
+            crate::devices();
+            WhisperVadContext::new(path, params).map_err(failed)
+        })?;
         Ok(Box::new(SileroSession {
             vad,
             heard: VecDeque::new(),

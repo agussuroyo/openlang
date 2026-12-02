@@ -26,14 +26,23 @@ use whisper_rs::{
     WhisperState, get_lang_max_id, get_lang_str,
 };
 
+/// Sets up whisper.cpp's devices, once per process, before anything else uses it. It does so the
+/// first time anything uses it, voice detection on the CPU included: on macOS it compiles its
+/// Metal shaders, about 1.7 s on an M1 Pro. That setup is not safe to run while another thread
+/// loads a model (heap corruption on Windows, a trap on macOS), so every load waits for it here.
+pub(crate) fn devices() {
+    static DEVICES: std::sync::Once = std::sync::Once::new();
+    DEVICES.call_once(|| {
+        whisper_rs::print_system_info();
+    });
+}
+
 pub fn register(registry: &mut Registry, models: PathBuf) {
     whisper_rs::install_logging_hooks();
-    // whisper.cpp sets up its devices the first time anything in this process uses it, voice
-    // detection on the CPU included: on macOS it compiles its Metal shaders, about 1.7 s on an
-    // M1 Pro. Done at launch on a thread of its own, the first session's first words no longer
-    // wait for it.
+    // Done at launch on a thread of its own, the first session's first words no longer wait for
+    // the devices.
     if cpu::check(Baseline::Ggml).is_ok() {
-        std::thread::spawn(whisper_rs::print_system_info);
+        std::thread::spawn(devices);
     }
     registry.stt.push(Arc::new(Whisper {
         descriptor: Descriptor {
@@ -121,6 +130,7 @@ fn load(model: &models::Model, directory: &Path) -> Result<Loaded> {
         MODELS.get(&path, || {
             let mut params = WhisperContextParameters::default();
             params.flash_attn(true);
+            devices();
             let context = WhisperContext::new_with_params(&path, params).map_err(failed)?;
             Ok(Arc::new(context))
         })
