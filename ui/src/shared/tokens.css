@@ -48,6 +48,8 @@
   /* Subtitle layout, the same in the caption and the Settings preview: turns, their lines, the speaker label. */
   --sub-pad: 6px;
   --sub-line: 1.3;
+  /* Text lines each caption line slot holds. */
+  --sub-lines: 2;
   --sub-gap: 0.5em;
   --sub-turn-gap: 0.35em;
   --sub-previous: 0.55;

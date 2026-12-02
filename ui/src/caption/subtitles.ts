@@ -2,6 +2,7 @@ import { speakerKey, speakerLabel } from '../shared/speakers';
 import type { Segment as Said, Speaker, SubtitleShow } from '../shared/types';
 import { layout, live, QUIET_AFTER, type Line, type Screen, type Segment } from './layout';
 import type { Steady } from './steady';
+import type { Role } from './turn';
 
 // Movie style subtitles in turns: the newest at the bottom, and above it, dimmed, the turn before. layout.ts
 // decides what is shown; this only draws it. Plain objects, not React state: partials arrive many times a second.
@@ -9,8 +10,6 @@ const KEEP = 40; // segments remembered, so a late result of an older one is kno
 
 /** What the caption needs of a transcript's or translation's segment. */
 export type Heard = Pick<Said, 'id' | 'origin' | 'speaker' | 'is_final'>;
-
-export type Role = 'current' | 'previous' | 'hidden';
 
 /** One turn on screen: its original and translation lines and the speaker label before them. */
 export interface Turn {
@@ -127,8 +126,7 @@ export function subtitles(turns: readonly [Turn, Turn], onQuiet: (quiet: boolean
       voices.clear();
       for (const turn of turns) fill(turn, null, null);
       other(bottom).place('hidden');
-      quiet = true;
-      onQuiet(true);
+      setQuiet(true);
     },
     dispose() {
       clearTimeout(timer);

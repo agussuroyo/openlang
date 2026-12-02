@@ -5,13 +5,15 @@ import { commands } from '../shared/tauri';
 import type { SessionEvent, Settings, Status } from '../shared/types';
 import { useDrag } from '../shared/useDrag';
 import { useTauriEvents } from '../shared/useTauriEvents';
+import { Turn } from '../shared/Turn';
 import { applyStyle } from './style';
 import { subtitles, type Heard, type Subtitles } from './subtitles';
 import { turn } from './turn';
 
 const visible = (e: Element) => getComputedStyle(e).display !== 'none';
 const gap = (e: Element) => parseFloat(getComputedStyle(e).rowGap);
-const slot = (l: Element) => 2 * parseFloat(getComputedStyle(l.firstElementChild ?? l).lineHeight);
+const slot = (l: Element) =>
+  num('--sub-lines') * parseFloat(getComputedStyle(l.firstElementChild ?? l).lineHeight);
 
 // Children stacked with the element's gap between them.
 function stacked(parent: Element, height: (child: Element) => number) {
@@ -29,23 +31,10 @@ function fitHeight(main: HTMLElement) {
 // What the caption shows while Settings is open and nothing is heard.
 const SAMPLE: Heard = { id: 'sample', origin: 'system', speaker: null, is_final: true };
 
-function TurnSlots() {
-  return (
-    <div className="turn">
-      <p className="original">
-        <span />
-      </p>
-      <p className="translation">
-        <span />
-      </p>
-    </div>
-  );
-}
-
 export function Caption() {
   const main = useRef<HTMLElement>(null);
   const subtitle = useRef<Subtitles>(null);
-  const state = useRef({ live: false, previewing: false, shown: false, hiding: 0 });
+  const state = useRef({ live: false, previewing: false, shown: false });
 
   useDrag('caption');
 
@@ -54,21 +43,21 @@ export function Caption() {
     const [first, second] = m?.children ?? [];
     if (!m || !(first instanceof HTMLElement) || !(second instanceof HTMLElement)) return;
     const s = state.current;
-    const hideAfter = num('--quiet-fade') + 20; // ms, once the fade of .quiet is over
-    // The window itself goes away when there is nothing to read, so it never covers or blocks anything.
     const show = (on: boolean) => {
-      clearTimeout(s.hiding);
       m.classList.toggle('quiet', !on);
       if (on && !s.shown) {
         s.shown = true;
         void commands.setVisible('caption', true);
       }
-      if (!on && s.shown)
-        s.hiding = setTimeout(() => {
-          s.shown = false;
-          void commands.setVisible('caption', false);
-        }, hideAfter);
     };
+    // The window itself goes away once its words faded out, so it never covers or blocks anything.
+    const faded = (e: TransitionEvent) => {
+      if (e.target !== m || e.propertyName !== 'opacity' || !m.classList.contains('quiet') || !s.shown)
+        return;
+      s.shown = false;
+      void commands.setVisible('caption', false);
+    };
+    m.addEventListener('transitionend', faded);
     // Both turns move in one call; the window is fitted once after.
     let fitting = false;
     const refit = () => {
@@ -89,7 +78,7 @@ export function Caption() {
         t.stop();
       });
       sub.dispose();
-      clearTimeout(s.hiding);
+      m.removeEventListener('transitionend', faded);
       subtitle.current = null;
     };
   }, []);
@@ -141,8 +130,8 @@ export function Caption() {
 
   return (
     <main ref={main} className="subtitle quiet subtitle-ink">
-      <TurnSlots />
-      <TurnSlots />
+      <Turn />
+      <Turn />
     </main>
   );
 }

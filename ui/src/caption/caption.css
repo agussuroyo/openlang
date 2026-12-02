@@ -48,13 +48,17 @@ body.dragging .subtitle {
   cursor: grabbing;
 }
 
-/* One speaker's turn (turn.ts), dimmed and labelled by shared/subtitle.css. The turn before gives up its lines first. */
+/* One speaker's turn (turn.ts), dimmed and labelled by shared/subtitle.css. The turn before sits above and gives up
+   its lines first. */
 .turn {
   flex: 0 1 auto;
   min-height: 0;
 }
 .turn[data-role='previous'] {
   flex-shrink: 100;
+}
+.turn[data-role='current'] {
+  order: 1;
 }
 
 /* Each line is a fixed slot of two text lines, so nothing moves when the other one wraps or empties.
@@ -63,7 +67,7 @@ body.dragging .subtitle {
 .original,
 .translation {
   flex: 0 1 auto;
-  height: 2.6em;
+  height: calc(var(--sub-lines) * var(--sub-line) * 1em);
   min-height: 0;
   padding: 0 4px;
   overflow: hidden;

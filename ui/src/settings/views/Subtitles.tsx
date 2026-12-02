@@ -2,6 +2,7 @@
 import { useState } from 'react';
 import { speakerLabel } from '../../shared/speakers';
 import '../../shared/subtitle.css';
+import { Turn } from '../../shared/Turn';
 import type { Speakers, SubtitleShow, SubtitleStyle } from '../../shared/types';
 import { Segmented, Switch } from '../components/Controls';
 import { Group, Row, Stack } from '../components/Layout';
@@ -52,23 +53,15 @@ function Preview(props: { size: number; show: SubtitleShow; backdrop: boolean; s
         className={`flex flex-col items-start gap-(--sub-gap) rounded-(--backdrop-radius) p-(--sub-pad) text-start leading-(--sub-line) font-semibold text-white subtitle-ink ${props.backdrop ? 'bg-(--backdrop)' : ''}`}
         style={{ fontSize: `${props.size}px` }}
       >
-        {turns.map((turn, i) => {
-          const label = labelled ? turn.speaker : undefined;
-          return (
-            <div
-              key={turn.speaker}
-              className="turn"
-              data-role={i < turns.length - 1 ? 'previous' : 'current'}
-            >
-              <p className="original">
-                <span data-label={label}>{turn.original}</span>
-              </p>
-              <p className="translation">
-                <span data-label={label}>{turn.translation}</span>
-              </p>
-            </div>
-          );
-        })}
+        {turns.map((turn, i) => (
+          <Turn
+            key={turn.speaker}
+            role={i < turns.length - 1 ? 'previous' : 'current'}
+            label={labelled ? turn.speaker : undefined}
+            original={turn.original}
+            translation={turn.translation}
+          />
+        ))}
       </div>
     </div>
   );

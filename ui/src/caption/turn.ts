@@ -3,7 +3,8 @@
 import { reducedMotion } from '../shared/motion';
 import { newestLines } from './newestLines';
 import { steady } from './steady';
-import type { Role } from './subtitles';
+
+export type Role = 'current' | 'previous' | 'hidden';
 
 const RISE = 150; // ms
 
@@ -52,8 +53,6 @@ export function turn(root: HTMLElement, onLayout: () => void) {
       role = next;
       root.dataset.role = next;
       root.hidden = next === 'hidden';
-      if (next === 'previous') root.parentElement?.prepend(root);
-      if (next === 'current') root.parentElement?.append(root);
       onLayout();
       if (rises)
         queueMicrotask(() => {
