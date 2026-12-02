@@ -384,6 +384,12 @@ fn a_broken_history_sink_does_not_stop_captions() {
         vec![Arc::new(Broken), rec.clone()],
     );
     assert_eq!(rec.finals().len(), 1);
+    let failed = rec
+        .events()
+        .into_iter()
+        .filter(|e| matches!(e, EventBody::Failed { node, .. } if node == "sink"))
+        .count();
+    assert_eq!(failed, 1, "a broken sink is reported once");
 }
 
 #[test]

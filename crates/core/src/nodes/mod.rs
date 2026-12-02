@@ -11,6 +11,7 @@ mod voice;
 
 pub use enhance::EnhanceNode;
 pub use separate::SeparateNode;
+pub(crate) use sink::ReportOnce;
 pub use sink::SinkNode;
 pub use speaker::SpeakerNode;
 pub use stt::SttNode;

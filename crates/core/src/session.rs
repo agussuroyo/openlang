@@ -254,8 +254,14 @@ fn broadcast(sinks: &[Arc<dyn EventSink>], session: SessionId, body: EventBody) 
         body,
     };
     for s in sinks {
-        // A sink that cannot store a status event must not stop the translation.
-        let _ = s.accept(&event);
+        if let Err(error) = s.accept(&event) {
+            // A sink fails here at most once (`ReportOnce`), so this ends.
+            let failed = EventBody::Failed {
+                node: "sink".into(),
+                error,
+            };
+            broadcast(sinks, session, failed);
+        }
     }
 }
 
@@ -280,7 +286,10 @@ impl Session {
             id: SessionId::new(),
             stop: Arc::new(AtomicBool::new(false)),
             pipelines: Vec::new(),
-            sinks,
+            sinks: sinks
+                .into_iter()
+                .map(|s| Arc::new(ReportOnce::new(s)) as Arc<dyn EventSink>)
+                .collect(),
         };
         broadcast(
             &session.sinks,
