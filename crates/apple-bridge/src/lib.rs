@@ -9,11 +9,8 @@ use std::{
     time::Duration,
 };
 
-use openlang_core::{
-    Error, Result,
-    domain::SPEECH_RATE,
-    ports::{SttOutput, SttUpdate},
-};
+/// The bridge's errors are Apple's messages.
+pub type Result<T> = std::result::Result<T, String>;
 
 type SpeechCallback = extern "C" fn(*mut c_void, *const c_char, f64, f64, bool, *const c_char);
 type ProgressCallback = extern "C" fn(*mut c_void, f64);
@@ -79,7 +76,7 @@ unsafe fn take(p: *mut c_char) -> Option<String> {
 }
 
 unsafe fn check(error: *mut c_char) -> Result<()> {
-    unsafe { take(error) }.map_or(Ok(()), |e| Err(Error::Provider(e)))
+    unsafe { take(error) }.map_or(Ok(()), Err)
 }
 
 fn lines(p: *mut c_char) -> Vec<String> {
@@ -117,10 +114,22 @@ pub mod speech {
         }
     }
 
+    /// Recognized text, `start` and `end` from the first pushed sample.
+    #[derive(Debug, Clone, PartialEq)]
+    pub struct Update {
+        pub text: String,
+        pub start: Duration,
+        pub end: Duration,
+        pub is_final: bool,
+    }
+
+    /// Receives every update, or the error that stopped recognition.
+    pub type Output = Box<dyn Fn(Result<Update>) + Send + Sync>;
+
     pub struct Session {
         raw: *mut c_void,
         /// Read by the bridge until `ol_stt_finish` returns.
-        output: *mut SttOutput,
+        output: *mut Output,
     }
 
     // SAFETY: the Swift session is only used through `&mut self` or consumed by `finish`.
@@ -135,15 +144,14 @@ pub mod speech {
         error: *const c_char,
     ) {
         // SAFETY: `ctx` is the boxed output, freed only after the session has finished.
-        let output = unsafe { &*ctx.cast::<SttOutput>() };
+        let output = unsafe { &*ctx.cast::<Output>() };
         let read = |p| unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned();
         let seconds = |s: f64| Duration::try_from_secs_f64(s).unwrap_or_default();
         if !error.is_null() {
-            output(Err(Error::Provider(read(error))));
+            output(Err(read(error)));
         } else if !text.is_null() {
-            output(Ok(SttUpdate {
+            output(Ok(Update {
                 text: read(text),
-                language: None,
                 start: seconds(start),
                 end: seconds(end),
                 is_final,
@@ -152,26 +160,24 @@ pub mod speech {
     }
 
     impl Session {
-        pub fn open(tag: &str, output: SttOutput) -> Result<Self> {
+        /// Hears mono samples at `rate` per second.
+        pub fn open(tag: &str, rate: usize, output: Output) -> Result<Self> {
             let output = Box::into_raw(Box::new(output));
             let mut error = null_mut();
-            let rate = SPEECH_RATE as f64;
+            let rate = rate as f64;
             let raw =
                 unsafe { ol_stt_open(c(tag).as_ptr(), rate, output.cast(), on_update, &mut error) };
             if raw.is_null() {
                 // `output` is leaked on purpose: a listener that already started may still hold it.
-                let message = unsafe { take(error) }.unwrap_or_else(|| "unknown error".into());
-                return Err(Error::Provider(message));
+                return Err(unsafe { take(error) }.unwrap_or_else(|| "unknown error".into()));
             }
             Ok(Self { raw, output })
         }
 
-        /// Mono samples at `SPEECH_RATE`.
+        /// Mono samples at the rate it opened with.
         pub fn push(&mut self, samples: &[f32]) -> Result<()> {
             if self.raw.is_null() {
-                return Err(Error::Provider(
-                    "speech recognition already finished".into(),
-                ));
+                return Err("speech recognition already finished".into());
             }
             unsafe {
                 check(ol_stt_push(
@@ -237,10 +243,7 @@ pub mod translation {
         pub fn translate(&mut self, text: &str) -> Result<String> {
             let mut error = null_mut();
             let out = unsafe { take(ol_tr_translate(self.0, c(text).as_ptr(), &mut error)) };
-            out.ok_or_else(|| {
-                let message = unsafe { take(error) }.unwrap_or_else(|| "unknown error".into());
-                Error::Provider(message)
-            })
+            out.ok_or_else(|| unsafe { take(error) }.unwrap_or_else(|| "unknown error".into()))
         }
     }
 

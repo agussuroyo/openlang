@@ -11,7 +11,12 @@ use std::{
 };
 
 use openlang_apple_bridge::{Status, speech, translation};
-use openlang_core::{Error, Result, domain::AudioChunk, ports::*, registry::Registry};
+use openlang_core::{
+    Error, Result,
+    domain::{AudioChunk, SPEECH_RATE},
+    ports::*,
+    registry::Registry,
+};
 
 pub fn register(registry: &mut Registry) {
     registry.stt.push(Arc::new(AppleSpeech::default()));
@@ -65,7 +70,7 @@ impl Provider for AppleSpeech {
     }
     fn prepare(&self, job: &Job, progress: &Progress) -> Result<()> {
         let tag = source(job, SPEECH_NEEDS_SOURCE)?;
-        speech::install(tag, &|done| progress.report(done))
+        speech::install(tag, &|done| progress.report(done)).map_err(Error::Provider)
     }
 }
 
@@ -73,18 +78,29 @@ impl SpeechToText for AppleSpeech {
     fn open(&self, job: &Job, out: SttOutput) -> Result<Box<dyn SttSession>> {
         self.readiness(job).into_result()?;
         let tag = source(job, SPEECH_NEEDS_SOURCE)?;
-        Ok(Box::new(Speech(speech::Session::open(tag, out)?)))
+        let output: speech::Output = Box::new(move |update| {
+            out(update.map_err(Error::Provider).map(|u| SttUpdate {
+                text: u.text,
+                language: None,
+                start: u.start,
+                end: u.end,
+                is_final: u.is_final,
+            }))
+        });
+        let session = speech::Session::open(tag, SPEECH_RATE, output).map_err(Error::Provider)?;
+        Ok(Box::new(Speech(session)))
     }
 }
 
+/// Apple's recognizer as a session: the bridge's errors become provider errors.
 struct Speech(speech::Session);
 
 impl SttSession for Speech {
     fn push(&mut self, chunk: &AudioChunk) -> Result<()> {
-        self.0.push(&chunk.samples)
+        self.0.push(&chunk.samples).map_err(Error::Provider)
     }
     fn finish(&mut self) -> Result<()> {
-        self.0.finish()
+        self.0.finish().map_err(Error::Provider)
     }
 }
 
@@ -248,5 +264,6 @@ impl TranslatorSession for Translation {
         self.session
             .get_or_insert_with(|| translation::Session::open(&self.source, &self.target))
             .translate(text)
+            .map_err(Error::Provider)
     }
 }

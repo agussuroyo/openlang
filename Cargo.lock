@@ -3333,9 +3333,6 @@ dependencies = [
 [[package]]
 name = "openlang-apple-bridge"
 version = "0.1.0"
-dependencies = [
- "openlang-core",
-]
 
 [[package]]
 name = "openlang-audio-capture"
