@@ -273,14 +273,18 @@ mod tests {
         Err(Error::Paused("speakers".into()))
     }
 
+    /// What the download under way is told, through the progress it reports to.
+    fn told(d: &SpeakerDownload) -> Option<Halt> {
+        Progress::new(&|_| {}, d.halt_flag()).halt()
+    }
+
     #[test]
     fn only_one_download_runs() {
         let d = SpeakerDownload::default();
         assert_eq!(d.when_missing(Speakers::Labels), Missing::Fetch);
-        assert!(d.is_fetching());
         assert_eq!(d.when_missing(Speakers::Labels), Missing::Fetching);
         d.finished(&Ok(()), 1.0);
-        assert!(!d.is_fetching());
+        assert_eq!(d.when_missing(Speakers::Labels), Missing::Fetch);
     }
 
     #[test]
@@ -288,13 +292,13 @@ mod tests {
         let d = SpeakerDownload::default();
         d.when_missing(Speakers::Labels);
         assert_eq!(d.halt(Halt::Pause), None);
-        assert_eq!(d.halt_flag().get(), Some(Halt::Pause));
+        assert_eq!(told(&d), Some(Halt::Pause));
         d.finished(&paused(), 0.4);
         assert_eq!(d.when_missing(Speakers::Labels), Missing::Paused(0.4));
         assert_eq!(d.halt(Halt::Pause), None);
         d.resume();
         assert_eq!(d.when_missing(Speakers::Labels), Missing::Fetch);
-        assert_eq!(d.halt_flag().get(), None);
+        assert_eq!(told(&d), None);
     }
 
     #[test]
@@ -303,8 +307,8 @@ mod tests {
         d.when_missing(Speakers::Separate);
         d.finished(&paused(), 0.4);
         assert_eq!(d.halt(Halt::Cancel), Some(Speakers::Separate));
-        assert!(d.is_fetching());
-        assert_eq!(d.halt_flag().get(), Some(Halt::Cancel));
+        assert_eq!(told(&d), Some(Halt::Cancel));
+        assert_eq!(d.when_missing(Speakers::Labels), Missing::Fetching);
         d.finished(&Err(Error::Cancelled("speakers".into())), 0.0);
         assert_eq!(d.when_missing(Speakers::Labels), Missing::Fetch);
     }
@@ -316,8 +320,8 @@ mod tests {
         d.halt(Halt::Pause);
         d.halt(Halt::Cancel);
         assert_eq!(d.finished(&paused(), 0.4), Some(Speakers::Separate));
-        assert!(d.is_fetching());
-        assert_eq!(d.halt_flag().get(), Some(Halt::Cancel));
+        assert_eq!(told(&d), Some(Halt::Cancel));
+        assert_eq!(d.when_missing(Speakers::Labels), Missing::Fetching);
     }
 
     #[test]
@@ -325,8 +329,8 @@ mod tests {
         let d = SpeakerDownload::default();
         assert_eq!(d.halt(Halt::Cancel), None);
         assert_eq!(d.halt(Halt::Pause), None);
-        assert_eq!(d.halt_flag().get(), None);
+        assert_eq!(told(&d), None);
         d.resume();
-        assert!(!d.is_fetching());
+        assert_eq!(d.when_missing(Speakers::Labels), Missing::Fetch);
     }
 }
