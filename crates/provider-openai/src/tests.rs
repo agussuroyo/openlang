@@ -9,9 +9,11 @@ use std::{
 
 use crate::{
     add, register,
-    services::{Address, SERVICES, Service},
+    services::{Address, SERVICES, Service, SpeechApi},
 };
+use openlang_contract::{self as contract, Pace};
 use openlang_core::{domain::*, ports::*, registry::Registry};
+use serde_json::{Map, Value};
 
 fn serve(status: &'static str, body: &'static str) -> (String, mpsc::Receiver<Vec<u8>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -85,7 +87,32 @@ fn translates() {
     assert!(request.starts_with("POST /v1/chat/completions"));
     assert!(request.to_lowercase().contains("authorization: bearer k"));
     assert!(request.contains(r#"Good \"morning\""#));
-    assert!(request.contains(r#""temperature":0"#));
+}
+
+#[test]
+fn keeps_the_provider_contract() {
+    let r = registry();
+    let (base, _seen) = serve("200 OK", r#"{"text":"hello"}"#);
+    let stt = r.stt("openai-speech").unwrap().as_ref();
+    contract::stops_without_audio(stt, &job(&base, ""));
+    let talk = [tone(), vec![0.0; SPEECH_RATE]].concat();
+    let heard = contract::speech(stt, &job(&base, ""), &talk, Pace::Fast);
+    assert_eq!(heard.text, "hello");
+    // Every request may cost money, so only finished utterances are asked about.
+    assert_eq!(heard.partials, 0);
+    let (base, _seen) = serve("200 OK", r#"{"choices":[{"message":{"content":"Halo"}}]}"#);
+    let translator = r.translator("openai-translate").unwrap().as_ref();
+    assert_eq!(
+        contract::translation(translator, &job(&base, ""), "Hello"),
+        "Halo"
+    );
+}
+
+/// One second of tone, loud enough to be heard as speech.
+fn tone() -> Vec<f32> {
+    (0..SPEECH_RATE)
+        .map(|i| (i as f32 * 0.2).sin() * 0.3)
+        .collect()
 }
 
 /// Speaks one second of tone and returns what the engine heard.
@@ -95,12 +122,9 @@ fn hear(stt: &dyn SpeechToText, job: &Job) -> Vec<SttUpdate> {
     let mut s = stt
         .open(job, Arc::new(move |u| log.lock().unwrap().push(u.unwrap())))
         .unwrap();
-    let samples = (0..SPEECH_RATE)
-        .map(|i| (i as f32 * 0.2).sin() * 0.3)
-        .collect();
     s.push(&AudioChunk {
         format: AudioFormat::SPEECH,
-        samples,
+        samples: tone(),
         at: Duration::ZERO,
         speech: None,
     })
@@ -207,8 +231,14 @@ fn text_of(request: Vec<u8>) -> String {
     String::from_utf8_lossy(&request).into_owned()
 }
 
+/// The JSON body of an HTTP request.
+fn body_of(request: &str) -> Map<String, Value> {
+    let body = &request[request.find("\r\n\r\n").unwrap() + 4..];
+    serde_json::from_str(body).unwrap()
+}
+
 #[test]
-fn deepseek_translates_with_its_default_model_and_no_thinking() {
+fn a_service_translates_with_its_default_model_and_its_own_fields() {
     let (base, seen) = serve("200 OK", r#"{"choices":[{"message":{"content":"Halo"}}]}"#);
     let r = moved("deepseek", &base);
     let job = Job {
@@ -219,12 +249,20 @@ fn deepseek_translates_with_its_default_model_and_no_thinking() {
     assert_eq!(s.translate("Hello", "en").unwrap(), "Halo");
     let request = text_of(seen.recv().unwrap());
     assert!(request.starts_with("POST /chat/completions"), "{request}");
-    assert!(request.contains(r#""model":"deepseek-flash""#), "{request}");
-    assert!(
-        request.contains(r#""thinking":{"type":"disabled"}"#),
-        "{request}"
-    );
-    assert!(!request.contains("temperature"), "{request}");
+    let sent = body_of(&request);
+    let row = service("deepseek").translate.unwrap();
+    assert_eq!(sent["model"], row.model, "{request}");
+    // Nothing else of ours, since a service may refuse a field such as `temperature`.
+    let own: Map<String, Value> = serde_json::from_str(row.extra).unwrap();
+    let mut expected: Vec<&str> = own.keys().map(String::as_str).collect();
+    expected.extend(["model", "messages"]);
+    expected.sort_unstable();
+    let mut keys: Vec<&str> = sent.keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    assert_eq!(keys, expected, "{request}");
+    for (key, value) in &own {
+        assert_eq!(&sent[key], value, "{request}");
+    }
 }
 
 #[test]
@@ -272,17 +310,18 @@ fn a_cloud_service_needs_a_key_and_shares_it() {
 }
 
 #[test]
-fn every_service_is_well_formed() {
+fn every_service_opens() {
     let r = registry();
+    let job = Job {
+        options: options(&[("key", "k"), ("model", "m")]),
+        ..Job::default()
+    };
     for p in r.translators.iter() {
-        openlang_contract::descriptor(p.as_ref());
+        contract::descriptor(p.as_ref());
+        assert!(p.open(&job).is_ok(), "{}", p.descriptor().id);
     }
     for p in r.stt.iter() {
-        openlang_contract::descriptor(p.as_ref());
-    }
-    for s in SERVICES.iter().filter_map(|s| s.translate) {
-        let extra: serde_json::Value = serde_json::from_str(s.extra).unwrap();
-        assert!(extra.is_object(), "{}", s.extra);
+        contract::descriptor(p.as_ref());
     }
 }
 
@@ -305,5 +344,8 @@ fn openai_hears_and_reads_the_detected_language() {
         request.starts_with("POST /audio/transcriptions"),
         "{request}"
     );
-    assert!(request.contains("gpt-transcribe"), "{request}");
+    let Some(SpeechApi::OpenAi { model }) = service("openai").speech else {
+        panic!("openai has no speech api")
+    };
+    assert!(request.contains(model), "{request}");
 }
