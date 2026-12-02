@@ -343,6 +343,17 @@ pub struct Report {
     pub unsettled_original: Latency,
     /// The same for the translation's line.
     pub unsettled_translation: Latency,
+    /// Words of the original line shown solid whose text later changed, each with the line it
+    /// was solid in and the line that changed it.
+    pub changed_original: Vec<String>,
+    /// The same for the translation's line, while its segment's original line kept every solid
+    /// word: what the engine promised.
+    pub changed_translation: Vec<String>,
+    /// Solid words of the translation's line that changed after a solid word of their original
+    /// line did: the recognizer rewrote words it had agreed on.
+    pub changed_translation_rewritten: Vec<String>,
+    /// Each final transcript and its translation.
+    pub finals: Vec<(String, String)>,
 }
 
 /// What runs a session: the recognizer, the translator, Auto language and voice detection.
@@ -656,7 +667,30 @@ pub fn latency(engines: &Engines, job: &Job, talk: &Talk, stress: bool) -> Repor
             a.at,
         );
     }
+    let finals = arrivals
+        .iter()
+        .enumerate()
+        .filter(|(at, a)| {
+            let told_again = arrivals[at + 1..]
+                .iter()
+                .any(|b| b.segment.is_final && !b.translated && b.segment.id == a.segment.id);
+            a.segment.is_final && !a.translated && !told_again
+        })
+        .map(|(_, heard)| {
+            let translated = arrivals
+                .iter()
+                .rfind(|a| a.translated && a.segment.is_final && a.segment.id == heard.segment.id);
+            (
+                heard.text.clone(),
+                translated.map_or_else(String::new, |a| a.text.clone()),
+            )
+        })
+        .collect();
     Report {
+        changed_original: [caption.changed(0, false), caption.changed(0, true)].concat(),
+        changed_translation: caption.changed(1, false),
+        changed_translation_rewritten: caption.changed(1, true),
+        finals,
         unsettled_original: Latency::of(caption.unsettled(0)),
         unsettled_translation: Latency::of(caption.unsettled(1)),
         first_original: first(false),
