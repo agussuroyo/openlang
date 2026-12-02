@@ -11,21 +11,23 @@ import { PlaceGrid } from '../components/PlaceGrid';
 import { Slider } from '../components/Slider';
 import { useStore } from '../useSettings';
 
-const SHOW: [SubtitleShow, string][] = [
-  ['both', 'Both'],
-  ['translation', 'Translation'],
-  ['original', 'Original'],
-];
+// Records, so a new Rust variant fails the typecheck until it has a label.
+const SHOW = Object.entries({
+  both: 'Both',
+  translation: 'Translation',
+  original: 'Original',
+} satisfies Record<SubtitleShow, string>) as [SubtitleShow, string][];
 
-const SPEAKERS: [Speakers, string, string][] = [
-  ['off', 'Off', 'Lines show no names. Nothing extra runs.'],
-  ['labels', 'Labels', 'Light. Shows who talks, so you can tell people apart.'],
-  [
-    'separate',
+const SPEAKERS = Object.entries({
+  off: ['Off', 'Lines show no names. Nothing extra runs.'],
+  labels: ['Labels', 'Light. Shows who talks, so you can tell people apart.'],
+  separate: [
     'Separate voices',
     'Also splits two people who talk at once. Uses more CPU only while they overlap.',
   ],
-];
+} satisfies Record<Speakers, [string, string]>).map(
+  ([value, [label, note]]) => [value, label, note] as [Speakers, string, string],
+);
 
 // Two people talking, one sentence each.
 const SAMPLE: [original: string, translation: string][] = [
