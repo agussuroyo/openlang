@@ -25,7 +25,6 @@ const STEP: usize = SPEECH_RATE / 2;
 /// Each look tells again about this much before its end, so a voice known late labels its
 /// first words too.
 const RETOLD: Duration = SPEAKER_LATE;
-/// A speaker this likely or more talks in a frame.
 const ACTIVE: f32 = 0.5;
 /// A voice's vector is taken from at most this much of one stretch.
 const LONGEST_PRINT: usize = SPEECH_RATE * 3;
@@ -394,7 +393,6 @@ impl Listener {
         Ok(speaker)
     }
 
-    /// Where frame `frame` of a look starting at `from` begins.
     fn at(&self, from: Duration, frame: usize) -> Duration {
         from + self.frame * frame as u32
     }

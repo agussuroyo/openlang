@@ -177,7 +177,7 @@ speakers: Array<Speakers>, };
 export type SourceInfo = { descriptor: Descriptor, };
 
 /**
- * Who said a segment. Known voices remembered across sessions are planned as another variant.
+ * Who said a segment.
  */
 export type Speaker = { "kind": "you" } | { "kind": "person", number: number, };
 

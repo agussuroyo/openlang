@@ -9,7 +9,6 @@ use crate::{Result, domain::SPEECH_RATE, ports::VoiceSession};
 
 /// 32 ms at 16 kHz, the window voice detectors such as Silero work in.
 pub const FRAME: usize = 512;
-/// A frame this likely or more is speech.
 pub const SPEAKING: f32 = 0.5;
 /// A frame less likely than this is not speech. In between, the frame before decides, so a
 /// voice fading between words is not cut.

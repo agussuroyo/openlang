@@ -41,7 +41,7 @@ impl std::fmt::Display for Origin {
     }
 }
 
-/// Who said a segment. Known voices remembered across sessions are planned as another variant.
+/// Who said a segment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -91,10 +91,8 @@ impl AudioFormat {
     }
 }
 
-/// Samples in one second of `AudioFormat::SPEECH`.
 pub const SPEECH_RATE: usize = AudioFormat::SPEECH.sample_rate as usize;
 
-/// How long `samples` of `AudioFormat::SPEECH` last.
 pub fn speech_duration(samples: usize) -> Duration {
     AudioFormat::SPEECH.duration(samples)
 }

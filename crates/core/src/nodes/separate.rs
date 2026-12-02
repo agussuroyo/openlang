@@ -17,9 +17,7 @@ use crate::{
     timeline::Timeline,
 };
 
-/// Output for the voice that was talking, or the only one.
 pub const LANE_A: usize = 0;
-/// Output for a second voice talking at the same time.
 pub const LANE_B: usize = 1;
 
 /// Each sample's weight in the gain fit, for a time constant of 0.25 s.
@@ -50,7 +48,6 @@ fn silence(frame: &AudioChunk) -> Packet {
     like(frame, vec![0.0; frame.samples.len()], Some(0.0))
 }
 
-/// Where the middle of `frame` sits in the session.
 fn middle(frame: &AudioChunk) -> Duration {
     frame.at + speech_duration(frame.samples.len() / 2)
 }
@@ -730,7 +727,6 @@ impl Opener {
     }
 }
 
-/// Fed to the lifting thread.
 enum Fed {
     Frame(Arc<AudioChunk>),
     /// Lift everything fed, then stop.
@@ -748,11 +744,9 @@ struct Lifter {
     answers: Receiver<Answer>,
     /// Frames fed and not lifted yet, oldest first.
     waiting: VecDeque<Arc<AudioChunk>>,
-    /// Messages sent and not answered yet.
     unanswered: usize,
     /// Told to lift everything fed; nothing more is fed.
     ending: bool,
-    /// How late the separator gives its voice.
     delay: Duration,
     /// When lifting began, since the node began: audio kept from before is due from then.
     since: Duration,
@@ -1279,7 +1273,6 @@ mod tests {
         node: SeparateNode,
         clock: Clock,
         began: Instant,
-        /// When the next frame comes.
         due: Instant,
         probe: Arc<Probe>,
         lanes: Lanes,

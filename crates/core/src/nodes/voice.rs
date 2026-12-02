@@ -77,7 +77,6 @@ pub(super) struct Marker {
 }
 
 impl Marker {
-    /// Without a detector, loudness decides.
     pub(super) fn open(detector: Option<&Arc<dyn VoiceDetector>>, out: Emitter) -> Self {
         let framer = match detector.map(|d| d.open()) {
             Some(Ok(session)) => Framer::new(session),

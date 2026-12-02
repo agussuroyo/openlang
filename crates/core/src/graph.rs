@@ -62,7 +62,6 @@ struct QueueState {
 
 struct Queue {
     policy: QueuePolicy,
-    /// Packets a `Block` queue holds before its producer waits.
     capacity: usize,
     state: Mutex<QueueState>,
     changed: Condvar,
@@ -397,7 +396,6 @@ fn run(mut node: Box<dyn Node>, out: Emitter, queue: &Queue) {
 pub struct Graph {
     input: Emitter,
     queues: Vec<Arc<Queue>>,
-    /// Each node's name and thread.
     threads: Vec<(String, JoinHandle<()>)>,
     cancelled: Arc<AtomicBool>,
     closed: bool,

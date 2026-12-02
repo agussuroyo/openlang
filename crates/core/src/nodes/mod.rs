@@ -1,4 +1,4 @@
-//! Thin graph nodes around the ports.
+//! Graph nodes around the ports.
 
 mod enhance;
 mod separate;

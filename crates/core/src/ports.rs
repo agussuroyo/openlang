@@ -114,7 +114,7 @@ pub trait Provider: Send + Sync {
     fn location(&self, _options: &Options) -> Location {
         Location::OnDevice
     }
-    /// None for a stage that does not work on words.
+    /// Empty for a stage that does not work on words.
     fn languages(&self) -> Languages {
         Languages::default()
     }
@@ -272,7 +272,6 @@ pub trait TranslatorSession: Send {
 pub trait AudioSource: Send + Sync {
     fn descriptor(&self) -> &Descriptor;
     fn origin(&self) -> Origin;
-    /// Capture runs until the returned handle is dropped.
     fn open(&self) -> Result<(AudioReader, Box<dyn Capture>)>;
 }
 
@@ -289,7 +288,7 @@ pub trait TransformFactory: Send + Sync {
     fn create(&self, output: AudioFormat) -> Box<dyn AudioTransform>;
 }
 
-/// Receives everything that happens in a session: the screen today, history later.
+/// Receives everything that happens in a session, as the screen and the history do.
 pub trait EventSink: Send + Sync {
     fn accept(&self, event: &SessionEvent) -> Result<()>;
 }

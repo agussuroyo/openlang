@@ -23,7 +23,6 @@ pub struct Choice {
     pub options: Options,
 }
 
-/// How often partials are translated.
 const PARTIAL_INTERVAL: Duration = Duration::from_millis(250);
 
 #[derive(Debug, Clone)]
@@ -126,7 +125,6 @@ impl Plan {
             .collect()
     }
 
-    /// True when the voices of any source are told apart.
     fn tells_voices_apart(&self, registry: &Registry) -> bool {
         self.sources
             .iter()
@@ -135,7 +133,6 @@ impl Plan {
     }
 }
 
-/// The first of `choices`, if any.
 fn preferred(choices: &[Choice]) -> &[Choice] {
     &choices[..choices.len().min(1)]
 }
@@ -184,7 +181,6 @@ impl Speech {
     }
 }
 
-/// True when the voices of `origin` are told apart in a session of `plan`.
 fn tells_apart(registry: &Registry, plan: &Plan, origin: Origin) -> bool {
     speaker_stage(registry, plan, origin).is_some()
 }
@@ -438,7 +434,6 @@ impl Session {
 }
 
 const STOP_LIMIT: Duration = Duration::from_secs(6);
-/// How often stopping looks whether a pump is done.
 const STOP_POLL: Duration = Duration::from_millis(10);
 const TICK: Duration = Duration::from_millis(20);
 /// Sound bars move at this rate, whatever the tick.

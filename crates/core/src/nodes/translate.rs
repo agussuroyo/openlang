@@ -35,7 +35,6 @@ struct TranslatorChain {
     missing: Vec<usize>,
 }
 
-/// The first translator of the chain.
 const PREFERRED: usize = 0;
 /// How long a fallback answers after the preferred translator failed, so a slow failure does not
 /// hold every sentence. A missing model fails at once and is tried again on the next sentence.
@@ -240,7 +239,6 @@ struct Partials {
     chain: TranslatorChain,
     clauses: Arc<Clauses>,
     separator: &'static str,
-    /// The shortest time between two translations of unfinished speech.
     interval: Duration,
     out: Emitter,
 }
@@ -385,8 +383,6 @@ pub struct TranslateNode {
     clauses: Arc<Clauses>,
     /// Set once the translators are open: at start in lane A, on the first transcript in lane B.
     partials: Option<PartialWorker>,
-    /// Recent finals and their translations, so a final told again with its speaker is not
-    /// translated twice.
     translated: VecDeque<(Arc<Transcript>, String)>,
     interval: Duration,
     out: Option<Emitter>,

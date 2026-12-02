@@ -16,7 +16,6 @@ pub(crate) struct Clock {
     manual: Option<std::sync::Arc<manual::Manual>>,
 }
 
-/// Sends work to a helper thread.
 pub(crate) struct Feed<T> {
     to: To<T>,
     #[cfg(test)]
@@ -28,7 +27,6 @@ enum To<T> {
     Bounded(SyncSender<T>),
 }
 
-/// Where a helper thread waits for work.
 pub(crate) struct Inbox<T> {
     from: Receiver<T>,
     #[cfg(test)]
@@ -54,13 +52,11 @@ impl Clock {
         });
     }
 
-    /// Work for a helper thread.
     pub(crate) fn channel<T>(&self) -> (Feed<T>, Inbox<T>) {
         let (to, from) = channel();
         self.feed(To::Unbounded(to), from)
     }
 
-    /// Work for a helper thread, of which at most `bound` waits.
     pub(crate) fn sync_channel<T>(&self, bound: usize) -> (Feed<T>, Inbox<T>) {
         let (to, from) = sync_channel(bound);
         self.feed(To::Bounded(to), from)
@@ -82,7 +78,6 @@ impl Clock {
         (feed, inbox)
     }
 
-    /// Waits for an answer until `deadline`.
     pub(crate) fn recv_until<T>(
         &self,
         from: &Receiver<T>,
