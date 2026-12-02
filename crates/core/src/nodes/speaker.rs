@@ -210,6 +210,7 @@ impl Node for SpeakerNode {
         self.clock.spawn(move || {
             match Listener::open(overlap.as_ref(), embedder.as_ref(), emitter.clone(), spare) {
                 Ok(listener) => {
+                    // Nobody to tell once the node finished.
                     let _ = opened.send(());
                     listener.run(&wanted)
                 }
@@ -348,6 +349,7 @@ impl Listener {
                 self.out.report(e);
                 return;
             }
+            // Only a buffer handed back for reuse; the node may have finished.
             let _ = self.spare.send(look.samples);
         }
     }

@@ -434,6 +434,7 @@ impl Graph {
             self.input.close();
         }
         for (_, thread) in self.threads.drain(..) {
+            // `run` catches and reports a node's panics, so there is nothing left to tell.
             let _ = thread.join();
         }
     }

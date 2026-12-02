@@ -263,8 +263,10 @@ impl AutoLanguage {
         let before = self.retiring.take();
         let out = self.out.clone();
         self.retiring = Some(std::thread::spawn(move || {
-            if let Some(before) = before {
-                let _ = before.join();
+            if let Some(before) = before
+                && before.join().is_err()
+            {
+                out(Err(Error::Graph("a replaced recognizer panicked".into())));
             }
             let (said, last_words) = channel();
             let report = out.clone();
@@ -272,6 +274,7 @@ impl AutoLanguage {
                 if let Err(e) = old.finish() {
                     report(Err(e));
                 }
+                // Nobody listens after `LAST_WORDS_LIMIT`.
                 let _ = said.send(());
             });
             if last_words.recv_timeout(LAST_WORDS_LIMIT).is_err() {
@@ -424,8 +427,10 @@ impl SttSession for AutoLanguage {
         self.opening = None;
         self.votes.clear();
         self.feed();
-        if let Some(retiring) = self.retiring.take() {
-            let _ = retiring.join();
+        if let Some(retiring) = self.retiring.take()
+            && retiring.join().is_err()
+        {
+            (self.out)(Err(Error::Graph("a replaced recognizer panicked".into())));
         }
         self.recognizer.take().map_or(Ok(()), |mut r| r.finish())
     }

@@ -247,6 +247,7 @@ impl PartialWorker {
     }
 
     fn send(&self, partial: Arc<Transcript>) {
+        // Fails only once the worker is gone, which it reported; finals go on without it.
         let _ = self.jobs.send(partial);
     }
 
