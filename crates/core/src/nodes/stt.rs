@@ -63,12 +63,13 @@ impl Segmenter {
     fn transcript(&mut self, u: SttUpdate) -> Transcript {
         let offset = self.offset.unwrap_or_default();
         let (start, end) = (offset + u.start, offset + u.end);
+        let known = Speaker::of(self.origin);
         let t = Transcript {
             segment: Segment {
                 id: self.id,
                 revision: self.revision,
                 origin: self.origin,
-                speaker: Speaker::of(self.origin).or_else(|| self.talk.who(start, end)),
+                speaker: known.or_else(|| self.talk.who(start, end)),
                 start,
                 end,
                 is_final: u.is_final,
@@ -77,7 +78,7 @@ impl Segmenter {
             text: u.text,
         };
         self.revision += 1;
-        if u.is_final && Speaker::of(self.origin).is_none() {
+        if u.is_final && known.is_none() {
             self.forget_finals(end);
             self.finals.push_back(t.clone());
         }
