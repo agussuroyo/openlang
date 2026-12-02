@@ -73,7 +73,7 @@ impl Provider for Whisper {
     }
     fn languages(&self) -> Languages {
         Languages {
-            tags: (0..=get_lang_max_id())
+            tags: language_ids()
                 .filter_map(get_lang_str)
                 .map(str::to_owned)
                 .collect(),
@@ -141,7 +141,7 @@ impl SpeechToText for Whisper {
                 heard: None,
                 checked: false,
                 votes: Votes::default(),
-                languages: (0..=get_lang_max_id()).collect(),
+                languages: language_ids().collect(),
             },
             out,
             Some(PARTIAL_EVERY),
@@ -179,7 +179,15 @@ const SURE: f32 = 0.9;
 /// Whisper is surer of are kept: the first sentence after a video changed language was
 /// detected at 89 % and, heard in the old language, came out as nothing or as a translation.
 const LIKELY: f32 = 0.6;
+/// Of a recognizer's decodes and detections.
 const THREADS: usize = 4;
+/// Of the language detector's, which finds the language for another recognizer.
+const DETECTOR_THREADS: usize = 2;
+
+/// Every language whisper.cpp knows, by its id.
+fn language_ids() -> std::ops::RangeInclusive<i32> {
+    0..=get_lang_max_id()
+}
 
 /// The most likely of `allowed` languages in `samples`, with its chance.
 fn detect_language(

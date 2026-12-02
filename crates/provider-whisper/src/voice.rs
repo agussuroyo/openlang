@@ -63,7 +63,7 @@ impl VoiceDetector for Silero {
         let vad = SILERO
             .files(&self.models)
             .load(|| WhisperVadContext::new(path, params).map_err(failed))?;
-        Ok(Box::new(Listen {
+        Ok(Box::new(SileroSession {
             vad,
             heard: VecDeque::new(),
             waiting: 0,
@@ -71,14 +71,14 @@ impl VoiceDetector for Silero {
     }
 }
 
-struct Listen {
+struct SileroSession {
     vad: WhisperVadContext,
     /// The context and the frames not answered yet.
     heard: VecDeque<f32>,
     waiting: usize,
 }
 
-impl Listen {
+impl SileroSession {
     fn answer(&mut self) -> Result<Vec<f32>> {
         if self.waiting == 0 {
             return Ok(Vec::new());
@@ -101,7 +101,7 @@ impl Listen {
     }
 }
 
-impl VoiceSession for Listen {
+impl VoiceSession for SileroSession {
     fn hear(&mut self, samples: &[f32]) -> Result<Vec<f32>> {
         self.heard.extend(samples);
         self.waiting += samples.len() / FRAME;

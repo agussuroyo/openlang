@@ -15,20 +15,13 @@ pub const SPEAKING: f32 = 0.5;
 /// voice fading between words is not cut.
 const QUIET: f32 = 0.35;
 /// Quieter than this is never speech, whatever the noise floor.
-const FLOOR: f32 = 0.004;
+pub const FLOOR: f32 = 0.004;
 
 pub fn level(samples: &[f32]) -> f32 {
     if samples.is_empty() {
         return 0.0;
     }
     (samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32).sqrt()
-}
-
-/// At least one second of sound above silence.
-pub fn has_speech(samples: &[f32]) -> bool {
-    let (frames, _) = samples.as_chunks::<FRAME>();
-    let loud = frames.iter().filter(|f| level(*f) > FLOOR).count();
-    loud * FRAME >= SPEECH_RATE
 }
 
 /// Whether the latest frame is speech, from each frame's chance of speech.
@@ -292,13 +285,5 @@ mod tests {
             .map(|c| s.hear(c))
             .collect();
         assert_eq!(heard, [false, true, true, false, false]);
-    }
-
-    #[test]
-    fn speech_needs_one_loud_second() {
-        let voice = |ms: usize| vec![0.3; SPEECH_RATE * ms / 1000];
-        let silence = |ms: usize| vec![0.0005; SPEECH_RATE * ms / 1000];
-        assert!(has_speech(&[silence(2000), voice(1100)].concat()));
-        assert!(!has_speech(&[silence(2000), voice(900)].concat()));
     }
 }
