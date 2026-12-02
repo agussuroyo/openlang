@@ -605,8 +605,10 @@ mod tests {
         for edit in restarts {
             assert!(changed(edit).pipeline);
         }
-        let keeps: [fn(&mut Settings); 13] = [
+        let keeps: [fn(&mut Settings); 15] = [
             |s| s.heard_language = Some("en".into()),
+            |s| s.subtitle.show = SubtitleShow::Translation,
+            |s| s.subtitle.font = Some("Helvetica Neue".into()),
             |s| s.subtitle.text_size = 40,
             |s| s.subtitle.backdrop = false,
             |s| s.click_through = true,
@@ -633,6 +635,8 @@ mod tests {
         let now = Settings {
             heard_language: Some("en".into()),
             caption_width: 600.0,
+            caption_place: Place::preset(Edge::Start, Edge::Start),
+            island_place: Place::preset(Edge::Middle, Edge::End),
             ..Settings::default()
         };
         let sent = Settings {
@@ -643,6 +647,8 @@ mod tests {
         assert_eq!(edited.target_language, "ja");
         assert_eq!(edited.heard_language, now.heard_language);
         assert_eq!(edited.caption_width, now.caption_width);
+        assert_eq!(edited.caption_place, now.caption_place);
+        assert_eq!(edited.island_place, now.island_place);
     }
 
     #[test]
