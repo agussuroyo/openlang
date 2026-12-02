@@ -14,6 +14,9 @@ pub enum Error {
     Language(String),
     #[error("model not installed: {0}")]
     ModelMissing(String),
+    /// The user has to do something the app cannot do for them.
+    #[error("action needed: {0}")]
+    NeedsAction(String),
     #[error("invalid configuration: {0}")]
     Config(String),
     #[error("audio device: {0}")]

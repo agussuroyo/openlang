@@ -5,6 +5,7 @@ export type ErrorCode =
   | 'permission'
   | 'language'
   | 'model_missing'
+  | 'needs_action'
   | 'config'
   | 'device'
   | 'provider'

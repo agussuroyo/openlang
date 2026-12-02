@@ -38,11 +38,6 @@ pub trait Node: Send {
     fn finish(&mut self) -> Result<()> {
         Ok(())
     }
-
-    /// Partial packets are held back, and replaced by newer ones, until this moment.
-    fn ready_at(&self) -> Option<Instant> {
-        None
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -112,37 +107,20 @@ impl Queue {
         self.changed.notify_all();
     }
 
-    fn pop(&self, ready_at: Option<Instant>) -> Option<Packet> {
+    fn pop(&self) -> Option<Packet> {
         let mut s = lock(&self.state);
         loop {
             if self.cancelled.load(SeqCst) {
                 return None;
             }
-            let wait = match s.items.front() {
-                Some(front) if front.is_partial() && s.open_inputs > 0 => {
-                    ready_at.and_then(|at| at.checked_duration_since(Instant::now()))
-                }
-                Some(_) => None,
-                None if s.open_inputs == 0 => return None,
-                None => {
-                    s = self.changed.wait(s).unwrap_or_else(PoisonError::into_inner);
-                    continue;
-                }
-            };
-            match wait.filter(|d| !d.is_zero()) {
-                Some(d) => {
-                    s = self
-                        .changed
-                        .wait_timeout(s, d)
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .0;
-                }
-                None => {
-                    let packet = s.items.pop_front();
-                    self.changed.notify_all();
-                    return packet;
-                }
+            if let Some(packet) = s.items.pop_front() {
+                self.changed.notify_all();
+                return Some(packet);
             }
+            if s.open_inputs == 0 {
+                return None;
+            }
+            s = self.changed.wait(s).unwrap_or_else(PoisonError::into_inner);
         }
     }
 }
@@ -368,7 +346,7 @@ fn run(mut node: Box<dyn Node>, out: Emitter, queue: &Queue) {
         }
         true
     };
-    while let Some(packet) = queue.pop(if alive { node.ready_at() } else { None }) {
+    while let Some(packet) = queue.pop() {
         if alive {
             let mut packet = Some(packet);
             alive = guarded(&mut node, &mut |n| match packet.take() {

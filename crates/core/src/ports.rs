@@ -305,7 +305,7 @@ impl Readiness {
         match self {
             Self::Ready => Ok(()),
             Self::NeedsDownload { .. } => Err(Error::ModelMissing("download it first".into())),
-            Self::NeedsAction { message } => Err(Error::ModelMissing(message)),
+            Self::NeedsAction { message } => Err(Error::NeedsAction(message)),
             Self::Unsupported { message } => Err(Error::Language(message)),
         }
     }

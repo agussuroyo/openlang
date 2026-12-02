@@ -4,7 +4,7 @@ use std::{
     time::Duration,
 };
 
-use super::started;
+use super::{Lane, started};
 use crate::{
     Error, Result,
     auto_language::{AutoLanguage, Detection, needs_detector},
@@ -121,7 +121,8 @@ pub struct SttNode {
     /// The speaker the recognizer was last told about, and from when.
     told: Option<(Duration, Speaker)>,
     output: Option<SttOutput>,
-    /// Opens on the first sound instead of at start.
+    lane: Lane,
+    /// Opens on the first sound instead of at start: lane B until it first talks.
     lazy: bool,
 }
 
@@ -131,6 +132,7 @@ impl SttNode {
         providers: Vec<(Arc<dyn SpeechToText>, Job)>,
         detection: Option<Detection>,
         origin: Origin,
+        lane: Lane,
     ) -> Self {
         let language = providers
             .first()
@@ -146,15 +148,9 @@ impl SttNode {
             push_failed: false,
             told: None,
             output: None,
-            lazy: false,
+            lane,
+            lazy: !lane.opens_at_start(),
         }
-    }
-
-    /// Opens on the first sound, so a lane silent until two voices talk at once costs nothing
-    /// before.
-    pub fn lazy(mut self) -> Self {
-        self.lazy = true;
-        self
     }
 
     /// Remembers who talks, tells again the recent finals it names a speaker for, and tells
@@ -227,7 +223,7 @@ impl SttNode {
 
 impl Node for SttNode {
     fn name(&self) -> String {
-        "stt".into()
+        self.lane.name("stt")
     }
     fn accepts(&self) -> &'static [PacketKind] {
         &[PacketKind::Audio, PacketKind::Talkers]

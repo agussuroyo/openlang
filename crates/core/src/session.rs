@@ -110,7 +110,8 @@ pub trait Extension: Send + Sync {
     fn attach(&self, graph: &mut GraphBuilder, taps: &Taps) -> Result<()>;
 }
 
-struct Lane {
+/// The graph of one source and the thread that feeds it.
+struct Pipeline {
     graph: Graph,
     pump: JoinHandle<()>,
 }
@@ -125,27 +126,24 @@ struct Speech {
 }
 
 impl Speech {
-    /// Wires recognition, translation and the sinks after `from`. A `lazy` lane opens its
-    /// recognizer and translators on its first sound. Returns the transcript and translation
-    /// nodes.
+    /// Wires recognition, translation and the sinks of `lane` after `from`. Returns the
+    /// transcript and translation nodes.
     fn lane(
         &self,
         b: &mut GraphBuilder,
         from: Port,
-        lazy: bool,
+        lane: Lane,
         origin: Origin,
         sinks: &[Arc<dyn EventSink>],
         session: SessionId,
     ) -> Result<(NodeId, NodeId)> {
-        let mut stt = SttNode::new(self.stt.clone(), self.detection.clone(), origin);
-        let mut translate = TranslateNode::new(
+        let stt = SttNode::new(self.stt.clone(), self.detection.clone(), origin, lane);
+        let translate = TranslateNode::new(
             self.translators.clone(),
             self.target_language.clone(),
             self.partial_interval,
+            lane,
         );
-        if lazy {
-            (stt, translate) = (stt.lazy(), translate.lazy());
-        }
         let transcript = b.add_from(Box::new(stt), &[from])?;
         let translation = b.add(Box::new(translate), &[transcript])?;
         for sink in sinks {
@@ -177,15 +175,16 @@ fn speaker_stage<'a>(
     registry.speaker_stage(plan.speakers)
 }
 
-/// Where each speech lane starts after `voice`, from how voices are told apart.
+/// Where lane A and, with a separator, lane B start after `voice`, from how voices are told
+/// apart.
 fn speech_lanes(
     b: &mut GraphBuilder,
     stage: Option<SpeakerStage>,
     voice: NodeId,
     detector: Option<Arc<dyn VoiceDetector>>,
-) -> Result<Vec<Port>> {
+) -> Result<(Port, Option<Port>)> {
     let Some(stage) = stage else {
-        return Ok(vec![voice.into()]);
+        return Ok((voice.into(), None));
     };
     let speakers = b.add(
         Box::new(SpeakerNode::new(
@@ -195,19 +194,22 @@ fn speech_lanes(
         &[voice],
     )?;
     let Some(separator) = stage.separator else {
-        return Ok(vec![speakers.into()]);
+        return Ok((speakers.into(), None));
     };
     let separate = b.add(
         Box::new(SeparateNode::new(separator.clone(), detector)),
         &[speakers],
     )?;
-    Ok(vec![separate.output(LANE_A), separate.output(LANE_B)])
+    Ok((
+        separate.output(Lane::A.output()),
+        Some(separate.output(Lane::B.output())),
+    ))
 }
 
 pub struct Session {
     pub id: SessionId,
     stop: Arc<AtomicBool>,
-    lanes: Vec<Lane>,
+    pipelines: Vec<Pipeline>,
     sinks: Vec<Arc<dyn EventSink>>,
 }
 
@@ -264,7 +266,7 @@ impl Session {
         let mut session = Self {
             id: SessionId::new(),
             stop: Arc::new(AtomicBool::new(false)),
-            lanes: Vec::new(),
+            pipelines: Vec::new(),
             sinks,
         };
         broadcast(
@@ -306,9 +308,9 @@ impl Session {
                     extensions,
                     source.origin(),
                 )
-                .and_then(|b| session.open_lane(b, source, clock));
+                .and_then(|b| session.open_pipeline(b, source, clock));
             match opened {
-                Ok(lane) => session.lanes.push(lane),
+                Ok(pipeline) => session.pipelines.push(pipeline),
                 Err(e) => {
                     session.stop();
                     return Err(e);
@@ -345,15 +347,13 @@ impl Session {
             )))?,
         };
         let voice = b.add(Box::new(VoiceNode::new(registry.voice.clone())), &[audio])?;
-        let mut lanes = Vec::new();
         let stage = speaker_stage(registry, plan, origin);
-        let starts = speech_lanes(&mut b, stage, voice, registry.voice.clone())?;
-        // Lane B is silent until two voices talk at once.
-        for (i, from) in starts.into_iter().enumerate() {
-            let lazy = i > 0;
-            lanes.push(speech.lane(&mut b, from, lazy, origin, &self.sinks, self.id)?);
+        let (a, second) = speech_lanes(&mut b, stage, voice, registry.voice.clone())?;
+        let (transcript, translation) =
+            speech.lane(&mut b, a, Lane::A, origin, &self.sinks, self.id)?;
+        if let Some(from) = second {
+            speech.lane(&mut b, from, Lane::B, origin, &self.sinks, self.id)?;
         }
-        let (transcript, translation) = lanes[0];
         let taps = Taps {
             session: self.id,
             origin,
@@ -367,12 +367,12 @@ impl Session {
         Ok(b)
     }
 
-    fn open_lane(
+    fn open_pipeline(
         &self,
         builder: GraphBuilder,
         source: Arc<dyn AudioSource>,
         clock: Instant,
-    ) -> Result<Lane> {
+    ) -> Result<Pipeline> {
         let (sinks, id) = (self.sinks.clone(), self.id);
         let reporter: Reporter = Arc::new(move |node, error| {
             broadcast(
@@ -401,18 +401,18 @@ impl Session {
         };
         let input = graph.input();
         let pump = std::thread::spawn(move || pump.run(&input));
-        Ok(Lane { graph, pump })
+        Ok(Pipeline { graph, pump })
     }
 
     /// Waits for the last spoken words to be translated and delivered, but never longer than
     /// `STOP_LIMIT` per source.
     pub fn stop(mut self) {
         self.stop.store(true, SeqCst);
-        for lane in std::mem::take(&mut self.lanes) {
-            if lane.pump.join().is_err() {
+        for pipeline in std::mem::take(&mut self.pipelines) {
+            if pipeline.pump.join().is_err() {
                 self.failed("source", "audio pump panicked");
             }
-            for node in lane.graph.finish_within(STOP_LIMIT) {
+            for node in pipeline.graph.finish_within(STOP_LIMIT) {
                 self.failed(&node, "did not finish in time; its last words are lost");
             }
         }

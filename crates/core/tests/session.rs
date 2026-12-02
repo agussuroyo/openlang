@@ -12,7 +12,7 @@ use openlang_core::{
     Error, Result,
     domain::*,
     graph::{Emitter, Graph, GraphBuilder, Node},
-    nodes::{EnhanceNode, SttNode, TranslateNode, VoiceNode},
+    nodes::{EnhanceNode, Lane, SttNode, TranslateNode, VoiceNode},
     ports::*,
     realtime::{self, AudioReader},
     registry::Registry,
@@ -649,7 +649,7 @@ fn recognize(speech: Speech, chunks: usize) -> (Vec<String>, Vec<Transcript>) {
     let log = seen.clone();
     let (tx, rx) = mpsc::channel();
     let mut g = GraphBuilder::default();
-    let node = SttNode::new(vec![(stt, job())], None, Origin::System);
+    let node = SttNode::new(vec![(stt, job())], None, Origin::System, Lane::A);
     let root = g.root(Box::new(node)).unwrap();
     g.add(Box::new(Collect(tx, &[PacketKind::Transcript])), &[root])
         .unwrap();
@@ -730,7 +730,12 @@ fn a_final_does_not_hold_back_the_next_partial() {
     let good: Arc<dyn Translator> = registry().translator("good").unwrap().clone();
     let (tx, rx) = mpsc::channel();
     let mut g = GraphBuilder::default();
-    let node = TranslateNode::new(vec![(good, job())], "id".into(), Duration::from_secs(5));
+    let node = TranslateNode::new(
+        vec![(good, job())],
+        "id".into(),
+        Duration::from_secs(5),
+        Lane::A,
+    );
     let root = g.root(Box::new(node)).unwrap();
     g.add(Box::new(Collect(tx, &[PacketKind::Translation])), &[root])
         .unwrap();
@@ -820,7 +825,7 @@ fn translating(
 ) -> (Graph, mpsc::Receiver<(Packet, Instant)>) {
     let (tx, rx) = mpsc::channel();
     let mut g = GraphBuilder::default();
-    let node = TranslateNode::new(chain, "id".into(), partial_interval);
+    let node = TranslateNode::new(chain, "id".into(), partial_interval, Lane::A);
     let root = g.root(Box::new(node)).unwrap();
     g.add(Box::new(Collect(tx, &[PacketKind::Translation])), &[root])
         .unwrap();
@@ -884,7 +889,7 @@ fn a_fast_translator_translates_a_final_whole_once_it_is_known_to_be_fast() {
         asked: asked.clone(),
     });
     let mut g = GraphBuilder::default();
-    let node = TranslateNode::new(vec![(fast, job())], "id".into(), Duration::ZERO);
+    let node = TranslateNode::new(vec![(fast, job())], "id".into(), Duration::ZERO, Lane::A);
     g.root(Box::new(node)).unwrap();
     let graph = g.start(Arc::new(|_, _| {})).unwrap();
     let say = |partial: &str, end: &str| {
@@ -946,6 +951,38 @@ fn the_preferred_translator_answers_again_once_its_model_arrived() {
     assert_eq!(said("one"), "cloud:one");
     *arrived.lock().unwrap() = true;
     assert_eq!(said("two"), "local:two");
+    graph.finish();
+}
+
+/// Waits for the user to install something, and counts how often it is asked.
+struct WaitsForUser {
+    base: Base,
+    opens: Arc<Mutex<usize>>,
+}
+provider!(WaitsForUser);
+impl Translator for WaitsForUser {
+    fn open(&self, _: &Job) -> Result<Box<dyn TranslatorSession>> {
+        *self.opens.lock().unwrap() += 1;
+        Err(Error::NeedsAction("install the language".into()))
+    }
+}
+
+#[test]
+fn a_translator_waiting_for_the_user_is_not_asked_every_sentence() {
+    let opens = Arc::new(Mutex::new(0));
+    let waiting: Arc<dyn Translator> = Arc::new(WaitsForUser {
+        base: Base {
+            d: descriptor("waiting"),
+            location: Location::OnDevice,
+        },
+        opens: opens.clone(),
+    });
+    let cloud = registry().translator("cloud").unwrap().clone();
+    let (graph, rx) = translating(vec![(waiting, job()), (cloud, job())], Duration::ZERO);
+    assert_eq!(said_finally(&graph, &rx, "one"), "cloud:one");
+    let asked = *opens.lock().unwrap();
+    assert_eq!(said_finally(&graph, &rx, "two"), "cloud:two");
+    assert_eq!(*opens.lock().unwrap(), asked);
     graph.finish();
 }
 
