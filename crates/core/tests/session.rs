@@ -605,8 +605,61 @@ fn a_stuck_provider_cannot_block_stop() {
     g.root(Box::new(Stuck)).unwrap();
     let graph = g.start(Arc::new(|_, _| {})).unwrap();
     let t = Instant::now();
-    assert_eq!(graph.finish_within(Duration::from_millis(200)), ["stuck"]);
+    assert_eq!(
+        graph.finish_by(Instant::now() + Duration::from_millis(200)),
+        ["stuck"]
+    );
     assert!(t.elapsed() < Duration::from_secs(1));
+}
+
+/// Tells when it is finished.
+struct TellsFinish(mpsc::Sender<()>);
+impl Node for TellsFinish {
+    fn name(&self) -> String {
+        "tells finish".into()
+    }
+    fn accepts(&self) -> &'static [PacketKind] {
+        &[PacketKind::Audio]
+    }
+    fn emits(&self) -> &'static [PacketKind] {
+        &[PacketKind::Audio]
+    }
+    fn handle(&mut self, _: Packet) -> Result<()> {
+        Ok(())
+    }
+    fn finish(&mut self) -> Result<()> {
+        let _ = self.0.send(());
+        Ok(())
+    }
+}
+
+struct RefusesToStart;
+impl Node for RefusesToStart {
+    fn name(&self) -> String {
+        "refuses".into()
+    }
+    fn accepts(&self) -> &'static [PacketKind] {
+        &[PacketKind::Audio]
+    }
+    fn emits(&self) -> &'static [PacketKind] {
+        &[]
+    }
+    fn start(&mut self, _: Emitter) -> Result<()> {
+        Err(Error::Config("refused".into()))
+    }
+    fn handle(&mut self, _: Packet) -> Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn nodes_started_before_one_that_fails_to_start_are_finished() {
+    let (tx, finished) = mpsc::channel();
+    let mut g = GraphBuilder::default();
+    let root = g.root(Box::new(TellsFinish(tx))).unwrap();
+    g.add(Box::new(RefusesToStart), &[root]).unwrap();
+    assert!(g.start(Arc::new(|_, _| {})).is_err());
+    finished.recv_timeout(Duration::from_secs(1)).unwrap();
 }
 
 /// Forwards every packet it receives to a channel, with the time it arrived.

@@ -272,7 +272,8 @@ impl GraphBuilder {
         Ok(NodeId(0))
     }
 
-    /// Starts every node. If one fails to start, nothing keeps running.
+    /// Starts every node. If one fails to start, nothing keeps running: the nodes already
+    /// started are finished.
     pub fn start(mut self, reporter: Reporter) -> Result<Graph> {
         if self.slots.is_empty() {
             return Err(Error::Graph("empty graph".into()));
@@ -299,10 +300,13 @@ impl GraphBuilder {
         let input = emitter("input".into(), &[(0, 0)]);
 
         let mut emitters = Vec::new();
-        for slot in &mut self.slots {
+        for i in 0..self.slots.len() {
+            let slot = &mut self.slots[i];
             let out = emitter(slot.node.name(), &slot.targets);
             if let Err(e) = slot.node.start(out.clone()) {
                 cancelled.store(true, SeqCst);
+                let started: Vec<_> = self.slots.drain(..i).map(|s| s.node).collect();
+                finish_aside(started);
                 return Err(e);
             }
             emitters.push(out);
@@ -330,6 +334,18 @@ impl GraphBuilder {
             closed: false,
         })
     }
+}
+
+/// Finishes `nodes` on a thread of their own, never waited for: a recognizer that heard nothing
+/// may never finish, as Apple Speech does. What they emit goes nowhere, as the graph is
+/// cancelled.
+fn finish_aside(nodes: Vec<Box<dyn Node>>) {
+    std::thread::spawn(move || {
+        for mut node in nodes {
+            // The failed start is what is reported.
+            let _ = catch_unwind(AssertUnwindSafe(|| node.finish()));
+        }
+    });
 }
 
 fn run(mut node: Box<dyn Node>, out: Emitter, queue: &Queue) {
@@ -376,12 +392,11 @@ impl Graph {
         self.close();
     }
 
-    /// Like `finish`, but a node that does not return in time is left behind and its output
-    /// discarded. Returns the names of the nodes left behind.
-    pub fn finish_within(mut self, limit: Duration) -> Vec<String> {
+    /// Like `finish`, but a node that has not returned by `deadline` is left behind and its
+    /// output discarded. Returns the names of the nodes left behind.
+    pub fn finish_by(mut self, deadline: Instant) -> Vec<String> {
         self.closed = true;
         self.input.close();
-        let deadline = Instant::now() + limit;
         let running = |threads: &[(String, JoinHandle<()>)]| {
             threads.iter().any(|(_, thread)| !thread.is_finished())
         };

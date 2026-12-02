@@ -405,15 +405,21 @@ impl Session {
     }
 
     /// Waits for the last spoken words to be translated and delivered, but never longer than
-    /// `STOP_LIMIT` per source.
+    /// `STOP_LIMIT` in all.
     pub fn stop(mut self) {
         self.stop.store(true, SeqCst);
+        let deadline = Instant::now() + STOP_LIMIT;
         for pipeline in std::mem::take(&mut self.pipelines) {
+            // The pump hands over its last audio first. One stuck on a full queue is let go
+            // when the graph is cancelled at the deadline.
+            while !pipeline.pump.is_finished() && Instant::now() < deadline {
+                std::thread::sleep(STOP_POLL);
+            }
+            for node in pipeline.graph.finish_by(deadline) {
+                self.failed(&node, "did not finish in time; its last words are lost");
+            }
             if pipeline.pump.join().is_err() {
                 self.failed("source", "audio pump panicked");
-            }
-            for node in pipeline.graph.finish_within(STOP_LIMIT) {
-                self.failed(&node, "did not finish in time; its last words are lost");
             }
         }
         broadcast(
@@ -435,6 +441,8 @@ impl Session {
 }
 
 const STOP_LIMIT: Duration = Duration::from_secs(6);
+/// How often stopping looks whether a pump is done.
+const STOP_POLL: Duration = Duration::from_millis(10);
 const TICK: Duration = Duration::from_millis(20);
 /// Sound bars move at this rate, whatever the tick.
 const LEVEL_EVERY: Duration = Duration::from_millis(50);
