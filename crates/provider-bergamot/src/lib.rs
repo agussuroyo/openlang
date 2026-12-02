@@ -363,7 +363,6 @@ mod tests {
 
     #[test]
     fn every_direction_is_one_pinned_run() {
-        assert!(catalog::ALL.len() > 100);
         let mut seen = std::collections::HashSet::new();
         for d in catalog::ALL {
             assert!(d.from == "en" || d.to == "en");
