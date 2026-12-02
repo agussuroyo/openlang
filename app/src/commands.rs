@@ -15,11 +15,13 @@ use crate::{
 };
 
 #[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct SourceInfo {
     descriptor: Descriptor,
 }
 
 #[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Snapshot {
     settings: Settings,
     /// False when another app owns the shortcut.
@@ -245,6 +247,7 @@ const PRIVACY: &[(Origin, &str)] = &[];
 
 /// What the windows word and offer differently per system.
 #[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Platform {
     os: &'static str,
     privacy: Vec<Origin>,

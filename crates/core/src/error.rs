@@ -5,7 +5,10 @@ use crate::domain::Origin;
 pub type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "code", content = "detail", rename_all = "snake_case")]
+// `Error` is a global in TypeScript.
+#[cfg_attr(feature = "ts", ts(rename = "AppError"))]
 pub enum Error {
     /// The system refused to record this side of the conversation.
     #[error("permission needed to record {0}")]

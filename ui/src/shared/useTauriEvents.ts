@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
-import { on, type Events } from './tauri';
+import { on } from './tauri';
+import type { Events } from './types';
 
 type Handlers = { [K in keyof Events]?: (payload: Events[K]) => void };
 

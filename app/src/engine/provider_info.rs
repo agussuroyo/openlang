@@ -14,6 +14,7 @@ use super::{Engine, job};
 use crate::settings::Settings;
 
 #[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ProviderInfo {
     descriptor: Descriptor,
     location: Location,

@@ -6,25 +6,23 @@ use std::{
     time::Duration,
 };
 
-use openlang_core::{
-    Error, Result,
-    domain::{EventBody, SessionEvent},
-    ports::EventSink,
-};
+use openlang_core::{Error, Result};
 use serde::{Deserialize, Serialize};
 use tauri::{
-    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, PhysicalPosition, PhysicalSize,
-    WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+    AppHandle, LogicalPosition, LogicalSize, Manager, PhysicalPosition, PhysicalSize, WebviewUrl,
+    WebviewWindow, WebviewWindowBuilder,
     window::{Effect, EffectState, EffectsBuilder},
 };
 
 use crate::{
+    events,
     lock::lock,
     placement::{self, Edge, Monitor, Place, Rect},
     settings::Settings,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum Floating {
     Caption,
@@ -66,21 +64,6 @@ pub struct Desk {
     island: Mutex<(f64, f64)>,
     drag: Mutex<Option<(Floating, Rect)>>,
     resizes: AtomicU64,
-}
-
-/// Sends each session event to the window that shows it: words to the caption, the rest to the island.
-pub struct SessionWindows(pub AppHandle);
-
-impl EventSink for SessionWindows {
-    fn accept(&self, event: &SessionEvent) -> Result<()> {
-        let target = match event.body {
-            EventBody::Transcript(_) | EventBody::Translation(_) => Floating::Caption,
-            _ => Floating::Island,
-        };
-        self.0
-            .emit_to(target.label(), "session", event)
-            .map_err(|e| Error::Provider(format!("window: {e}")))
-    }
 }
 
 /// Windows places windows in pixels across displays of different scales; macOS and Linux in
@@ -185,7 +168,7 @@ pub fn arrange(app: &AppHandle, s: &Settings) {
         }
         put(&w, r);
         let (h, v) = s.island_place.edges();
-        let _ = app.emit_to(Floating::Island.label(), "edges", (h, v));
+        let _ = events::EDGES.emit_to(app, Floating::Island.label(), &(h, v));
     }
 }
 
@@ -385,7 +368,7 @@ fn blend_title_bar(builder: Builder) -> Builder {
 
 /// Shows or removes the sample caption that lets people see where subtitles will be.
 pub fn preview(app: &AppHandle, on: bool) {
-    let _ = app.emit_to(Floating::Caption.label(), "preview", on);
+    let _ = events::PREVIEW.emit_to(app, Floating::Caption.label(), &on);
 }
 
 /// Keeps the floating windows above other apps, including their full-screen spaces.

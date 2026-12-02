@@ -14,6 +14,7 @@ pub use crate::progress::{Halt, HaltFlag, Progress};
 pub type Options = BTreeMap<String, String>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum Location {
     OnDevice,
@@ -22,6 +23,7 @@ pub enum Location {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Descriptor {
     pub id: &'static str,
     pub name: &'static str,
@@ -31,6 +33,7 @@ pub struct Descriptor {
 
 /// One setting a provider needs. The settings screen is drawn from these.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Field {
     pub key: &'static str,
     pub label: &'static str,
@@ -39,6 +42,7 @@ pub struct Field {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum FieldKind {
     Text,
@@ -47,6 +51,7 @@ pub enum FieldKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Choice {
     pub value: &'static str,
     pub label: &'static str,
@@ -78,6 +83,7 @@ pub struct Job {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum Readiness {
     Ready,
@@ -94,6 +100,7 @@ pub enum Readiness {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Languages {
     /// BCP 47 tags.
     pub tags: Vec<String>,

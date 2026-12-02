@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::placement::{Edge, Place};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(default)]
 pub struct Settings {
     pub sources: Vec<String>,
@@ -42,6 +43,7 @@ pub struct Settings {
 
 /// Finished lines saved on this computer, never sent anywhere.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(default)]
 pub struct HistorySettings {
     pub save: bool,
@@ -60,6 +62,7 @@ impl Default for HistorySettings {
 
 /// How subtitles look. The caption window turns each field into CSS.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(default)]
 pub struct SubtitleStyle {
     pub show: SubtitleShow,
@@ -72,6 +75,7 @@ pub struct SubtitleStyle {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum SubtitleShow {
     Both,
@@ -125,6 +129,7 @@ impl SubtitleStyle {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum IslandMode {
     Always,

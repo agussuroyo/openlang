@@ -21,13 +21,14 @@ use openlang_core::{
     session::{Need, Needed, Session},
 };
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter};
+use tauri::AppHandle;
 
 use crate::{
+    events::{self, SessionWindows},
     history, hotkey,
     lock::lock,
     settings::{Settings, SettingsFile, secret_key},
-    windows::{self, Floating, SessionWindows},
+    windows::{self, Floating},
 };
 pub use provider_info::ProviderInfo;
 use settings_store::SettingsStore;
@@ -37,6 +38,7 @@ use start_download::{Ended, Paused, StartDownload};
 pub type Shared = Arc<Engine>;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum Status {
     Idle,
@@ -62,6 +64,7 @@ pub enum Status {
 /// A model that downloads while captions go on, for the island. Sent as `null` once it is done,
 /// and with `error` when it failed: captions go on without it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Download {
     pub name: String,
     pub progress: f32,
@@ -71,6 +74,7 @@ pub struct Download {
 
 /// A download people can pause, resume or cancel from the island.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum DownloadTarget {
     /// The models a Start waits for.
@@ -156,7 +160,7 @@ impl Engine {
 
     fn set_status(&self, status: Status) {
         *lock(&self.status) = status.clone();
-        let _ = self.app.emit("status", status);
+        let _ = events::STATUS.emit(&self.app, &status);
     }
 
     /// A Start begins a new conversation, with its own history file. A reopen keeps the file.
@@ -383,9 +387,7 @@ impl Engine {
 
     /// Tells the island how far a background download is; `None` once it is over.
     fn show_download(&self, download: Option<Download>) {
-        let _ = self
-            .app
-            .emit_to(Floating::Island.label(), "download", download);
+        let _ = events::DOWNLOAD.emit_to(&self.app, Floating::Island.label(), &download);
     }
 
     /// Reopens the running session with its speakers, when it went without them and the
@@ -543,7 +545,7 @@ impl Engine {
                 }
                 return Err(e);
             }
-            let _ = self.app.emit("settings", &new);
+            let _ = events::SETTINGS.emit(&self.app, &new);
             (changes, new)
         };
         // Outside the lock, placing windows may wait for the main thread; it reads the newest settings.

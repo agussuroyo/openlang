@@ -1,7 +1,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(test)]
+mod bindings;
 mod commands;
 mod engine;
+mod events;
 mod history;
 mod hotkey;
 mod lock;
@@ -150,6 +153,48 @@ fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
     }
 }
 
+/// Every command the windows can invoke, named once: the windows' `Command` type is generated
+/// from `COMMANDS` (`bindings.rs`).
+macro_rules! commands {
+    ($($module:ident :: $command:ident),* $(,)?) => {
+        fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
+            tauri::generate_handler![$($module::$command),*]
+        }
+
+        #[cfg(test)]
+        const COMMANDS: &[&str] = &[$(stringify!($command)),*];
+    };
+}
+
+commands![
+    commands::snapshot,
+    commands::current,
+    commands::save,
+    commands::set_secret,
+    commands::start,
+    commands::stop,
+    commands::pause_download,
+    commands::cancel_download,
+    commands::resume_download,
+    commands::show_settings,
+    commands::show_history,
+    history::history_sessions,
+    history::history_read,
+    history::history_delete,
+    history::history_delete_all,
+    history::history_export,
+    commands::set_visible,
+    commands::resize_island,
+    commands::fit_caption,
+    commands::drag_start,
+    commands::drag_move,
+    commands::drag_end,
+    commands::set_preset,
+    commands::preview,
+    commands::open_privacy,
+    commands::platform,
+];
+
 fn main() {
     // On Wayland, windows cannot place themselves or stay on top, and global shortcuts need
     // X11, so GTK runs through XWayland when it is there and the user has not chosen.
@@ -173,34 +218,7 @@ fn main() {
             open_settings(app)
         }))
         .plugin(shortcuts)
-        .invoke_handler(tauri::generate_handler![
-            commands::snapshot,
-            commands::current,
-            commands::save,
-            commands::set_secret,
-            commands::start,
-            commands::stop,
-            commands::pause_download,
-            commands::cancel_download,
-            commands::resume_download,
-            commands::show_settings,
-            commands::show_history,
-            history::history_sessions,
-            history::history_read,
-            history::history_delete,
-            history::history_delete_all,
-            history::history_export,
-            commands::set_visible,
-            commands::resize_island,
-            commands::fit_caption,
-            commands::drag_start,
-            commands::drag_move,
-            commands::drag_end,
-            commands::set_preset,
-            commands::preview,
-            commands::open_privacy,
-            commands::platform,
-        ])
+        .invoke_handler(handler())
         .on_window_event(on_window_event)
         .setup(setup)
         .build(tauri::generate_context!());

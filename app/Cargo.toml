@@ -19,6 +19,11 @@ speakers = ["dep:openlang-audio-speakers"]
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
+[dev-dependencies]
+# Writes the TypeScript side of the types the windows get (src/bindings.rs).
+openlang-core = { workspace = true, features = ["ts"] }
+ts-rs.workspace = true
+
 [dependencies]
 openlang-core.workspace = true
 openlang-audio-dsp.workspace = true

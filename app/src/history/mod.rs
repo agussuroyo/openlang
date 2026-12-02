@@ -5,19 +5,20 @@ mod writer;
 
 use openlang_core::{Error, Result};
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Manager, State};
 
-use store::{Entry, Summary};
-pub use store::{Store, now_ms};
+pub use store::{Entry, Store, Summary, now_ms};
 pub use writer::Writer;
 
-use crate::{commands::background, windows::HISTORY};
+use crate::{commands::background, events, windows::HISTORY};
 
 /// A line just saved, for the history window to show while the session runs.
 #[derive(Clone, Serialize)]
-struct Saved<'a> {
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(rename = "SavedLine"))]
+pub struct Saved {
     session: String,
-    line: &'a Entry,
+    line: Entry,
 }
 
 /// Saves a session into the conversation `file` while `saving` says so; the history window, when
@@ -32,9 +33,9 @@ pub fn writer(
     Writer::start(store, file, saving, move |session, line| {
         let saved = Saved {
             session: session.to_string(),
-            line,
+            line: line.clone(),
         };
-        let _ = app.emit_to(HISTORY.label, "history_line", saved);
+        let _ = events::HISTORY_LINE.emit_to(&app, HISTORY.label, &saved);
     })
 }
 

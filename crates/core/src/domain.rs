@@ -9,6 +9,7 @@ pub const EVENT_SCHEMA: u32 = 6;
 macro_rules! id {
     ($name:ident) => {
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+        #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
         pub struct $name(pub Uuid);
 
         impl $name {
@@ -24,6 +25,7 @@ id!(SegmentId);
 
 /// Which side of the conversation the audio came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum Origin {
     System,
@@ -41,6 +43,7 @@ impl std::fmt::Display for Origin {
 
 /// Who said a segment. Known voices remembered across sessions are planned as another variant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Speaker {
     /// The microphone's user.
@@ -51,6 +54,7 @@ pub enum Speaker {
 
 /// How much work goes into telling voices apart; each level loads only the models it needs.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum Speakers {
     Off,
@@ -136,18 +140,22 @@ impl AudioChunk {
 
 /// Identity and timing shared by everything derived from one stretch of speech.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Segment {
     pub id: SegmentId,
     pub revision: u32,
     pub origin: Origin,
     /// `None` while not known, or when speakers are not told apart.
     pub speaker: Option<Speaker>,
+    #[cfg_attr(feature = "ts", ts(type = "{ secs: number; nanos: number }"))]
     pub start: Duration,
+    #[cfg_attr(feature = "ts", ts(type = "{ secs: number; nanos: number }"))]
     pub end: Duration,
     pub is_final: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Transcript {
     pub segment: Segment,
     /// `None` while Auto was asked for and the recognizer did not say which it heard.
@@ -156,6 +164,7 @@ pub struct Transcript {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Translation {
     pub segment: Segment,
     pub source: String,
@@ -235,6 +244,7 @@ impl Packet {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct SessionEvent {
     pub schema: u32,
     pub session: SessionId,
@@ -242,6 +252,7 @@ pub struct SessionEvent {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub enum EventBody {
     Started(SessionInfo),
@@ -272,6 +283,7 @@ pub enum EventBody {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct SessionInfo {
     pub started_at_unix_ms: u64,
     pub origins: Vec<Origin>,
