@@ -315,7 +315,7 @@ pub fn preset(app: &AppHandle, which: Floating, s: &Settings, h: Edge, v: Edge) 
     let screens = monitors(app);
     let now = which
         .place(s)
-        .resolve(Floating::Caption.size(app, s), &screens)
+        .resolve(which.size(app, s), &screens)
         .and_then(|r| placement::nearest(r, &screens));
     Place::Preset {
         h,
