@@ -37,6 +37,8 @@ const KEPT: usize = WINDOW + 2 * STEP;
 const REPLAY: usize = RATE * 30;
 /// How long `finish` waits for a recognizer that is still opening.
 const OPEN_LIMIT: Duration = Duration::from_secs(3);
+/// How long `finish` waits for the detection under way.
+const DETECTION_LIMIT: Duration = Duration::from_secs(2);
 /// How long a new recognizer's output waits for the last words of the one it replaces.
 const LAST_WORDS_LIMIT: Duration = Duration::from_secs(3);
 
@@ -107,7 +109,8 @@ pub struct AutoLanguage {
     since_detection: usize,
     first_at: Option<Duration>,
     votes: Votes<Duration>,
-    requests: Feed<(Duration, Vec<f32>)>,
+    /// `None` once finishing.
+    requests: Option<Feed<(Duration, Vec<f32>)>>,
     /// A detection is running; windows are skipped meanwhile.
     detecting: bool,
     /// `None` once the detector stopped.
@@ -181,7 +184,7 @@ impl AutoLanguage {
             since_detection: 0,
             first_at: None,
             votes: Votes::default(),
-            requests,
+            requests: Some(requests),
             detecting: false,
             answers: Some(answers),
             clock,
@@ -210,10 +213,10 @@ impl AutoLanguage {
         }
         let from = chunk.end().saturating_sub(speech_duration(WINDOW));
         // Fails only once the detector stopped, which `read_answers` reports.
-        self.detecting = self
-            .requests
-            .send((from, self.window.iter().copied().collect()))
-            .is_ok();
+        self.detecting = self.requests.as_ref().is_some_and(|r| {
+            r.send((from, self.window.iter().copied().collect()))
+                .is_ok()
+        });
     }
 
     fn read_answers(&mut self) {
@@ -454,9 +457,16 @@ impl SttSession for AutoLanguage {
         }
     }
 
-    /// The detector thread ends by itself once its last request is done. A recognizer still
-    /// opening is waited for at most `OPEN_LIMIT`, then left to its thread to finish.
+    /// The detector is let go once its detection under way is done, waited for at most
+    /// `DETECTION_LIMIT`: a Whisper detector holds GPU memory, which ggml aborts on when it is
+    /// still held at process exit. A recognizer still opening is waited for at most
+    /// `OPEN_LIMIT`, then left to its thread to finish.
     fn finish(&mut self) -> Result<()> {
+        self.requests = None;
+        if let Some(answers) = self.answers.take() {
+            let deadline = self.clock.now() + DETECTION_LIMIT;
+            while self.clock.recv_until(&answers, deadline).is_ok() {}
+        }
         self.take_opened(OPEN_LIMIT);
         self.opening = None;
         self.votes.clear();

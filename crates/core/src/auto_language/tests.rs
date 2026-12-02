@@ -395,6 +395,15 @@ fn stops_at_once_when_nobody_spoke() {
 }
 
 #[test]
+fn finish_lets_the_detector_go() {
+    let mut r = run(vec![("id", 0.9)]);
+    r.speak(4);
+    r.auto.finish().unwrap();
+    // The detector session held the other count.
+    assert_eq!(Arc::strong_count(&r.detections), 1);
+}
+
+#[test]
 fn starts_in_the_language_heard_last_time_before_any_detection() {
     let mut r = run_hinted(vec![("en", 0.9)], "en-US");
     r.speak(2);
