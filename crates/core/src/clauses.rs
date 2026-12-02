@@ -1,14 +1,21 @@
 //! Speech translated clause by clause: a complete clause is translated once, so each new partial
-//! costs only its last, still growing clause, and the final only what changed. A growing clause
-//! is cut after words that settled, so their translation settles too instead of changing with
-//! every word that follows (a target language that orders words differently rewrites it).
+//! costs only its last, still growing clause, and the final only what changed. The translations
+//! of leading complete clauses whose words settled are shown solid, and every later partial and
+//! the final start with them exactly, so solid words never change while the words they translate
+//! stay. A growing clause is never cut: a few words translated alone read badly, and the final
+//! would have to keep them.
 
 use std::{
     collections::{HashMap, VecDeque},
     sync::Mutex,
 };
 
-use crate::{Result, domain::SegmentId, language::ends_clause, settle::units, sync::lock};
+use crate::{
+    Result,
+    domain::SegmentId,
+    language::{ends_clause, ends_sentence},
+    sync::lock,
+};
 
 /// Recent segments a translate node remembers: their clause translations here, and in
 /// `TranslateNode` the finals ended and their translations. It must cover every final that can
@@ -22,18 +29,29 @@ enum Part<'a> {
     Ask(&'a str),
 }
 
-/// Words of a growing clause that settled make a piece of their own once there are this many
-/// (characters in text without spaces): translated once, their translation settles with them.
-/// Fewer words translate too poorly alone.
-const CUT_WORDS: usize = 4;
+/// A leading clause, or run of clauses, whose translation was shown solid.
+struct Settled {
+    /// Its words, as `words` tells them.
+    words: Vec<String>,
+    translated: String,
+}
 
 /// What one segment's partials translated.
 struct Known {
     segment: SegmentId,
-    /// Translations by clause, or run of clauses or pieces, known by its words.
+    /// Translations by clause, or run of clauses, known by its words.
     translated: HashMap<String, String>,
-    /// Where unfinished speech is cut inside a clause: after how many words, and those words.
-    cuts: Vec<(usize, String)>,
+    /// The translations shown solid, in order from the start.
+    settled: Vec<Settled>,
+}
+
+/// How the final of a segment translates what its partials did not settle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rest {
+    /// In one call, for the best wording.
+    Whole,
+    /// Reusing every clause a partial translated, so a slow translator is asked less.
+    Reuse,
 }
 
 /// Clause translations of the latest segments, shared by their partials and their final.
@@ -43,16 +61,16 @@ pub struct Clauses {
 }
 
 impl Clauses {
-    /// Translates unfinished `text` of `segment`, reusing every run of clauses already
-    /// translated by an earlier call, the longest first. Translating happens outside the lock, so
-    /// callers never wait for each other.
+    /// Translates unfinished `text` of `segment`: the translations already settled, then every
+    /// run of clauses translated by an earlier call, the longest first, then the rest. Translating
+    /// happens outside the lock, so callers never wait for each other.
     ///
     /// Each call to a translator costs a fixed overhead. Unfinished speech still pays it per
     /// missing clause, and keeps each one, so the next partial can reuse it.
     ///
     /// Returns the translation and how much of it (in bytes) has settled: the translations of
-    /// the leading complete clauses and pieces within the first `settled` bytes of `text`, which
-    /// the next partial reuses as they are.
+    /// the leading complete clauses within the first `settled` bytes of `text`. Every later
+    /// translation of `segment` starts with them, as long as its text starts with their words.
     pub fn translate_partial(
         &self,
         segment: SegmentId,
@@ -61,25 +79,28 @@ impl Clauses {
         separator: &str,
         mut translate: impl FnMut(&str) -> Result<String>,
     ) -> Result<(String, usize)> {
-        let mut out = String::new();
-        let mut fixed = 0;
+        let (mut out, rest) = self.settled(segment, text, separator);
+        let mut fixed = out.len();
         let mut steady = true;
-        let pieces = self.pieces(segment, text, settled);
-        for (part, end) in self.plan(segment, text, &pieces, false) {
+        let offset = text.len() - rest.len();
+        for (part, end) in self.plan(segment, rest, &split(rest), false) {
             let translated = match part {
                 Part::Known(known) => known,
                 Part::Ask(clause) => {
-                    let translated = translate(clause)?;
+                    let translated = clause_end(clause, translate(clause)?, separator);
                     self.put(segment, clause, &translated);
                     translated
                 }
             };
+            let complete = end < rest.trim_end().len() || ends_clause(&rest[..end]);
+            steady = steady
+                && complete
+                && offset + end <= settled
+                && self.settle(segment, &text[..offset + end], &translated);
             if !out.is_empty() {
                 out.push_str(separator);
             }
             out.push_str(&translated);
-            let complete = end < text.trim_end().len() || ends_clause(&text[..end]);
-            steady &= complete && end <= settled;
             if steady {
                 fixed = out.len();
             }
@@ -87,23 +108,85 @@ impl Clauses {
         Ok((out, fixed))
     }
 
-    /// Like `translate_partial`, for the final of `segment`. A final has no next partial, so its
-    /// missing clauses that follow each other go in one call, and nothing is kept.
+    /// Like `translate_partial`, for the final of `segment`: it starts with the translations its
+    /// partials settled, and translates the rest as `rest` says. Nothing is kept.
     pub fn translate_final(
         &self,
         segment: SegmentId,
         text: &str,
         separator: &str,
+        rest: Rest,
         mut translate: impl FnMut(&str) -> Result<String>,
     ) -> Result<String> {
-        let parts = self
-            .plan(segment, text, &split(text), true)
+        let (settled, text) = self.settled(segment, text, separator);
+        let mut parts = Vec::new();
+        if !settled.is_empty() {
+            parts.push(settled);
+        }
+        if !text.is_empty() {
+            match rest {
+                Rest::Whole => parts.push(translate(text)?),
+                Rest::Reuse => {
+                    for (part, _) in self.plan(segment, text, &split(text), true) {
+                        parts.push(match part {
+                            Part::Known(known) => known,
+                            Part::Ask(run) => translate(run)?,
+                        });
+                    }
+                }
+            }
+        }
+        Ok(parts.join(separator))
+    }
+
+    /// The settled translations `text` still starts with, joined by `separator` as they were
+    /// shown, and the text after their words. Settled translations whose words `text` no longer
+    /// starts with are forgotten.
+    fn settled<'a>(&self, segment: SegmentId, text: &'a str, separator: &str) -> (String, &'a str) {
+        let said = words(text);
+        let mut segments = lock(&self.segments);
+        let known = Self::entry(&mut segments, segment);
+        let mut at = 0;
+        let kept = known
+            .settled
+            .iter()
+            .take_while(|s| {
+                let agree = said
+                    .get(at..at + s.words.len())
+                    .is_some_and(|same| same.iter().map(|(_, w)| w).eq(&s.words));
+                at += s.words.len();
+                agree
+            })
+            .count();
+        known.settled.truncate(kept);
+        let words: usize = known.settled.iter().map(|s| s.words.len()).sum();
+        let Some(last) = words.checked_sub(1) else {
+            return (String::new(), text);
+        };
+        let out = known.settled.iter().map(|s| s.translated.as_str());
+        let out = out.collect::<Vec<_>>().join(separator);
+        (out, after(text, said[last].0))
+    }
+
+    /// Settles `translated`, the translation of the words of `said` after those already
+    /// settled. Text without words cannot be told again, so it does not settle.
+    fn settle(&self, segment: SegmentId, said: &str, translated: &str) -> bool {
+        let mut segments = lock(&self.segments);
+        let known = Self::entry(&mut segments, segment);
+        let before: usize = known.settled.iter().map(|s| s.words.len()).sum();
+        let words: Vec<String> = words(said)
             .into_iter()
-            .map(|(part, _)| match part {
-                Part::Known(known) => Ok(known),
-                Part::Ask(run) => translate(run),
-            });
-        Ok(parts.collect::<Result<Vec<_>>>()?.join(separator))
+            .skip(before)
+            .map(|(_, w)| w)
+            .collect();
+        if words.is_empty() {
+            return false;
+        }
+        known.settled.push(Settled {
+            words,
+            translated: translated.to_owned(),
+        });
+        true
     }
 
     /// What to ask the translator for: each run of clauses already known, the longest first, and
@@ -140,59 +223,6 @@ impl Clauses {
         plan
     }
 
-    /// The clauses of unfinished `text`, with the growing one cut after words that settled
-    /// (within its first `settled` bytes), so they keep their translation while it grows. A cut
-    /// stays while the words before it stay the same.
-    fn pieces<'a>(&self, segment: SegmentId, text: &'a str, settled: usize) -> Vec<&'a str> {
-        let words = units(text);
-        let said = |n: usize| {
-            words[..n]
-                .iter()
-                .map(|(_, w)| w.as_str())
-                .collect::<Vec<_>>()
-                .join(" ")
-        };
-        let mut segments = lock(&self.segments);
-        let known = Self::entry(&mut segments, segment);
-        let kept = known
-            .cuts
-            .iter()
-            .take_while(|(n, before)| *n < words.len() && said(*n) == *before)
-            .count();
-        known.cuts.truncate(kept);
-        let agreed = words.iter().take_while(|(end, _)| *end <= settled).count();
-        let clause_start = (0..agreed)
-            .rev()
-            .find(|&i| ends_clause(&text[..words[i].0]))
-            .map_or(0, |i| i + 1);
-        let from = known.cuts.last().map_or(0, |(n, _)| *n).max(clause_start);
-        if agreed < words.len() && agreed >= from + CUT_WORDS {
-            known.cuts.push((agreed, said(agreed)));
-        }
-        let mut cuts = known.cuts.iter().map(|(n, _)| words[*n - 1].0).peekable();
-        let mut pieces = Vec::new();
-        for clause in split(text) {
-            let mut rest = clause;
-            let end = |part: &str| part.as_ptr() as usize - text.as_ptr() as usize + part.len();
-            let start = end(clause) - clause.len();
-            while let Some(&cut) = cuts.peek() {
-                if cut <= start {
-                    cuts.next();
-                    continue;
-                }
-                if cut >= end(clause) {
-                    break;
-                }
-                let at = cut - (end(rest) - rest.len());
-                pieces.push(rest[..at].trim());
-                rest = rest[at..].trim();
-                cuts.next();
-            }
-            pieces.push(rest);
-        }
-        pieces
-    }
-
     /// The translations of `segment`, remembered from now on as one of the latest.
     fn entry(segments: &mut VecDeque<Known>, segment: SegmentId) -> &mut Known {
         let at = match segments.iter().position(|k| k.segment == segment) {
@@ -204,7 +234,7 @@ impl Clauses {
                 segments.push_back(Known {
                     segment,
                     translated: HashMap::new(),
-                    cuts: Vec::new(),
+                    settled: Vec::new(),
                 });
                 segments.len() - 1
             }
@@ -242,6 +272,60 @@ fn split(text: &str) -> Vec<&str> {
     clauses.push(text[from..].trim());
     clauses.retain(|c| !c.is_empty());
     clauses
+}
+
+/// A clause translated alone often comes back as a sentence: a full stop or exclamation mark at
+/// its end becomes the source's clause mark, as a script with spaces (`separator`) or without
+/// writes it, so the sentence reads on. A question mark stays: the translator heard a question.
+fn clause_end(source: &str, mut translated: String, separator: &str) -> String {
+    let Some(mark) = source.trim_end().chars().next_back() else {
+        return translated;
+    };
+    let stops = ['.', '!', '。', '！'];
+    if ends_sentence(source) || !ends_clause(source) || !translated.trim_end().ends_with(stops) {
+        return translated;
+    }
+    let mark = match (mark, separator.is_empty()) {
+        ('，' | '、', false) => ',',
+        ('；', false) => ';',
+        ('：', false) => ':',
+        (',', true) => '，',
+        (';', true) => '；',
+        (':', true) => '：',
+        (mark, _) => mark,
+    };
+    let end = translated.trim_end().len();
+    let last = translated[..end]
+        .chars()
+        .next_back()
+        .map_or(0, char::len_utf8);
+    translated.replace_range(end - last.., &mark.to_string());
+    translated
+}
+
+/// The words of `text`, each with where it ends: its letters and digits in lowercase, as `key`
+/// tells them apart, so a new comma or capital is the same word.
+fn words(text: &str) -> Vec<(usize, String)> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    for (at, c) in text.char_indices() {
+        if c.is_alphanumeric() {
+            word.extend(c.to_lowercase());
+        } else if !word.is_empty() {
+            words.push((at, std::mem::take(&mut word)));
+        }
+    }
+    if !word.is_empty() {
+        words.push((text.len(), word));
+    }
+    words
+}
+
+/// The text after a word that ends at `end`, without the punctuation that closes it.
+fn after(text: &str, end: usize) -> &str {
+    let rest = &text[end..];
+    rest.trim_start_matches(|c: char| !c.is_alphanumeric() && !c.is_whitespace())
+        .trim_start()
 }
 
 /// Unfinished speech often comes without the punctuation and capitals its final gets, so a clause
@@ -334,7 +418,7 @@ mod tests {
     }
 
     #[test]
-    fn a_growing_clause_is_cut_after_enough_settled_words() {
+    fn a_growing_clause_is_not_cut() {
         let asked = RefCell::new(Vec::new());
         let upper = |s: &str| {
             asked.borrow_mut().push(s.to_owned());
@@ -342,25 +426,52 @@ mod tests {
         };
         let c = Clauses::default();
         let id = SegmentId::new();
-        let partial = |text: &str, settled: &str| {
-            c.translate_partial(id, text, settled.len(), " ", upper)
-                .unwrap()
-        };
-        partial("one two three four five six", "");
         let six = "one two three four five six";
-        let (text, settled) = partial("One two three four five six seven", six);
-        assert_eq!(text, "ONE TWO THREE FOUR FIVE SIX SEVEN");
-        assert_eq!(settled, six.len());
-        // Too few settled words since the cut for another one.
-        let (_, settled) = partial(
-            "one two three four five six seven eight",
-            "one two three four five six seven",
-        );
-        assert_eq!(settled, six.len());
-        assert_eq!(asked.borrow()[1..], ["seven", "seven eight"]);
-        // Words before the cut changed: the cut goes.
-        let (_, settled) = partial("one two three four five sticks seven eight", "");
+        c.translate_partial(id, six, 0, " ", upper).unwrap();
+        let (_, settled) = c
+            .translate_partial(
+                id,
+                "one two three four five six seven",
+                six.len(),
+                " ",
+                upper,
+            )
+            .unwrap();
         assert_eq!(settled, 0);
+        assert_eq!(asked.borrow()[1..], ["one two three four five six seven"]);
+    }
+
+    #[test]
+    fn what_settled_starts_every_later_translation_while_its_words_stay() {
+        let c = Clauses::default();
+        let id = SegmentId::new();
+        let calls = RefCell::new(0);
+        // Each call translates differently, as a translator given other context would.
+        let changing = |s: &str| {
+            *calls.borrow_mut() += 1;
+            Ok(format!("{}{}", s.to_uppercase(), calls.borrow()))
+        };
+        let first = "Hello there, my";
+        c.translate_partial(id, first, 0, " ", changing).unwrap();
+        let (out, settled) = c
+            .translate_partial(id, "Hello there, my friend", first.len(), " ", changing)
+            .unwrap();
+        let solid = out[..settled].to_owned();
+        assert_eq!(solid, "HELLO THERE,1");
+        // Heard without its comma, and its final translated whole: the solid words stay.
+        let (out, _) = c
+            .translate_partial(id, "hello there my friend how", 0, " ", changing)
+            .unwrap();
+        assert!(out.starts_with(&solid), "{out}");
+        let out = c
+            .translate_final(id, "Hello there, my friend.", " ", Rest::Whole, changing)
+            .unwrap();
+        assert_eq!(out, format!("{solid} MY FRIEND.{}", calls.borrow()));
+        // Words that were solid changed: so does their translation.
+        let out = c
+            .translate_final(id, "Hello, their friend.", " ", Rest::Whole, changing)
+            .unwrap();
+        assert!(!out.starts_with(&solid), "{out}");
     }
 
     #[test]
@@ -376,7 +487,13 @@ mod tests {
             .unwrap();
         asked.borrow_mut().clear();
         let out = c
-            .translate_final(id, "Hello there, my friend, how are you?", " ", same)
+            .translate_final(
+                id,
+                "Hello there, my friend, how are you?",
+                " ",
+                Rest::Reuse,
+                same,
+            )
             .unwrap();
         assert_eq!(out, "Hello there, my friend, how are you?");
         assert_eq!(*asked.borrow(), ["how are you?"]);
@@ -395,7 +512,13 @@ mod tests {
             .unwrap();
         asked.borrow_mut().clear();
         let out = c
-            .translate_final(id, "Zero, one, two, three, four,  five.", " ", same)
+            .translate_final(
+                id,
+                "Zero, one, two, three, four,  five.",
+                " ",
+                Rest::Reuse,
+                same,
+            )
             .unwrap();
         // "three" was heard without its comma, and is the same clause.
         assert_eq!(out, "Zero, one, two, three four,  five.");
@@ -424,6 +547,7 @@ mod tests {
                 id,
                 "We chose the park, because it was sunny. So nice.",
                 " ",
+                Rest::Reuse,
                 same,
             )
             .unwrap();
@@ -464,6 +588,19 @@ mod tests {
         assert_eq!(*asked.borrow(), 0, "the newest segment is known");
         c.translate_partial(ids[0], "Hi.", 0, " ", count).unwrap();
         assert_eq!(*asked.borrow(), 1, "the oldest segment was forgotten");
+    }
+
+    #[test]
+    fn a_clause_translated_as_a_sentence_ends_as_a_clause() {
+        let end = |source: &str, translated: &str, separator: &str| {
+            clause_end(source, translated.to_owned(), separator)
+        };
+        assert_eq!(end("Listeners,", "Pendengar.", " "), "Pendengar,");
+        assert_eq!(end("Hello there,", "你好。", ""), "你好，");
+        assert_eq!(end("你好，", "Hello! ", " "), "Hello,");
+        assert_eq!(end("Done.", "Selesai.", " "), "Selesai.");
+        assert_eq!(end("would you,", "apakah Anda?", " "), "apakah Anda?");
+        assert_eq!(end("growing", "tumbuh.", " "), "tumbuh.");
     }
 
     #[test]

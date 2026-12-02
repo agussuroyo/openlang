@@ -199,7 +199,7 @@ impl TranslatorSession for Timed {
 }
 
 /// What a translator taking `took` per call is asked for the finals of two sentences, each
-/// after a partial of it.
+/// after its partials.
 fn asked_for_finals(took: Duration) -> [Vec<String>; 2] {
     let clock = Clock::manual();
     let asked = Arc::default();
@@ -216,26 +216,32 @@ fn asked_for_finals(took: Duration) -> [Vec<String>; 2] {
         clock.clone(),
     );
     let mut node = Driven::start(node);
-    let mut say = |partial: &str, end: &str| {
+    let mut say = |partials: &[&str], end: &str| {
         let id = SegmentId::new();
-        node.handle(transcript(id, partial, false));
-        clock.advance_to(clock.now() + Duration::from_secs(5));
+        for partial in partials {
+            node.handle(transcript(id, partial, false));
+            clock.advance_to(clock.now() + Duration::from_secs(5));
+        }
         lock(&asked).clear();
         node.handle(transcript(id, end, true));
         lock(&asked).clone()
     };
-    [say("Hello, th", "Hello, there"), say("Bye, no", "Bye, now")]
+    [
+        say(&["Hello, th"], "Hello, there"),
+        say(&["Bye, no", "Bye, now, so"], "Bye, now, so long."),
+    ]
 }
 
 #[test]
-fn a_fast_translator_translates_a_final_whole_once_it_is_known_to_be_fast() {
+fn a_fast_translator_translates_what_did_not_settle_in_one_call() {
     // As measured: Apple's low-latency translation about 30 ms a call, high fidelity 0.5 s.
     let fast = asked_for_finals(Duration::from_millis(30));
     let slow = asked_for_finals(Duration::from_millis(500));
     // Its speed is not known yet: the final reuses the clause its partial translated.
     assert_eq!(fast[0], ["there"]);
-    assert_eq!(fast[1], ["Bye, now"]);
-    assert_eq!(slow, [["there"], ["now"]]);
+    // "Bye," settled and stays as it was shown.
+    assert_eq!(fast[1], ["now, so long."]);
+    assert_eq!(slow, [["there"], ["so long."]]);
 }
 
 /// Its model is missing until `arrived`, as while a model downloads.

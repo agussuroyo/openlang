@@ -12,7 +12,7 @@ use std::{
 use super::{Lane, not_started, started};
 use crate::{
     Error, Result,
-    clauses::{Clauses, RECENT_SEGMENTS},
+    clauses::{Clauses, RECENT_SEGMENTS, Rest},
     clock::{Clock, Feed, Inbox},
     domain::*,
     graph::{Emitter, Node, QueuePolicy},
@@ -229,9 +229,10 @@ struct Delivery {
     /// Finals emitted so far.
     ended_total: usize,
     closed: bool,
-    /// Finals being translated. Translation services answer one request at a time, so the
-    /// worker waits for these.
-    finals: usize,
+    /// Segments whose final is being translated. Translation services answer one request at a
+    /// time, so the worker waits for these, and a partial of one is not emitted: the final may
+    /// not start with what the partial settled.
+    finals: Vec<SegmentId>,
 }
 
 /// Ended segments remembered. A partial that took longer than this many finals is dropped, since
@@ -281,7 +282,7 @@ impl PartialWorker {
     /// The final of `segment` is being translated: the worker starts nothing new until the
     /// answer is dropped. Drop it before the final is emitted, so no partial can follow it.
     fn final_started(&self, segment: SegmentId) -> FinalUnderway<'_> {
-        lock(&self.delivery.0).finals += 1;
+        lock(&self.delivery.0).finals.push(segment);
         FinalUnderway {
             worker: self,
             segment,
@@ -306,7 +307,9 @@ impl Drop for FinalUnderway<'_> {
     fn drop(&mut self) {
         let (state, finals_done) = &*self.worker.delivery;
         let mut delivery = lock(state);
-        delivery.finals -= 1;
+        if let Some(at) = delivery.finals.iter().position(|s| *s == self.segment) {
+            delivery.finals.swap_remove(at);
+        }
         delivery.ended_total += 1;
         delivery.ended.push_back(self.segment);
         if delivery.ended.len() > ENDED_KEPT {
@@ -339,7 +342,7 @@ fn translate_partials(
         // A newer partial replaces the one that waits.
         while let Some(at) = next.and_then(|(at, ended)| {
             let d = lock(state);
-            let final_since = d.finals > 0 || d.ended_total != ended;
+            let final_since = !d.finals.is_empty() || d.ended_total != ended;
             if final_since || d.closed {
                 return None;
             }
@@ -352,7 +355,7 @@ fn translate_partials(
             }
         }
         let began_after = finals_done
-            .wait_while(lock(state), |d| d.finals > 0 && !d.closed)
+            .wait_while(lock(state), |d| !d.finals.is_empty() && !d.closed)
             .unwrap_or_else(PoisonError::into_inner)
             .ended_total;
         while let Ok(newer) = queue.recv_until(clock.now()) {
@@ -376,7 +379,7 @@ fn translate_partials(
             return;
         }
         let late = delivery.ended_total - began_after >= ENDED_KEPT;
-        if !late && !delivery.ended.contains(&t.segment.id) {
+        if !late && !delivery.ended.contains(&id) && !delivery.finals.contains(&id) {
             out.emit(translation(&t, &target, text, settled));
         }
     }
@@ -386,12 +389,13 @@ fn translate_partials(
 /// twice.
 const TRANSLATED_KEPT: usize = RECENT_SEGMENTS;
 
-/// A translator that answers this fast translates a final whole, for the best wording. A slower
-/// one reuses the clauses of its partials instead (see `Clauses`).
+/// A translator that answers this fast translates what a final's partials did not settle in one
+/// call, for the best wording. A slower one reuses the clauses of its partials instead (see
+/// `Clauses`).
 const FAST_CALL: Duration = Duration::from_millis(200);
 
-/// Translates partials clause by clause, at most once per interval, and finals whole or from
-/// clauses by the translator's speed.
+/// Translates partials clause by clause, at most once per interval, and finals from the clauses
+/// their partials settled.
 pub struct TranslateNode {
     lane: Lane,
     finals: TranslatorChain,
@@ -510,21 +514,22 @@ impl Node for TranslateNode {
         }
         let underway = partials.final_started(t.segment.id);
         let target = self.finals.target.clone();
-        let whole = self.last_call < FAST_CALL;
+        let rest = if self.last_call < FAST_CALL {
+            Rest::Whole
+        } else {
+            Rest::Reuse
+        };
         let (finals, last_call, clock) = (&mut self.finals, &mut self.last_call, &self.clock);
-        let mut translate = |text: &str| {
+        let translate = |text: &str| {
             let began = clock.now();
             let translated = finals.translate(text, source(&t), Some(out));
             *last_call = clock.now() - began;
             translated
         };
-        let translated = if whole {
-            translate(&t.text)
-        } else {
-            let id = t.segment.id;
-            self.clauses
-                .translate_final(id, &t.text, self.separator, translate)
-        };
+        let id = t.segment.id;
+        let translated = self
+            .clauses
+            .translate_final(id, &t.text, self.separator, rest, translate);
         // Already reported. The original text closes the segment, so no stale partial
         // translation stays on screen.
         if let Ok(text) = &translated {
