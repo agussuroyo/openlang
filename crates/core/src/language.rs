@@ -5,27 +5,43 @@ pub fn primary(tag: &str) -> &str {
     tag.split(['-', '_']).next().unwrap_or(tag)
 }
 
+/// Tags, and each of their parts, are case-insensitive: `zh-Hant` is `zh-hant`.
+pub fn same_tag(a: &str, b: &str) -> bool {
+    a.eq_ignore_ascii_case(b)
+}
+
 /// Chinese in traditional characters: `zh-Hant`, or a region that writes them.
 pub fn traditional_chinese(tag: &str) -> bool {
-    primary(tag).eq_ignore_ascii_case("zh")
-        && tag.split(['-', '_']).skip(1).any(|part| {
-            ["hant", "tw", "hk", "mo"]
-                .iter()
-                .any(|t| part.eq_ignore_ascii_case(t))
-        })
+    same_tag(primary(tag), "zh")
+        && tag
+            .split(['-', '_'])
+            .skip(1)
+            .any(|part| ["hant", "tw", "hk", "mo"].iter().any(|t| same_tag(part, t)))
 }
 
 /// Text in `a` reads as `b` without translation. Chinese scripts count as different.
 pub fn same_language(a: &str, b: &str) -> bool {
-    primary(a).eq_ignore_ascii_case(primary(b)) && traditional_chinese(a) == traditional_chinese(b)
+    same_tag(primary(a), primary(b)) && traditional_chinese(a) == traditional_chinese(b)
 }
 
-/// Chinese and Japanese are written without spaces between words.
-pub fn word_separator(tag: &str) -> &'static str {
-    match primary(tag).to_ascii_lowercase().as_str() {
-        "zh" | "ja" => "",
-        _ => " ",
-    }
+/// Words are written with spaces between them. Chinese and Japanese write none.
+pub fn spaced(tag: &str) -> bool {
+    !["zh", "ja"].iter().any(|t| same_tag(primary(tag), t))
+}
+
+/// Punctuation that ends a sentence, in Latin and in full-width (Chinese, Japanese) scripts.
+const SENTENCE_ENDS: [char; 6] = ['.', '?', '!', '。', '？', '！'];
+/// Punctuation that ends a clause inside a sentence.
+const CLAUSE_ENDS: [char; 7] = [',', ';', ':', '、', '，', '；', '：'];
+
+/// `word`, or text, ends with the punctuation that ends a sentence.
+pub fn ends_sentence(word: &str) -> bool {
+    word.trim_end().ends_with(SENTENCE_ENDS)
+}
+
+/// `word`, or text, ends with the punctuation that ends a clause or a sentence.
+pub fn ends_clause(word: &str) -> bool {
+    ends_sentence(word) || word.trim_end().ends_with(CLAUSE_ENDS)
 }
 
 #[cfg(test)]
@@ -43,8 +59,19 @@ mod tests {
 
     #[test]
     fn only_chinese_and_japanese_go_without_spaces() {
-        assert_eq!(word_separator("ja-JP"), "");
-        assert_eq!(word_separator("zh-Hant"), "");
-        assert_eq!(word_separator("id"), " ");
+        assert!(!spaced("ja-JP"));
+        assert!(!spaced("ZH-Hant"));
+        assert!(spaced("id"));
+    }
+
+    #[test]
+    fn sentences_end_before_clauses() {
+        assert!(ends_sentence("home."));
+        assert!(ends_sentence("ですか？"));
+        assert!(!ends_sentence("Listeners,"));
+        assert!(ends_clause("Listeners,"));
+        assert!(ends_clause("你好，"));
+        assert!(ends_clause("asks."));
+        assert!(!ends_clause("3.5"));
     }
 }

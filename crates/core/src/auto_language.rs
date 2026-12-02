@@ -19,7 +19,7 @@ use crate::{
     Error, Result,
     domain::{AudioChunk, SPEECH_RATE, Speaker, speech_duration},
     graph::lock,
-    language::primary,
+    language::{primary, same_tag},
     ports::*,
 };
 
@@ -125,13 +125,15 @@ impl<T: Copy> Votes<T> {
             self.candidate = None;
             return Verdict::Wait;
         }
-        if self.current() == Some(found.language.as_str()) {
+        if self.current().is_some_and(|c| same_tag(c, &found.language)) {
             self.candidate = None;
             self.settled = true;
             return Verdict::Agreed;
         }
         let (times, first) = match &self.candidate {
-            Some((language, times, first)) if *language == found.language => (times + 1, *first),
+            Some((language, times, first)) if same_tag(language, &found.language) => {
+                (times + 1, *first)
+            }
             _ => (1, at),
         };
         if times < rule.times {
@@ -250,7 +252,7 @@ impl AutoLanguage {
             .hint
             .as_deref()
             .map(primary)
-            .filter(|h| allowed.contains(*h))
+            .filter(|h| allowed.iter().any(|a| same_tag(a, h)))
             .map(str::to_owned);
         let mut detection = detection.detector.open(allowed.into_iter().collect())?;
         // One request at a time: a busy detector skips windows instead of falling behind.

@@ -6,7 +6,12 @@ use std::{
     sync::Mutex,
 };
 
-use crate::{Result, domain::SegmentId, graph::lock, language::word_separator};
+use crate::{
+    Result,
+    domain::SegmentId,
+    graph::lock,
+    language::{ends_clause, spaced},
+};
 
 /// Segments whose clauses are kept: the one being spoken, and those whose final may still be
 /// on its way.
@@ -70,7 +75,7 @@ impl Clauses {
                 }
             })
             .collect::<Result<Vec<_>>>()?;
-        Ok(parts.join(word_separator(target)))
+        Ok(parts.join(if spaced(target) { " " } else { "" }))
     }
 
     fn get(&self, segment: SegmentId, clause: &str) -> Option<String> {
@@ -100,14 +105,9 @@ fn split(text: &str) -> Vec<&str> {
     let mut from = 0;
     let mut chars = text.char_indices().peekable();
     while let Some((i, c)) = chars.next() {
+        let end = i + c.len_utf8();
         let next_is_space = chars.peek().is_some_and(|(_, n)| n.is_whitespace());
-        let ends = match c {
-            '.' | ',' | '?' | '!' | ';' | ':' => next_is_space,
-            '。' | '、' | '？' | '！' | '，' | '；' | '：' => true,
-            _ => false,
-        };
-        if ends {
-            let end = i + c.len_utf8();
+        if ends_clause(&text[i..end]) && (next_is_space || !c.is_ascii()) {
             clauses.push(text[from..end].trim());
             from = end;
         }
