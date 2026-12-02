@@ -41,12 +41,23 @@ pub struct Plan {
     pub speakers: Speakers,
 }
 
-/// A provider that must be ready before a plan starts, with the job it will run.
+/// When a session needs a provider ready.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Need {
+    /// Start waits for it.
+    Required,
+    /// Start prepares it, but the session runs without it, such as the voice detector:
+    /// loudness then decides.
+    Optional,
+    /// The session starts without it, and runs with it once it is ready: the speaker models.
+    Later,
+}
+
+/// A provider that must be ready for a plan, with the job it will run.
 pub struct Needed {
     pub provider: Arc<dyn Provider>,
     pub job: Job,
-    /// The session runs without it, such as the voice detector: loudness then decides.
-    pub optional: bool,
+    pub need: Need,
 }
 
 impl Plan {
@@ -59,40 +70,75 @@ impl Plan {
         }
     }
 
-    /// What must be ready before this plan starts, after consent is checked. Only the preferred
-    /// recognizer and translator: fallbacks must already be usable. Speaker models are not
-    /// listed, a session starts without them (`Registry::speaker_models`).
+    /// Everything that must be ready for this plan, after consent is checked. Only the preferred
+    /// recognizer and translator: fallbacks must already be usable. Speaker models only when a
+    /// source's voices are told apart.
     pub fn needs(&self, registry: &Registry) -> Result<Vec<Needed>> {
         let mut needs = Vec::new();
-        if let Some(c) = self.stt.first() {
-            let stt = registry.stt(&c.id)?;
-            check_consent(stt.as_ref(), &c.options, self.allow_network)?;
-            let job = self.job(&c.options);
-            let provider = auto_language::to_prepare(stt, registry.detector.as_ref(), &job);
+        for (stt, job) in self.resolve(preferred(&self.stt), |id| registry.stt(id))? {
             needs.push(Needed {
-                provider,
+                provider: auto_language::to_prepare(&stt, registry.detector.as_ref(), &job),
                 job,
-                optional: false,
+                need: Need::Required,
             });
         }
-        if let Some(c) = self.translators.first() {
-            let translator = registry.translator(&c.id)?;
-            check_consent(translator.as_ref(), &c.options, self.allow_network)?;
+        for (translator, job) in
+            self.resolve(preferred(&self.translators), |id| registry.translator(id))?
+        {
             needs.push(Needed {
-                provider: translator.clone(),
-                job: self.job(&c.options),
-                optional: false,
+                provider: translator,
+                job,
+                need: Need::Required,
             });
         }
         if let Some(voice) = &registry.voice {
             needs.push(Needed {
                 provider: voice.clone(),
                 job: Job::default(),
-                optional: true,
+                need: Need::Optional,
             });
+        }
+        if self.tells_voices_apart(registry) {
+            for model in registry.speaker_models(self.speakers) {
+                needs.push(Needed {
+                    provider: model,
+                    job: Job::default(),
+                    need: Need::Later,
+                });
+            }
         }
         Ok(needs)
     }
+
+    /// The providers `find` gives for `choices`, in order, each with its job, once the user
+    /// allowed each to run.
+    fn resolve<'a, T: Provider + ?Sized + 'a>(
+        &self,
+        choices: &[Choice],
+        find: impl Fn(&str) -> Result<&'a Arc<T>>,
+    ) -> Result<Vec<(Arc<T>, Job)>> {
+        choices
+            .iter()
+            .map(|c| {
+                let provider = find(&c.id)?.clone();
+                check_consent(provider.as_ref(), &c.options, self.allow_network)?;
+                Ok((provider, self.job(&c.options)))
+            })
+            .collect()
+    }
+
+    /// True when the voices of any source are told apart.
+    fn tells_voices_apart(&self, registry: &Registry) -> bool {
+        self.sources
+            .iter()
+            .filter_map(|id| registry.source(id).ok())
+            .any(|source| tells_apart(registry, self, source.origin()))
+    }
+}
+
+/// The first of `choices`, if any.
+fn preferred(choices: &[Choice]) -> &[Choice] {
+    &choices[..choices.len().min(1)]
 }
 
 /// Where an extension can connect. Transcript and translation are lane A's only: lane B, the
@@ -157,7 +203,7 @@ impl Speech {
 }
 
 /// True when the voices of `origin` are told apart in a session of `plan`.
-pub fn tells_apart(registry: &Registry, plan: &Plan, origin: Origin) -> bool {
+fn tells_apart(registry: &Registry, plan: &Plan, origin: Origin) -> bool {
     speaker_stage(registry, plan, origin).is_some()
 }
 
@@ -245,18 +291,8 @@ impl Session {
             .resampler
             .clone()
             .ok_or_else(|| Error::Config("no resampler installed".into()))?;
-        let mut stt = Vec::new();
-        for c in &plan.stt {
-            let p = registry.stt(&c.id)?.clone();
-            check_consent(p.as_ref(), &c.options, plan.allow_network)?;
-            stt.push((p, plan.job(&c.options)));
-        }
-        let mut translators = Vec::new();
-        for c in &plan.translators {
-            let p = registry.translator(&c.id)?.clone();
-            check_consent(p.as_ref(), &c.options, plan.allow_network)?;
-            translators.push((p, plan.job(&c.options)));
-        }
+        let stt = plan.resolve(&plan.stt, |id| registry.stt(id))?;
+        let translators = plan.resolve(&plan.translators, |id| registry.translator(id))?;
         let sources = plan
             .sources
             .iter()

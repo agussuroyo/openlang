@@ -18,7 +18,7 @@ use openlang_core::{
     domain::{EventBody, SessionEvent, Speakers},
     ports::{EventSink, Halt, HaltFlag, Job, Options, Progress, Provider, SecretStore},
     registry::Registry,
-    session::{self, Plan, Session},
+    session::{Need, Needed, Session},
 };
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter};
@@ -210,8 +210,10 @@ impl Engine {
     fn open(&self, halt: &HaltFlag, history_file: &mut Option<u64>) -> Result<Session> {
         let settings = self.settings();
         let mut plan = settings.plan(&self.registry, self.secrets.as_ref())?;
-        self.prepare_models(&plan, halt)?;
-        let tells_apart = self.tells_voices_apart(&plan);
+        let needs = plan.needs(&self.registry)?;
+        self.prepare_models(&needs, halt)?;
+        // Speaker models are needed only where voices are told apart.
+        let tells_apart = needs.iter().any(|n| n.need == Need::Later);
         if !tells_apart {
             self.forget_failed_download();
         }
@@ -237,12 +239,13 @@ impl Engine {
         Session::start(&self.registry, &plan, sinks, &[])
     }
 
-    /// Downloads what `plan` still misses.
-    fn prepare_models(&self, plan: &Plan, halt: &HaltFlag) -> Result<()> {
-        for needed in plan.needs(&self.registry)? {
-            match self.prepare(needed.provider, &needed.job, halt) {
+    /// Downloads what a Start waits for and still misses. What it needs later downloads while
+    /// captions go on (`fetch_missing_speakers`).
+    fn prepare_models(&self, needs: &[Needed], halt: &HaltFlag) -> Result<()> {
+        for needed in needs.iter().filter(|n| n.need != Need::Later) {
+            match self.prepare(needed.provider.clone(), &needed.job, halt) {
                 Err(error @ (Error::Paused(_) | Error::Cancelled(_))) => return Err(error),
-                Err(_) if needed.optional => {}
+                Err(_) if needed.need == Need::Optional => {}
                 prepared => prepared?,
             }
         }
@@ -283,13 +286,6 @@ impl Engine {
             self.set_status(Status::Starting);
         }
         prepared
-    }
-
-    fn tells_voices_apart(&self, plan: &Plan) -> bool {
-        plan.sources
-            .iter()
-            .filter_map(|id| self.registry.source(id).ok())
-            .any(|source| session::tells_apart(&self.registry, plan, source.origin()))
     }
 
     /// Starts, or shows the paused, download of the speaker models of `level` while one is missing.
