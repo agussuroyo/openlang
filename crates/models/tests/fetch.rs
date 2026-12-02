@@ -86,11 +86,13 @@ fn model() -> Vec<u8> {
     (0..3_000_000u32).map(|i| (i % 251) as u8).collect()
 }
 
-fn sha256(bytes: &[u8]) -> String {
+/// Leaked, as checksums are pinned for the life of the app.
+fn sha256(bytes: &[u8]) -> &'static str {
     Sha256::digest(bytes)
         .iter()
         .map(|b| format!("{b:02x}"))
-        .collect()
+        .collect::<String>()
+        .leak()
 }
 
 fn folder(name: &str) -> PathBuf {
@@ -135,7 +137,7 @@ fn a_paused_download_goes_on_from_where_it_stopped() {
     let download = Download {
         url: server.url.clone(),
         bytes: body.len() as u64,
-        sha256: &sum,
+        sha256: sum,
         gzip: false,
     };
     assert!(matches!(
@@ -161,7 +163,7 @@ fn a_server_without_ranges_sends_it_all_again() {
     let download = Download {
         url: server.url.clone(),
         bytes: body.len() as u64,
-        sha256: &sum,
+        sha256: sum,
         gzip: false,
     };
     fetch_until_half(&download, &path, Halt::Pause);
@@ -179,7 +181,7 @@ fn a_cancelled_download_leaves_nothing() {
     let download = Download {
         url: server.url.clone(),
         bytes: body.len() as u64,
-        sha256: &sum,
+        sha256: sum,
         gzip: false,
     };
     assert!(matches!(
@@ -199,7 +201,7 @@ fn cancel_while_paused_throws_the_part_away_without_asking_the_server() {
     let download = Download {
         url: server.url.clone(),
         bytes: body.len() as u64,
-        sha256: &sum,
+        sha256: sum,
         gzip: false,
     };
     fetch_until_half(&download, &path, Halt::Pause);
@@ -226,7 +228,7 @@ fn a_packed_file_goes_on_and_is_stored_unpacked() {
     let download = Download {
         url: server.url.clone(),
         bytes: packed.len() as u64,
-        sha256: &sum,
+        sha256: sum,
         gzip: true,
     };
     fetch_until_half(&download, &path, Halt::Pause);
@@ -281,7 +283,7 @@ fn one_file_wanted_twice_at_once_downloads_once() {
                 let download = Download {
                     url: server.url.clone(),
                     bytes: body.len() as u64,
-                    sha256: &sum,
+                    sha256: sum,
                     gzip: false,
                 };
                 download.fetch(&path, &Progress::silent()).unwrap();

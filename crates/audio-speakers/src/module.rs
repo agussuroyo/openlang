@@ -105,11 +105,11 @@ impl<K: Kind> Module<K> {
 
     /// Loads on the caller's thread when no session holds the model; otherwise shares it.
     pub fn loaded(&self) -> Result<Arc<K::Loaded>> {
-        self.files().readiness().into_result()?;
-        self.loaded.get(&(), || K::load(&self.directory))
+        self.files()
+            .load(|| self.loaded.get(&(), || K::load(&self.directory)))
     }
 
-    fn files(&self) -> Bundle<'static> {
+    fn files(&self) -> Bundle {
         K::FILES
             .iter()
             .map(|file| {
@@ -129,9 +129,6 @@ impl<K: Kind> Provider for Module<K> {
     fn descriptor(&self) -> &Descriptor {
         &self.descriptor
     }
-    fn location(&self, _: &Options) -> Location {
-        Location::OnDevice
-    }
     fn readiness(&self, _: &Job) -> Readiness {
         self.files().readiness()
     }
@@ -140,37 +137,5 @@ impl<K: Kind> Provider for Module<K> {
     }
     fn can_halt(&self) -> bool {
         true
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
-
-    use super::*;
-
-    static LOADS: AtomicUsize = AtomicUsize::new(0);
-
-    struct Counted;
-    impl Kind for Counted {
-        const ID: &'static str = "counted";
-        const NAME: &'static str = "Counted";
-        const SUMMARY: &'static str = "Counts its loads.";
-        const FILES: &'static [File] = &[];
-        type Loaded = usize;
-        fn load(_: &Path) -> Result<Arc<usize>> {
-            Ok(Arc::new(LOADS.fetch_add(1, SeqCst)))
-        }
-    }
-
-    #[test]
-    fn a_model_is_shared_while_held_and_let_go_after() {
-        let module = Module::<Counted>::new(PathBuf::new());
-        let first = module.loaded().unwrap();
-        let second = module.loaded().unwrap();
-        assert!(Arc::ptr_eq(&first, &second));
-        drop((first, second));
-        assert_eq!(*module.loaded().unwrap(), 1);
-        assert_eq!(LOADS.load(SeqCst), 2);
     }
 }

@@ -10,6 +10,8 @@ use crate::{
 };
 
 /// Everything that was plugged in. An adapter crate adds itself with one `register` function.
+/// A list holds every module of its kind; an `Option` holds one, and a later `register`
+/// replaces it.
 #[derive(Default)]
 pub struct Registry {
     pub sources: Vec<Arc<dyn AudioSource>>,
@@ -67,13 +69,14 @@ impl Registry {
     }
 
     /// The models a session at `level` tells voices apart with, so they can be prepared first.
-    pub fn speaker_models(&self, level: Speakers) -> Vec<&dyn Provider> {
+    pub fn speaker_models(&self, level: Speakers) -> Vec<Arc<dyn Provider>> {
         let Some(stage) = self.speaker_stage(level) else {
             return vec![];
         };
-        let mut models: Vec<&dyn Provider> = vec![stage.overlap.as_ref(), stage.embedder.as_ref()];
+        let mut models: Vec<Arc<dyn Provider>> =
+            vec![stage.overlap.clone(), stage.embedder.clone()];
         if let Some(separator) = stage.separator {
-            models.push(separator.as_ref());
+            models.push(separator.clone());
         }
         models
     }
@@ -92,7 +95,11 @@ impl Registry {
 }
 
 /// Refuses to send speech or text off this computer without the user's consent.
-pub fn check_consent(p: &dyn Provider, options: &Options, allow_network: bool) -> Result<()> {
+pub fn check_consent(
+    p: &(impl Provider + ?Sized),
+    options: &Options,
+    allow_network: bool,
+) -> Result<()> {
     if p.location(options) == Location::Network && !allow_network {
         return Err(Error::Config(format!(
             "Allow online engines to use {}",

@@ -4,11 +4,12 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 /// Bump when a serialized event changes shape, so stored history stays readable.
-pub const EVENT_SCHEMA: u32 = 5;
+pub const EVENT_SCHEMA: u32 = 8;
 
 macro_rules! id {
     ($name:ident) => {
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+        #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
         pub struct $name(pub Uuid);
 
         impl $name {
@@ -24,6 +25,7 @@ id!(SegmentId);
 
 /// Which side of the conversation the audio came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum Origin {
     System,
@@ -39,8 +41,9 @@ impl std::fmt::Display for Origin {
     }
 }
 
-/// Who said a segment. Known voices remembered across sessions are planned as another variant.
+/// Who said a segment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Speaker {
     /// The microphone's user.
@@ -51,6 +54,7 @@ pub enum Speaker {
 
 /// How much work goes into telling voices apart; each level loads only the models it needs.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum Speakers {
     Off,
@@ -78,55 +82,95 @@ impl AudioFormat {
         sample_rate: 16_000,
         channels: 1,
     };
+
+    /// How long `samples`, interleaved over all channels, last.
+    pub fn duration(&self, samples: usize) -> Duration {
+        Duration::from_secs_f64(
+            samples as f64 / f64::from(self.channels) / f64::from(self.sample_rate),
+        )
+    }
 }
 
-/// Samples in one second of `AudioFormat::SPEECH`.
 pub const SPEECH_RATE: usize = AudioFormat::SPEECH.sample_rate as usize;
 
-/// How long `samples` of `AudioFormat::SPEECH` last.
 pub fn speech_duration(samples: usize) -> Duration {
-    Duration::from_secs_f64(samples as f64 / SPEECH_RATE as f64)
+    AudioFormat::SPEECH.duration(samples)
 }
 
-/// Interleaved PCM. Used for captured audio and, with `segment` set, for synthesized speech.
+/// Samples of `AudioFormat::SPEECH` in `duration`, rounded down.
+pub const fn speech_samples(duration: Duration) -> usize {
+    let samples = duration.as_nanos() * SPEECH_RATE as u128 / 1_000_000_000;
+    if samples > usize::MAX as u128 {
+        usize::MAX
+    } else {
+        samples as usize
+    }
+}
+
+/// Interleaved PCM.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AudioChunk {
     pub format: AudioFormat,
     pub samples: Vec<f32>,
-    /// Offset from the start of the session.
+    /// Where the chunk begins, from the start of the session. The pump stamps it on the
+    /// session's one clock: when the audio arrived, less its length. Every stage that changes the
+    /// samples (the resampler, `EnhanceNode`, `VoiceNode`) counts on from the first chunk it got,
+    /// so after them it is that arrival plus the audio heard since. It falls behind real time when
+    /// samples are lost, the source reopens or the clocks drift, which `SeparateNode` allows for.
     pub at: Duration,
-    pub segment: Option<SegmentId>,
     /// Chance this chunk is speech, from 0 to 1. The voice stage sends one `voice::FRAME` per
     /// chunk with it set; before that stage it is `None`.
     pub speech: Option<f32>,
 }
 
+impl AudioChunk {
+    /// Where this chunk's last sample ends, from the start of the session.
+    pub fn end(&self) -> Duration {
+        self.at + self.format.duration(self.samples.len())
+    }
+
+    /// Exact digital silence: every sample is zero, as a muted or idle source sends.
+    pub fn is_silence(&self) -> bool {
+        self.samples.iter().all(|s| *s == 0.0)
+    }
+}
+
 /// Identity and timing shared by everything derived from one stretch of speech.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Segment {
     pub id: SegmentId,
     pub revision: u32,
     pub origin: Origin,
     /// `None` while not known, or when speakers are not told apart.
     pub speaker: Option<Speaker>,
+    #[cfg_attr(feature = "ts", ts(type = "{ secs: number; nanos: number }"))]
     pub start: Duration,
+    #[cfg_attr(feature = "ts", ts(type = "{ secs: number; nanos: number }"))]
     pub end: Duration,
     pub is_final: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Transcript {
     pub segment: Segment,
-    pub language: String,
+    /// `None` while Auto was asked for and the recognizer did not say which it heard.
+    pub language: Option<String>,
     pub text: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Translation {
     pub segment: Segment,
     pub source: String,
     pub language: String,
     pub text: String,
+    /// How much of `text` will not change before the final, in UTF-16 code units (as JavaScript
+    /// counts): the translations of the leading clauses, and pieces of a growing clause, whose
+    /// words settled (`settle.rs`). All of it in a final.
+    pub settled: usize,
 }
 
 /// One voice talking, and what finds it in a mix of voices.
@@ -147,6 +191,10 @@ pub struct Talkers {
     pub talkers: Vec<Talker>,
 }
 
+/// Who talked becomes known only after some of their speech: each `Talkers` tells again about
+/// this long before its end, so who said a final may be told up to this long after it ended.
+pub(crate) const SPEAKER_LATE: Duration = Duration::from_secs(3);
+
 #[derive(Debug, Clone)]
 pub enum Packet {
     Audio(Arc<AudioChunk>),
@@ -161,15 +209,6 @@ pub enum PacketKind {
     Talkers,
     Transcript,
     Translation,
-}
-
-impl PacketKind {
-    pub const ALL: &[Self] = &[
-        Self::Audio,
-        Self::Talkers,
-        Self::Transcript,
-        Self::Translation,
-    ];
 }
 
 impl Packet {
@@ -197,6 +236,7 @@ impl Packet {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct SessionEvent {
     pub schema: u32,
     pub session: SessionId,
@@ -204,6 +244,7 @@ pub struct SessionEvent {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub enum EventBody {
     Started(SessionInfo),
@@ -227,6 +268,11 @@ pub enum EventBody {
         node: String,
         error: crate::Error,
     },
+    /// A model `node` reported missing (`Failed` with `ModelMissing`) is there now, such as a
+    /// translation model that downloaded for a newly heard language.
+    Arrived {
+        node: String,
+    },
     /// Sent after every final segment has been delivered.
     Ended {
         ended_at_unix_ms: u64,
@@ -234,6 +280,7 @@ pub enum EventBody {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct SessionInfo {
     pub started_at_unix_ms: u64,
     pub origins: Vec<Origin>,

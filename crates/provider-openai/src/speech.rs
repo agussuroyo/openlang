@@ -1,7 +1,7 @@
 //! Speech to text. Finished utterances only, because every request may cost money.
 
-use openlang_core::{Result, domain::SPEECH_RATE, ports::*};
-use openlang_speech_chunks::{ChunkedSession, Heard, Recognizer};
+use openlang_core::{Result, domain::SPEECH_RATE, language::primary_of, ports::*};
+use openlang_speech_chunks::{ChunkedSession, Recognized, Recognizer};
 use serde_json::Value;
 
 use crate::client::Client;
@@ -34,10 +34,7 @@ impl SpeechToText for Server<SpeechApi> {
             client: self.client(&job.options)?,
             api: self.api,
             model,
-            language: job
-                .source
-                .as_deref()
-                .map(|t| openlang_core::language::primary(t).to_owned()),
+            language: primary_of(job.source.as_deref()),
         };
         Ok(Box::new(ChunkedSession::new(listen, out, None)))
     }
@@ -51,7 +48,7 @@ struct Listen {
 }
 
 impl Recognizer for Listen {
-    fn recognize(&mut self, samples: &[f32], _: bool) -> Result<Heard> {
+    fn recognize(&mut self, samples: &[f32], _: bool) -> Result<Recognized> {
         let wav = wav(samples);
         match self.api {
             SpeechApi::Whisper => self.whisper(&wav),
@@ -62,34 +59,34 @@ impl Recognizer for Listen {
 }
 
 impl Listen {
-    fn whisper(&self, wav: &[u8]) -> Result<Heard> {
+    fn whisper(&self, wav: &[u8]) -> Result<Recognized> {
         let mut fields = vec![("model", self.model.as_str())];
         match &self.language {
             Some(language) => fields.push(("language", language)),
             None => fields.push(("response_format", "verbose_json")),
         }
         let reply = self.client.upload("audio/transcriptions", &fields, wav)?;
-        Ok(Heard {
+        Ok(Recognized {
             text: crate::text(&reply["text"])?,
             language: detected(&reply["language"]),
         })
     }
 
-    fn open_ai(&self, model: &str, wav: &[u8]) -> Result<Heard> {
+    fn open_ai(&self, model: &str, wav: &[u8]) -> Result<Recognized> {
         let mut fields = vec![("model", model)];
         if let Some(language) = &self.language {
             fields.push(("language", language));
         }
         let reply = self.client.upload("audio/transcriptions", &fields, wav)?;
-        Ok(Heard {
+        Ok(Recognized {
             text: crate::text(&reply["text"])?,
             language: detected(&reply["languages"][0]["code"]),
         })
     }
 
-    fn deep_seek(&self, wav: &[u8]) -> Result<Heard> {
+    fn deep_seek(&self, wav: &[u8]) -> Result<Recognized> {
         let reply = self.client.upload("v1/tools/asr", &[], wav)?;
-        Ok(Heard {
+        Ok(Recognized {
             text: crate::text(&reply["text"])?,
             language: None,
         })

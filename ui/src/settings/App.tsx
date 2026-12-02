@@ -98,9 +98,9 @@ export function App() {
 
   const preview = !!view?.preview;
   useEffect(() => {
-    void commands.preview(preview);
+    commands.preview(preview).catch(store.report);
     page.current?.scrollTo({ top: 0 });
-  }, [index, preview]);
+  }, [index, preview, store.report]);
 
   const navKey = (e: KeyboardEvent) => {
     const next = arrowTo(e, index, VIEWS.length);

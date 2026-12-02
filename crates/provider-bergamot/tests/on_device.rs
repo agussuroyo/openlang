@@ -23,8 +23,9 @@ fn job(source: Option<&str>, target: &str) -> Job {
 }
 
 #[test]
+#[ignore = "real models: make test-models"]
 fn translates_directly_and_through_english_within_budget() {
-    let t = translator(std::env::temp_dir().join("openlang-test-models"));
+    let t = translator(contract::models());
     contract::descriptor(t.as_ref());
     assert!(t.languages().tags.contains(&"id".to_owned()));
     for (source, target, text, expect) in [
@@ -62,8 +63,9 @@ fn translates_directly_and_through_english_within_budget() {
 }
 
 #[test]
+#[ignore = "real models: make test-models"]
 fn follows_the_detected_language_within_one_session() {
-    let t = translator(std::env::temp_dir().join("openlang-test-models"));
+    let t = translator(contract::models());
     let auto = job(None, "en");
     assert_eq!(t.readiness(&auto), Readiness::Ready);
     contract::make_ready(t.as_ref(), &job(Some("id"), "en"));
@@ -76,6 +78,7 @@ fn follows_the_detected_language_within_one_session() {
 }
 
 #[test]
+#[ignore = "real models: make test-models"]
 fn a_newly_detected_language_downloads_in_the_background() {
     let models = std::env::temp_dir().join(format!("openlang-bergamot-{}", std::process::id()));
     let t = translator(models.clone());
@@ -106,6 +109,7 @@ fn a_newly_detected_language_downloads_in_the_background() {
 }
 
 #[test]
+#[ignore = "real models: make test-models"]
 fn readiness_names_what_is_missing() {
     let t = translator(std::env::temp_dir().join("openlang-bergamot-empty"));
     assert!(matches!(

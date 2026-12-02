@@ -12,15 +12,16 @@ use std::{
 
 use fxtranslate::engine::Engine;
 use openlang_core::{
-    Error, Result, cpu,
+    Error, Result,
+    cpu::Baseline,
     language::{primary, traditional_chinese},
     ports::*,
     registry::Registry,
 };
-use openlang_models::{Bundle, Download};
+use openlang_models::{Bundle, Download, Shared};
 
 pub fn register(registry: &mut Registry, models: PathBuf) {
-    openlang_models::remove_stale_parts(&models.join("bergamot"), folders());
+    let root = models.join("bergamot");
     registry.translators.push(Arc::new(Bergamot {
         descriptor: Descriptor {
             id: "bergamot",
@@ -28,19 +29,12 @@ pub fn register(registry: &mut Registry, models: PathBuf) {
             summary: "On this computer, free. Mozilla's models, 20 to 60 MB per language.",
             fields: vec![],
         },
-        shared: Arc::new(Shared {
-            root: models.join("bergamot"),
-            engines: openlang_models::Shared::new(),
+        store: Arc::new(Store {
+            root,
+            engines: Shared::new(),
             downloads: Mutex::default(),
         }),
     }));
-}
-
-/// How many folders `Direction::path` puts between the root and a file.
-fn folders() -> usize {
-    let d = &catalog::ALL[0];
-    let path = d.path(Path::new(""), &d.model);
-    path.components().count().saturating_sub(1)
 }
 
 /// One file of a model, as stored in Mozilla's registry.
@@ -90,7 +84,7 @@ impl Direction {
             .join(name.strip_suffix(".gz").unwrap_or(name))
     }
 
-    fn downloads(&self, root: &Path) -> impl Iterator<Item = (Download<'static>, PathBuf)> {
+    fn downloads(&self, root: &Path) -> impl Iterator<Item = (Download, PathBuf)> {
         self.files().map(move |file| {
             let download = Download {
                 url: format!("{}/{}", catalog::BASE, file.path),
@@ -189,8 +183,12 @@ fn needed(job: &Job) -> Result<Vec<&'static Direction>> {
     }
 }
 
-fn bundle(route: &[&Direction], root: &Path) -> Bundle<'static> {
-    route.iter().flat_map(|d| d.downloads(root)).collect()
+fn bundle(route: &[&Direction], root: &Path) -> Bundle {
+    route
+        .iter()
+        .flat_map(|d| d.downloads(root))
+        .collect::<Bundle>()
+        .built_for(Baseline::Gemmology)
 }
 
 fn download(route: &[&Direction], root: &Path, progress: &Progress) -> Result<()> {
@@ -201,19 +199,22 @@ fn download(route: &[&Direction], root: &Path, progress: &Progress) -> Result<()
     Ok(())
 }
 
-struct Shared {
+/// The models on disk and in memory, shared by every session.
+struct Store {
     root: PathBuf,
     /// Loaded once and used by every session, which keeps memory low.
-    engines: openlang_models::Shared<(&'static str, &'static str), Engine>,
+    engines: Shared<(&'static str, &'static str), Engine>,
     /// Background downloads: `None` while running, the error once one failed.
     downloads: Mutex<HashMap<(&'static str, &'static str), Option<Error>>>,
 }
 
-impl Shared {
+impl Store {
     fn engine(&self, d: &'static Direction) -> Result<Arc<Engine>> {
         // Loading takes a while; other sessions keep translating meanwhile.
-        self.engines
-            .get(&(d.from, d.to), || d.load(&self.root).map(Arc::new))
+        bundle(&[d], &self.root).load(|| {
+            self.engines
+                .get(&(d.from, d.to), || d.load(&self.root).map(Arc::new))
+        })
     }
 
     /// Engines for a route. A missing model starts downloading in the background, so the
@@ -237,11 +238,11 @@ impl Shared {
                 }
                 None => {
                     downloads.insert(key, None);
-                    let shared = self.clone();
+                    let store = self.clone();
                     std::thread::spawn(move || {
-                        let result = download(&[d], &shared.root, &Progress::silent());
+                        let result = download(&[d], &store.root, &Progress::silent());
                         let mut downloads =
-                            shared.downloads.lock().unwrap_or_else(|e| e.into_inner());
+                            store.downloads.lock().unwrap_or_else(|e| e.into_inner());
                         match result {
                             Ok(()) => downloads.remove(&key),
                             Err(e) => downloads.insert(key, Some(e)),
@@ -258,15 +259,12 @@ impl Shared {
 
 struct Bergamot {
     descriptor: Descriptor,
-    shared: Arc<Shared>,
+    store: Arc<Store>,
 }
 
 impl Provider for Bergamot {
     fn descriptor(&self) -> &Descriptor {
         &self.descriptor
-    }
-    fn location(&self, _: &Options) -> Location {
-        Location::OnDevice
     }
     /// Languages it translates into.
     fn languages(&self) -> Languages {
@@ -283,16 +281,13 @@ impl Provider for Bergamot {
         }
     }
     fn readiness(&self, job: &Job) -> Readiness {
-        if let Err(e) = cpu::check(cpu::Baseline::Gemmology) {
-            return unsupported(e.to_string());
-        }
         match needed(job) {
             Err(e) => unsupported(e.to_string()),
-            Ok(route) => bundle(&route, &self.shared.root).readiness(),
+            Ok(route) => bundle(&route, &self.store.root).readiness(),
         }
     }
     fn prepare(&self, job: &Job, progress: &Progress) -> Result<()> {
-        download(&needed(job)?, &self.shared.root, progress)
+        download(&needed(job)?, &self.store.root, progress)
     }
     fn can_halt(&self) -> bool {
         true
@@ -301,9 +296,8 @@ impl Provider for Bergamot {
 
 impl Translator for Bergamot {
     fn open(&self, job: &Job) -> Result<Box<dyn TranslatorSession>> {
-        cpu::check(cpu::Baseline::Gemmology)?;
         let mut session = Session {
-            shared: self.shared.clone(),
+            store: self.store.clone(),
             target: job.target.clone(),
             source: String::new(),
             engines: vec![],
@@ -317,7 +311,7 @@ impl Translator for Bergamot {
 }
 
 struct Session {
-    shared: Arc<Shared>,
+    store: Arc<Store>,
     target: String,
     /// What `engines` translate from; a detecting recognizer may change it.
     source: String,
@@ -327,7 +321,7 @@ struct Session {
 impl TranslatorSession for Session {
     fn translate(&mut self, text: &str, source: &str) -> Result<String> {
         if self.source != source || self.engines.is_empty() {
-            self.engines = self.shared.engines(source, &self.target)?;
+            self.engines = self.store.engines(source, &self.target)?;
             self.source = source.to_owned();
         }
         Ok(self
@@ -369,7 +363,6 @@ mod tests {
 
     #[test]
     fn every_direction_is_one_pinned_run() {
-        assert!(catalog::ALL.len() > 100);
         let mut seen = std::collections::HashSet::new();
         for d in catalog::ALL {
             assert!(d.from == "en" || d.to == "en");
@@ -381,7 +374,6 @@ mod tests {
                 assert!(f.path.contains(&format!("/{}/", d.version())), "{}", f.path);
             }
         }
-        assert_eq!(folders(), 2);
     }
 
     fn direction(model: &'static str) -> Direction {

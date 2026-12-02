@@ -23,6 +23,7 @@ export function languageName(tag: string | null): string {
   try {
     return names.of(tag) ?? tag;
   } catch {
+    // A tag the browser cannot parse is best shown as written.
     return tag;
   }
 }
@@ -43,6 +44,7 @@ const titles: Record<AppError['code'], string> = {
   permission: 'Permission needed',
   language: 'Language not supported',
   model_missing: 'Setup needed',
+  needs_action: 'Action needed',
   config: 'Settings incomplete',
   device: 'Audio device problem',
   provider: 'Engine failed',

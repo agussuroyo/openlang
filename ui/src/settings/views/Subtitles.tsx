@@ -1,7 +1,9 @@
 // A still frame shows the real look of subtitles while their controls change.
 import { useState } from 'react';
+import { layout, type Segment } from '../../caption/layout';
 import { speakerLabel } from '../../shared/speakers';
 import '../../shared/subtitle.css';
+import { Turn } from '../../shared/Turn';
 import type { Speakers, SubtitleShow, SubtitleStyle } from '../../shared/types';
 import { Segmented, Switch } from '../components/Controls';
 import { Group, Row, Stack } from '../components/Layout';
@@ -9,39 +11,52 @@ import { PlaceGrid } from '../components/PlaceGrid';
 import { Slider } from '../components/Slider';
 import { useStore } from '../useSettings';
 
-const SHOW: [SubtitleShow, string][] = [
-  ['both', 'Both'],
-  ['translation', 'Translation'],
-  ['original', 'Original'],
-];
+// Records, so a new Rust variant fails the typecheck until it has a label.
+const SHOW = Object.entries({
+  both: 'Both',
+  translation: 'Translation',
+  original: 'Original',
+} satisfies Record<SubtitleShow, string>) as [SubtitleShow, string][];
 
-const SPEAKERS: [Speakers, string, string][] = [
-  ['off', 'Off', 'Lines show no names. Nothing extra runs.'],
-  ['labels', 'Labels', 'Light. Shows who talks, so you can tell people apart.'],
-  [
-    'separate',
+const SPEAKERS = Object.entries({
+  off: ['Off', 'Lines show no names. Nothing extra runs.'],
+  labels: ['Labels', 'Light. Shows who talks, so you can tell people apart.'],
+  separate: [
     'Separate voices',
     'Also splits two people who talk at once. Uses more CPU only while they overlap.',
   ],
+} satisfies Record<Speakers, [string, string]>).map(
+  ([value, [label, note]]) => [value, label, note] as [Speakers, string, string],
+);
+
+// Two people talking, one sentence each.
+const SAMPLE: [original: string, translation: string][] = [
+  ['Where is the nearest station?', 'Di mana stasiun terdekat?'],
+  ['Two streets down, on the left.', 'Dua jalan lagi, di sebelah kiri.'],
 ];
 
-// Two people talking, as the caption shows them: the turn before dimmed above the newest.
-const SAMPLE = [
-  {
-    speaker: speakerLabel({ kind: 'person', number: 1 }),
-    original: 'Where is the nearest station?',
-    translation: 'Di mana stasiun terdekat?',
-  },
-  {
-    speaker: speakerLabel({ kind: 'person', number: 2 }),
-    original: 'Two streets down, on the left.',
-    translation: 'Dua jalan lagi, di sebelah kiri.',
-  },
-];
+// The sample as the caption would show it (caption/layout.ts): who is told apart, which turns and labels.
+function screenOf(speakers: Speakers, show: SubtitleShow) {
+  const told = speakers !== 'off';
+  const segments: Segment[] = SAMPLE.map(([original, translation], i) => ({
+    id: String(i),
+    rank: i + 1,
+    origin: 'system',
+    speaker: told ? { kind: 'person', number: i + 1 } : null,
+    overlaps: [],
+    original: { text: original, final: true },
+    translation: { text: translation, final: true },
+    at: 0,
+  }));
+  return layout(segments, told ? SAMPLE.length : 0, 0, show);
+}
 
 function Preview(props: { size: number; show: SubtitleShow; backdrop: boolean; speakers: Speakers }) {
-  const labelled = props.speakers !== 'off';
-  const turns = labelled ? SAMPLE : SAMPLE.slice(-1);
+  const { current, previous, labels } = screenOf(props.speakers, props.show);
+  const turns = [
+    { role: 'previous' as const, segment: previous, speaker: labels.previous },
+    { role: 'current' as const, segment: current, speaker: labels.current },
+  ];
   return (
     <div
       aria-hidden="true"
@@ -52,23 +67,18 @@ function Preview(props: { size: number; show: SubtitleShow; backdrop: boolean; s
         className={`flex flex-col items-start gap-(--sub-gap) rounded-(--backdrop-radius) p-(--sub-pad) text-start leading-(--sub-line) font-semibold text-white subtitle-ink ${props.backdrop ? 'bg-(--backdrop)' : ''}`}
         style={{ fontSize: `${props.size}px` }}
       >
-        {turns.map((turn, i) => {
-          const label = labelled ? turn.speaker : undefined;
-          return (
-            <div
-              key={turn.speaker}
-              className="turn"
-              data-role={i < turns.length - 1 ? 'previous' : 'current'}
-            >
-              <p className="original">
-                <span data-label={label}>{turn.original}</span>
-              </p>
-              <p className="translation">
-                <span data-label={label}>{turn.translation}</span>
-              </p>
-            </div>
-          );
-        })}
+        {turns.map(
+          ({ role, segment, speaker }) =>
+            segment && (
+              <Turn
+                key={segment.id}
+                role={role}
+                label={speaker ? speakerLabel(speaker) : undefined}
+                original={segment.original?.text}
+                translation={segment.translation?.text}
+              />
+            ),
+        )}
       </div>
     </div>
   );
@@ -76,8 +86,7 @@ function Preview(props: { size: number; show: SubtitleShow; backdrop: boolean; s
 
 export function Subtitles() {
   const { snapshot, settings: s, save, saveIn } = useStore();
-  // Separation needs a separator; the Rust side turns a saved 'separate' into 'labels' without one.
-  const speakers = SPEAKERS.filter(([value]) => value !== 'separate' || snapshot.separates);
+  const speakers = SPEAKERS.filter(([value]) => snapshot.speakers.includes(value));
   // The size while the slider moves; the saved one otherwise, so a change from elsewhere shows.
   const [dragged, setDragged] = useState<number | null>(null);
   const size = dragged ?? s.subtitle.text_size;
@@ -90,8 +99,8 @@ export function Subtitles() {
         <Stack>
           <Slider
             label="Text size"
-            min={11}
-            max={40}
+            min={snapshot.text_size[0]}
+            max={snapshot.text_size[1]}
             value={size}
             unit="px"
             onInput={setDragged}

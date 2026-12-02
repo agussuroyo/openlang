@@ -4,33 +4,40 @@ use std::{
     sync::{
         Arc, Condvar, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering::Relaxed},
-        mpsc::{Receiver, Sender, channel},
+        mpsc::RecvTimeoutError,
     },
     time::{Duration, Instant},
 };
 
-use super::started;
+use super::{Lane, not_started, started};
 use crate::{
     Error, Result,
-    clauses::Clauses,
+    clauses::{Clauses, RECENT_SEGMENTS, Rest},
+    clock::{Clock, Feed, Inbox},
     domain::*,
-    graph::{Emitter, Node, QueuePolicy, lock},
-    language::same_language,
+    graph::{Emitter, Node, QueuePolicy},
+    language::{UNDETERMINED, same_language, spaced},
     ports::*,
+    settle::Agreement,
+    sync::lock,
 };
 
 /// Translators in order of preference: a failing one hands the text to the next.
 struct TranslatorChain {
     providers: Vec<(Arc<dyn Translator>, Job)>,
     target: String,
+    /// The provider of `session`, or the one that answered last.
     active: usize,
     session: Option<Box<dyn TranslatorSession>>,
     /// A fallback answers until then; the preferred translator is tried again afterwards.
     retry_preferred_at: Instant,
     /// The translator that answered last is online. Shared with the twin, whichever answers.
     online: Arc<AtomicBool>,
+    /// Translators that reported their model missing and have not answered since.
+    missing: Vec<usize>,
 }
 
+const PREFERRED: usize = 0;
 /// How long a fallback answers after the preferred translator failed, so a slow failure does not
 /// hold every sentence. A missing model fails at once and is tried again on the next sentence.
 const RETRY_PREFERRED: Duration = Duration::from_secs(10);
@@ -39,16 +46,25 @@ const NETWORK_PARTIAL_INTERVAL: Duration = Duration::from_millis(1500);
 
 impl TranslatorChain {
     fn new(providers: Vec<(Arc<dyn Translator>, Job)>, target: String) -> Self {
-        let chain = Self {
+        let chain = Self::sharing(providers, target, Arc::default());
+        chain.online.store(chain.is_online(PREFERRED), Relaxed);
+        chain
+    }
+
+    fn sharing(
+        providers: Vec<(Arc<dyn Translator>, Job)>,
+        target: String,
+        online: Arc<AtomicBool>,
+    ) -> Self {
+        Self {
             providers,
             target,
-            active: 0,
+            active: PREFERRED,
             session: None,
             retry_preferred_at: Instant::now(),
-            online: Arc::default(),
-        };
-        chain.online.store(chain.is_online(0), Relaxed);
-        chain
+            online,
+            missing: Vec::new(),
+        }
     }
 
     fn is_online(&self, provider: usize) -> bool {
@@ -63,10 +79,11 @@ impl TranslatorChain {
 
     /// The same translators with sessions of their own.
     fn twin(&self) -> Self {
-        Self {
-            online: self.online.clone(),
-            ..Self::new(self.providers.clone(), self.target.clone())
-        }
+        Self::sharing(
+            self.providers.clone(),
+            self.target.clone(),
+            self.online.clone(),
+        )
     }
 
     /// Opening early lets a provider load its model before the first word. A failure is not
@@ -80,61 +97,94 @@ impl TranslatorChain {
         }
     }
 
-    /// Every failure goes to `report`, when there is one.
+    /// Tries the preferred translator when it is due, then the fallbacks: while one answers for
+    /// the preferred, from the one that answered last. Every failure goes to `report`, when there
+    /// is one.
     fn translate(&mut self, text: &str, source: &str, report: Option<&Emitter>) -> Result<String> {
         if same_language(source, &self.target) {
             return Ok(text.to_owned());
         }
-        let mut last = Error::Config("no translator selected".into());
-        let first = if Instant::now() < self.retry_preferred_at {
-            self.active
-        } else {
-            0
-        };
-        for i in first..self.providers.len() {
-            match self.translate_with(i, text, source) {
-                Ok(t) => {
-                    self.online.store(self.is_online(i), Relaxed);
-                    return Ok(t);
-                }
+        if self.providers.is_empty() {
+            return Err(Error::Config("no translator selected".into()));
+        }
+        let preferred_due = self.active == PREFERRED || Instant::now() >= self.retry_preferred_at;
+        let mut fallbacks = self.active..self.providers.len();
+        let mut last = None;
+        if preferred_due {
+            match self.attempt(PREFERRED, text, source, report) {
+                Ok(t) => return Ok(t),
                 Err(e) => {
-                    if i == 0 {
-                        self.retry_preferred_at = retry_preferred_at(&e);
+                    self.retry_preferred_at = retry_preferred_at(&e);
+                    last = Some(e);
+                }
+            }
+            fallbacks = PREFERRED + 1..self.providers.len();
+        }
+        for i in fallbacks {
+            match self.attempt(i, text, source, report) {
+                Ok(t) => return Ok(t),
+                Err(e) => last = Some(e),
+            }
+        }
+        self.active = PREFERRED;
+        Err(last.unwrap_or_else(|| Error::Config("no translator selected".into())))
+    }
+
+    fn attempt(
+        &mut self,
+        provider: usize,
+        text: &str,
+        source: &str,
+        report: Option<&Emitter>,
+    ) -> Result<String> {
+        let translated = self.translate_with(provider, text, source);
+        match &translated {
+            Ok(_) => {
+                self.online.store(self.is_online(provider), Relaxed);
+                if let Some(out) = report
+                    && let Some(at) = self.missing.iter().position(|&p| p == provider)
+                {
+                    self.missing.swap_remove(at);
+                    out.arrived();
+                }
+            }
+            Err(e) => {
+                if let Some(out) = report {
+                    if matches!(e, Error::ModelMissing(_)) && !self.missing.contains(&provider) {
+                        self.missing.push(provider);
                     }
-                    if let Some(out) = report {
-                        out.report(e.clone());
-                    }
-                    last = e;
+                    out.report(e.clone());
                 }
             }
         }
-        self.active = 0;
-        Err(last)
+        translated
     }
 
     /// A provider that fails to open leaves the open session alone, so a fallback that answers
     /// is not reopened each time the preferred one is tried again.
     fn translate_with(&mut self, provider: usize, text: &str, source: &str) -> Result<String> {
-        if self.session.is_none() || self.active != provider {
-            let (translator, job) = &self.providers[provider];
-            let job = Job {
-                source: Some(source.to_owned()),
-                ..job.clone()
-            };
-            self.session = Some(translator.open(&job)?);
-            self.active = provider;
-        }
-        let Some(session) = &mut self.session else {
-            return Err(Error::Graph("translator session missing".into()));
+        let mut session = match self.session.take() {
+            Some(open) if self.active == provider => open,
+            open => {
+                self.session = open;
+                let (translator, job) = &self.providers[provider];
+                let job = Job {
+                    source: Some(source.to_owned()),
+                    ..job.clone()
+                };
+                let opened = translator.open(&job)?;
+                self.active = provider;
+                opened
+            }
         };
         let result = session.translate(text, source);
-        if result.is_err() {
-            self.session = None;
-        }
+        self.session = result.is_ok().then_some(session);
         result
     }
 }
 
+/// A missing model may arrive any moment, as while it downloads. Anything else, such as a
+/// translator waiting for the user, is tried again later.
 fn retry_preferred_at(failure: &Error) -> Instant {
     if matches!(failure, Error::ModelMissing(_)) {
         return Instant::now();
@@ -149,13 +199,27 @@ fn partial_interval(planned: Duration, online: bool) -> Duration {
     planned
 }
 
-fn translation(t: &Transcript, language: &str, text: String) -> Packet {
+/// The language `t` is in, as translators take it.
+fn source(t: &Transcript) -> &str {
+    t.language.as_deref().unwrap_or(UNDETERMINED)
+}
+
+/// The translation of `t`, of which the first `settled` bytes will not change.
+fn translation(t: &Transcript, language: &str, text: String, settled: usize) -> Packet {
+    let settled = text[..settled].encode_utf16().count();
     Packet::Translation(Arc::new(Translation {
         segment: t.segment.clone(),
         source: t.text.clone(),
         language: language.to_owned(),
         text,
+        settled,
     }))
+}
+
+/// A final's translation: all of it settled.
+fn final_translation(t: &Transcript, language: &str, text: String) -> Packet {
+    let settled = text.len();
+    translation(t, language, text, settled)
 }
 
 /// Segments whose final the partial worker must not replace, and whether it may still emit.
@@ -165,29 +229,44 @@ struct Delivery {
     /// Finals emitted so far.
     ended_total: usize,
     closed: bool,
-    /// Finals being translated. Translation services answer one request at a time, so the
-    /// worker waits for these.
-    finals: usize,
+    /// Segments whose final is being translated. Translation services answer one request at a
+    /// time, so the worker waits for these, and a partial of one is not emitted: the final may
+    /// not start with what the partial settled.
+    finals: Vec<SegmentId>,
 }
 
 /// Ended segments remembered. A partial that took longer than this many finals is dropped, since
 /// its own segment may be forgotten by then.
-const ENDED_KEPT: usize = 16;
+const ENDED_KEPT: usize = RECENT_SEGMENTS;
 
 /// Translates unfinished speech on its own thread with its own translators, so a final never
 /// waits for a partial. A busy worker skips to the newest partial.
 struct PartialWorker {
-    jobs: Sender<Arc<Transcript>>,
+    jobs: Feed<Unfinished>,
     delivery: Arc<(Mutex<Delivery>, Condvar)>,
 }
 
+/// A partial to translate, and how much of its text (in bytes) settled.
+type Unfinished = (Arc<Transcript>, usize);
+
+/// What the partial worker works with, besides its queue.
+struct Partials {
+    chain: TranslatorChain,
+    clauses: Arc<Clauses>,
+    separator: &'static str,
+    interval: Duration,
+    out: Emitter,
+    clock: Clock,
+}
+
 impl PartialWorker {
-    fn start(chain: TranslatorChain, clauses: Arc<Clauses>, out: Emitter) -> Self {
-        let (jobs, queue) = channel::<Arc<Transcript>>();
+    fn start(partials: Partials) -> Self {
+        let (jobs, queue) = partials.clock.channel::<Unfinished>();
         let delivery = Arc::new((Mutex::new(Delivery::default()), Condvar::new()));
         let shared = delivery.clone();
-        std::thread::spawn(move || {
-            let work = || translate_partials(chain, &clauses, &out, &queue, &shared);
+        partials.clock.clone().spawn(move || {
+            let out = partials.out.clone();
+            let work = || translate_partials(partials, &queue, &shared);
             if catch_unwind(AssertUnwindSafe(work)).is_err() {
                 out.report(Error::Graph("partial translation panicked".into()));
             }
@@ -195,25 +274,19 @@ impl PartialWorker {
         Self { jobs, delivery }
     }
 
-    fn send(&self, partial: Arc<Transcript>) {
+    fn send(&self, partial: Unfinished) {
+        // Fails only once the worker is gone, which it reported; finals go on without it.
         let _ = self.jobs.send(partial);
     }
 
-    /// A final is being translated: the worker starts nothing new until it ends.
-    fn final_started(&self) {
-        lock(&self.delivery.0).finals += 1;
-    }
-
-    /// Called before the final of `segment` is emitted, so no partial can follow it.
-    fn final_ended(&self, segment: SegmentId) {
-        let mut delivery = lock(&self.delivery.0);
-        delivery.finals -= 1;
-        delivery.ended_total += 1;
-        delivery.ended.push_back(segment);
-        if delivery.ended.len() > ENDED_KEPT {
-            delivery.ended.pop_front();
+    /// The final of `segment` is being translated: the worker starts nothing new until the
+    /// answer is dropped. Drop it before the final is emitted, so no partial can follow it.
+    fn final_started(&self, segment: SegmentId) -> FinalUnderway<'_> {
+        lock(&self.delivery.0).finals.push(segment);
+        FinalUnderway {
+            worker: self,
+            segment,
         }
-        self.delivery.1.notify_all();
     }
 
     /// Nothing is emitted once this returns. A translation still running ends on its own.
@@ -223,28 +296,82 @@ impl PartialWorker {
     }
 }
 
+/// A final being translated. Its end is told on drop, so no early return or panic leaves the
+/// partial worker waiting.
+struct FinalUnderway<'a> {
+    worker: &'a PartialWorker,
+    segment: SegmentId,
+}
+
+impl Drop for FinalUnderway<'_> {
+    fn drop(&mut self) {
+        let (state, finals_done) = &*self.worker.delivery;
+        let mut delivery = lock(state);
+        if let Some(at) = delivery.finals.iter().position(|s| *s == self.segment) {
+            delivery.finals.swap_remove(at);
+        }
+        delivery.ended_total += 1;
+        delivery.ended.push_back(self.segment);
+        if delivery.ended.len() > ENDED_KEPT {
+            delivery.ended.pop_front();
+        }
+        finals_done.notify_all();
+    }
+}
+
 fn translate_partials(
-    mut chain: TranslatorChain,
-    clauses: &Clauses,
-    out: &Emitter,
-    queue: &Receiver<Arc<Transcript>>,
+    partials: Partials,
+    queue: &Inbox<Unfinished>,
     delivery: &(Mutex<Delivery>, Condvar),
 ) {
+    let Partials {
+        mut chain,
+        clauses,
+        separator,
+        interval,
+        out,
+        clock,
+    } = partials;
     chain.warm_up();
     let target = chain.target.clone();
     let (state, finals_done) = delivery;
-    while let Ok(mut t) = queue.recv() {
+    // When the next partial may start, and the finals ended by the last one: a final since then
+    // lets a new segment's first partial start at once.
+    let mut next: Option<(Instant, usize)> = None;
+    while let Some(mut job) = queue.recv() {
+        // A newer partial replaces the one that waits.
+        while let Some(at) = next.and_then(|(at, ended)| {
+            let d = lock(state);
+            let final_since = !d.finals.is_empty() || d.ended_total != ended;
+            if final_since || d.closed {
+                return None;
+            }
+            (at > clock.now()).then_some(at)
+        }) {
+            match queue.recv_until(at) {
+                Ok(newer) => job = newer,
+                Err(RecvTimeoutError::Timeout) => break,
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+        }
         let began_after = finals_done
-            .wait_while(lock(state), |d| d.finals > 0 && !d.closed)
+            .wait_while(lock(state), |d| !d.finals.is_empty() && !d.closed)
             .unwrap_or_else(PoisonError::into_inner)
             .ended_total;
-        while let Ok(newer) = queue.try_recv() {
-            t = newer;
+        while let Ok(newer) = queue.recv_until(clock.now()) {
+            job = newer;
         }
+        let (t, settled) = job;
+        next = Some((
+            clock.now() + partial_interval(interval, chain.online()),
+            began_after,
+        ));
         // Not reported: the final retries and reports it.
-        let translate = |clause: &str| chain.translate(clause, &t.language, None);
+        let translate = |clause: &str| chain.translate(clause, source(&t), None);
         let id = t.segment.id;
-        let Ok(text) = clauses.translate(id, &t.text, &target, false, translate) else {
+        let Ok((text, settled)) =
+            clauses.translate_partial(id, &t.text, settled, separator, translate)
+        else {
             continue;
         };
         let delivery = lock(state);
@@ -252,36 +379,39 @@ fn translate_partials(
             return;
         }
         let late = delivery.ended_total - began_after >= ENDED_KEPT;
-        if !late && !delivery.ended.contains(&t.segment.id) {
-            out.emit(translation(&t, &target, text));
+        if !late && !delivery.ended.contains(&id) && !delivery.finals.contains(&id) {
+            out.emit(translation(&t, &target, text, settled));
         }
     }
 }
 
 /// Recent final translations kept, so a final told again with its speaker is not translated
 /// twice.
-const TRANSLATED_KEPT: usize = 16;
+const TRANSLATED_KEPT: usize = RECENT_SEGMENTS;
 
-/// A translator that answers this fast translates a final whole, for the best wording. A slower
-/// one reuses the clauses of its partials instead (see `Clauses`).
+/// A translator that answers this fast translates what a final's partials did not settle in one
+/// call, for the best wording. A slower one reuses the clauses of its partials instead (see
+/// `Clauses`).
 const FAST_CALL: Duration = Duration::from_millis(200);
 
-/// Translates partials clause by clause, and finals whole or from clauses by the translator's
-/// speed.
+/// Translates partials clause by clause, at most once per interval, and finals from the clauses
+/// their partials settled.
 pub struct TranslateNode {
+    lane: Lane,
     finals: TranslatorChain,
+    /// Between translated clauses: a space, unless the target writes none.
+    separator: &'static str,
     /// How long the last final translation call took.
     last_call: Duration,
     clauses: Arc<Clauses>,
+    /// Set once the translators are open: at start in lane A, on the first transcript in lane B.
     partials: Option<PartialWorker>,
-    /// Recent finals and their translations, so a final told again with its speaker is not
-    /// translated twice.
     translated: VecDeque<(Arc<Transcript>, String)>,
+    /// Which words of the partials settled.
+    agreement: Agreement,
     interval: Duration,
-    next: Option<Instant>,
     out: Option<Emitter>,
-    /// Opens on the first transcript instead of at start.
-    lazy: bool,
+    clock: Clock,
 }
 
 impl TranslateNode {
@@ -290,31 +420,44 @@ impl TranslateNode {
         providers: Vec<(Arc<dyn Translator>, Job)>,
         target: String,
         interval: Duration,
+        lane: Lane,
+    ) -> Self {
+        Self::timed(providers, target, interval, lane, Clock::default())
+    }
+
+    fn timed(
+        providers: Vec<(Arc<dyn Translator>, Job)>,
+        target: String,
+        interval: Duration,
+        lane: Lane,
+        clock: Clock,
     ) -> Self {
         Self {
+            lane,
+            separator: if spaced(&target) { " " } else { "" },
             finals: TranslatorChain::new(providers, target),
             last_call: Duration::MAX,
             clauses: Arc::default(),
             partials: None,
             translated: VecDeque::new(),
+            agreement: Agreement::default(),
             interval,
-            next: None,
             out: None,
-            lazy: false,
+            clock,
         }
-    }
-
-    /// Opens its translators on the first transcript, so a lane that never speaks costs nothing.
-    pub fn lazy(mut self) -> Self {
-        self.lazy = true;
-        self
     }
 
     fn open(&mut self) -> Result<()> {
         self.finals.warm_up();
-        let (chain, clauses) = (self.finals.twin(), self.clauses.clone());
-        let out = started(&self.out)?.clone();
-        self.partials = Some(PartialWorker::start(chain, clauses, out));
+        let partials = Partials {
+            chain: self.finals.twin(),
+            clauses: self.clauses.clone(),
+            separator: self.separator,
+            interval: self.interval,
+            out: started(&self.out)?.clone(),
+            clock: self.clock.clone(),
+        };
+        self.partials = Some(PartialWorker::start(partials));
         Ok(())
     }
 
@@ -332,7 +475,7 @@ impl TranslateNode {
 
 impl Node for TranslateNode {
     fn name(&self) -> String {
-        "translate".into()
+        self.lane.name("translate")
     }
     fn accepts(&self) -> &'static [PacketKind] {
         &[PacketKind::Transcript]
@@ -343,55 +486,50 @@ impl Node for TranslateNode {
     fn queue(&self) -> QueuePolicy {
         QueuePolicy::Coalesce
     }
-    fn ready_at(&self) -> Option<Instant> {
-        self.next
-    }
     fn start(&mut self, out: Emitter) -> Result<()> {
         self.out = Some(out);
-        if self.lazy {
-            return Ok(());
+        if self.lane.opens_at_start() {
+            return self.open();
         }
-        self.open()
+        Ok(())
     }
     fn handle(&mut self, packet: Packet) -> Result<()> {
-        if self.lazy && matches!(packet, Packet::Transcript(_)) {
-            self.lazy = false;
-            self.open()?;
-        }
-        let (Packet::Transcript(t), Some(partials)) = (packet, &self.partials) else {
+        let Packet::Transcript(t) = packet else {
             return Ok(());
         };
+        if self.partials.is_none() {
+            self.open()?;
+        }
+        let (Some(partials), Some(out)) = (&self.partials, &self.out) else {
+            return Err(not_started());
+        };
         if let Some(text) = self.translated_before(&t) {
-            let out = started(&self.out)?;
-            out.emit(translation(&t, &self.finals.target, text));
+            out.emit(final_translation(&t, &self.finals.target, text));
             return Ok(());
         }
         if !t.segment.is_final {
-            self.next =
-                Some(Instant::now() + partial_interval(self.interval, self.finals.online()));
-            partials.send(t);
+            let settled = self.agreement.settled(t.segment.id, &t.text);
+            partials.send((t, settled));
             return Ok(());
         }
-        // A new segment's first partial is not held back by the previous one.
-        self.next = None;
-        let out = started(&self.out)?;
-        partials.final_started();
+        let underway = partials.final_started(t.segment.id);
         let target = self.finals.target.clone();
-        let whole = self.last_call < FAST_CALL;
-        let (finals, last_call) = (&mut self.finals, &mut self.last_call);
-        let mut translate = |text: &str| {
-            let began = Instant::now();
-            let translated = finals.translate(text, &t.language, Some(out));
-            *last_call = began.elapsed();
+        let rest = if self.last_call < FAST_CALL {
+            Rest::Whole
+        } else {
+            Rest::Reuse
+        };
+        let (finals, last_call, clock) = (&mut self.finals, &mut self.last_call, &self.clock);
+        let translate = |text: &str| {
+            let began = clock.now();
+            let translated = finals.translate(text, source(&t), Some(out));
+            *last_call = clock.now() - began;
             translated
         };
-        let translated = if whole {
-            translate(&t.text)
-        } else {
-            let id = t.segment.id;
-            self.clauses
-                .translate(id, &t.text, &target, true, translate)
-        };
+        let id = t.segment.id;
+        let translated = self
+            .clauses
+            .translate_final(id, &t.text, self.separator, rest, translate);
         // Already reported. The original text closes the segment, so no stale partial
         // translation stays on screen.
         if let Ok(text) = &translated {
@@ -401,8 +539,8 @@ impl Node for TranslateNode {
             }
         }
         let text = translated.unwrap_or_else(|_| t.text.clone());
-        partials.final_ended(t.segment.id);
-        out.emit(translation(&t, &target, text));
+        drop(underway);
+        out.emit(final_translation(&t, &target, text));
         Ok(())
     }
     fn finish(&mut self) -> Result<()> {
@@ -414,145 +552,4 @@ impl Node for TranslateNode {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    const PLANNED: Duration = Duration::from_millis(250);
-
-    /// Counts its calls; answers with the text in capitals.
-    struct Counting(Arc<std::sync::atomic::AtomicUsize>);
-    impl Provider for Counting {
-        fn descriptor(&self) -> &Descriptor {
-            unimplemented!()
-        }
-        fn location(&self, _: &Options) -> Location {
-            Location::OnDevice
-        }
-    }
-    impl Translator for Counting {
-        fn open(&self, _: &Job) -> Result<Box<dyn TranslatorSession>> {
-            Ok(Box::new(Counting(self.0.clone())))
-        }
-    }
-    impl TranslatorSession for Counting {
-        fn translate(&mut self, text: &str, _: &str) -> Result<String> {
-            self.0.fetch_add(1, Relaxed);
-            Ok(text.to_uppercase())
-        }
-    }
-
-    struct Translations(Arc<Mutex<Vec<Translation>>>);
-    impl Node for Translations {
-        fn name(&self) -> String {
-            "translations".into()
-        }
-        fn accepts(&self) -> &'static [PacketKind] {
-            &[PacketKind::Translation]
-        }
-        fn emits(&self) -> &'static [PacketKind] {
-            &[]
-        }
-        fn handle(&mut self, packet: Packet) -> Result<()> {
-            if let Packet::Translation(t) = packet {
-                lock(&self.0).push((*t).clone());
-            }
-            Ok(())
-        }
-    }
-
-    struct Panicking;
-    impl Provider for Panicking {
-        fn descriptor(&self) -> &Descriptor {
-            unimplemented!()
-        }
-        fn location(&self, _: &Options) -> Location {
-            Location::OnDevice
-        }
-    }
-    impl Translator for Panicking {
-        fn open(&self, _: &Job) -> Result<Box<dyn TranslatorSession>> {
-            Ok(Box::new(Panicking))
-        }
-    }
-    impl TranslatorSession for Panicking {
-        fn translate(&mut self, _: &str, _: &str) -> Result<String> {
-            panic!("broken translator")
-        }
-    }
-
-    #[test]
-    fn a_panic_while_translating_a_partial_is_reported() {
-        let translator: Arc<dyn Translator> = Arc::new(Panicking);
-        let node = TranslateNode::new(vec![(translator, Job::default())], "id".into(), PLANNED);
-        let mut graph = crate::graph::GraphBuilder::default();
-        graph.root(Box::new(node)).unwrap();
-        let reports = Arc::new(Mutex::new(Vec::new()));
-        let log = reports.clone();
-        let graph = graph
-            .start(Arc::new(move |node, error| {
-                lock(&log).push((node.to_owned(), error));
-            }))
-            .unwrap();
-        let partial = Transcript {
-            segment: Segment {
-                id: SegmentId::new(),
-                revision: 0,
-                origin: Origin::System,
-                speaker: None,
-                start: Duration::ZERO,
-                end: Duration::from_secs(1),
-                is_final: false,
-            },
-            language: "en".into(),
-            text: "hello".into(),
-        };
-        graph.input().emit(Packet::Transcript(Arc::new(partial)));
-        let waited = Instant::now();
-        while lock(&reports).is_empty() && waited.elapsed() < Duration::from_secs(5) {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        graph.finish();
-        let error = Error::Graph("partial translation panicked".into());
-        assert_eq!(*lock(&reports), [("translate".to_owned(), error)]);
-    }
-
-    #[test]
-    fn a_final_told_again_with_its_speaker_is_not_translated_twice() {
-        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let translator: Arc<dyn Translator> = Arc::new(Counting(calls.clone()));
-        let node = TranslateNode::new(vec![(translator, Job::default())], "id".into(), PLANNED);
-        let mut graph = crate::graph::GraphBuilder::default();
-        let translate = graph.root(Box::new(node)).unwrap();
-        let sink = Translations(Arc::default());
-        let got = sink.0.clone();
-        graph
-            .add_from(Box::new(sink), &[translate.output(0)])
-            .unwrap();
-        let graph = graph.start(Arc::new(|_, _| {})).unwrap();
-        let first = Transcript {
-            segment: Segment {
-                id: SegmentId::new(),
-                revision: 0,
-                origin: Origin::System,
-                speaker: None,
-                start: Duration::ZERO,
-                end: Duration::from_secs(1),
-                is_final: true,
-            },
-            language: "en".into(),
-            text: "hello there".into(),
-        };
-        let mut again = first.clone();
-        again.segment.revision = 1;
-        again.segment.speaker = Some(Speaker::Person { number: 2 });
-        for t in [&first, &again] {
-            graph.input().emit(Packet::Transcript(Arc::new(t.clone())));
-        }
-        graph.finish();
-        let got = lock(&got);
-        assert_eq!(calls.load(Relaxed), 1);
-        assert_eq!(got.len(), 2, "{got:?}");
-        assert_eq!(got[1].text, "HELLO THERE");
-        assert_eq!(got[1].segment, again.segment);
-    }
-}
+mod tests;

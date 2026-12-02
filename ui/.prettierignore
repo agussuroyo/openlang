@@ -1,3 +1,5 @@
 dist
 node_modules
 package-lock.json
+# Written by app/src/bindings.rs.
+src/shared/types.ts

@@ -4,12 +4,25 @@
 #![cfg(target_os = "macos")]
 
 use openlang_contract::{self as contract, Engines, Talk};
-use openlang_core::{auto_language::Detection, ports::*, registry::Registry};
+use openlang_core::{
+    auto_language::Detection,
+    domain::{SPEECH_RATE, speech_duration},
+    ports::*,
+    registry::Registry,
+};
+use openlang_speech_chunks::PRE_ROLL;
 
 const MONOLOGUE: &str = "Listeners, imagine a friend asks, would you rather have a picnic in the \
      park or watch a movie at home this Saturday? Choose one now, even if you could go either \
      way. [[slnc 900]] Last weekend we had Saturday afternoon free, so we talked about it over \
      breakfast, and in the end we chose the park, because the weather was perfect.";
+
+/// About 20 s told without a pause, as a narrator in a film: no pause ends a sentence.
+const NARRATION: &str = "The old lighthouse stood at the edge of the cliff for more than a \
+     hundred years and every night its keeper climbed the stairs to light the lamp. Ships far out \
+     at sea watched for the beam and knew the rocks were near. One winter a storm broke the \
+     great window and the keeper carried a lantern up the stairs himself so the light would \
+     never go out.";
 
 /// Who says what, how long after the one before (negative: over their last words), and how
 /// loud against the others.
@@ -76,6 +89,10 @@ fn bilingual() -> Talk {
         })
 }
 
+fn narration() -> Talk {
+    Talk::default().turn(&contract::speak("Samantha", NARRATION), NARRATION, 0, 0.0)
+}
+
 fn monologue() -> Talk {
     Talk::default().turn(&contract::speak("Samantha", MONOLOGUE), MONOLOGUE, 0, 0.0)
 }
@@ -96,8 +113,8 @@ struct Case<'a> {
     engines: &'a Engines,
     talk: Talk,
     stress: bool,
-    /// Milliseconds from the start of each sentence, which includes 300 ms of sound before
-    /// speech, to its first text and translation. 1300 is one second after the voice began.
+    /// Milliseconds from the start of each sentence, which includes `PRE_ROLL` of sound before
+    /// speech, to its first text and translation.
     first_text: u64,
     /// The share of each turn's words that must be heard.
     recall: Vec<f32>,
@@ -111,7 +128,8 @@ impl<'a> Case<'a> {
             engines,
             talk,
             stress: false,
-            first_text: 1300,
+            // One second after the voice began.
+            first_text: 1000 + speech_duration(PRE_ROLL).as_millis() as u64,
             recall: vec![0.9; turns],
         }
     }
@@ -125,59 +143,92 @@ impl<'a> Case<'a> {
         }
     }
 
-    fn check(self, job: &Job) {
+    /// What this case missed, after printing what it measured.
+    fn check(self, job: &Job) -> Vec<String> {
         let Self { name, .. } = self;
         let report = contract::latency(self.engines, job, &self.talk, self.stress);
         println!("{name}: {report:#?}");
+        let mut missed = Vec::new();
+        let mut want = |ok: bool, what: String| {
+            if !ok {
+                missed.push(format!("{name}: {what}"));
+            }
+        };
         let gap = report
             .translation
             .median
             .saturating_sub(report.transcript.median);
-        assert!(
+        want(
             gap < contract::budget(600),
-            "{name}: translation adds {gap:?}"
+            format!("translation adds {gap:?}"),
         );
-        assert!(
+        want(
             report.partial_lag.median < contract::budget(600),
-            "{name}: partials lag {:?}",
-            report.partial_lag.median
+            format!("partials lag {:?}", report.partial_lag.median),
         );
         for first in [&report.first_original, &report.first_text] {
-            assert!(
+            want(
                 first.max < contract::budget(self.first_text),
-                "{name}: a sentence's first words took {:?}",
-                first.max
+                format!("a sentence's first words took {:?}", first.max),
             );
         }
         // Captions hide after 6 s without news; while anyone talks they must keep coming.
-        assert!(
+        want(
             report.longest_wait < contract::budget(2000),
-            "{name}: nothing new for {:?}",
-            report.longest_wait
+            format!("nothing new for {:?}", report.longest_wait),
         );
-        assert!(
+        want(
             report.translation.max < contract::budget(2000),
-            "{name}: a sentence waited {:?} after its end",
-            report.translation.max
+            format!(
+                "a sentence waited {:?} after its end",
+                report.translation.max
+            ),
         );
-        for (turn, (heard, needed)) in report.recall.iter().zip(&self.recall).enumerate() {
-            assert!(
-                heard >= needed,
-                "{name}: turn {turn} heard {heard:.2} of its words"
+        // Dimmed words turn solid soon. Measured on an M1 Pro, idle and with another job loading
+        // every core: original medians up to 1.0 s, the longest 6.1 s in a conversation over
+        // music, where a word waits for its final. A translated word settles only with its whole
+        // clause, so it never changes: medians up to 2.8 s, the longest 7.4 s in a 25-word
+        // sentence told without a comma.
+        for (line, unsettled, median, max) in [
+            ("original", &report.unsettled_original, 1300, 7000),
+            ("translation", &report.unsettled_translation, 3700, 9500),
+        ] {
+            want(
+                unsettled.median < contract::budget(median)
+                    && unsettled.max < contract::budget(max),
+                format!("{line} words stayed dimmed {unsettled:?}"),
             );
         }
+        // A solid word is a promise: the translation never rewrites it while the words it
+        // translates stay. Whisper rewriting words it agreed on (`changed_original`) is the
+        // recognizer's doing, and changes their translation too (`changed_translation_rewritten`).
+        want(
+            report.changed_translation.is_empty(),
+            format!(
+                "solid translated words changed: {:#?}",
+                report.changed_translation
+            ),
+        );
+        for (turn, (heard, needed)) in report.recall.iter().zip(&self.recall).enumerate() {
+            want(
+                heard >= needed,
+                format!("turn {turn} heard {heard:.2} of its words"),
+            );
+        }
+        missed
     }
 }
 
 #[test]
-fn whisper_and_bergamot_keep_up_with_speech() {
+#[ignore = "real time: make test-realtime"]
+fn realtime_captions_keep_up_with_speech() {
     // CI runners are virtual machines without a usable GPU; Whisper there runs about seven times
     // slower than on a real Mac, so they cannot say whether captions keep up.
     if std::env::var_os("CI").is_some() {
         println!("skipped on CI: needs a real machine");
         return;
     }
-    let models = std::env::temp_dir().join("openlang-test-models");
+    let models = contract::models();
     let mut registry = Registry::default();
     openlang_provider_whisper::register(&mut registry, models.clone());
     openlang_provider_bergamot::register(&mut registry, models);
@@ -205,8 +256,10 @@ fn whisper_and_bergamot_keep_up_with_speech() {
     // One word in a short turn may go. Moira starts over Fred's last words: two voices at once
     // are written as one, so those two turns may lose two.
     let conversation_recall = vec![0.85, 0.85, 0.85, 0.75, 0.75, 0.85];
-    for case in [
+    // Every case runs before any fails, so one run shows all of them.
+    let mut missed = [
         Case::new("en", &engines, monologue()),
+        Case::new("narration without pauses", &engines, narration()),
         Case {
             stress: true,
             ..Case::new("en, busy", &engines, monologue())
@@ -244,11 +297,15 @@ fn whisper_and_bergamot_keep_up_with_speech() {
                 conversation(true).with_music(-6.0),
             )
         },
-    ] {
-        case.check(&job);
-    }
+    ]
+    .into_iter()
+    .flat_map(|case| case.check(&job))
+    .collect::<Vec<_>>();
     // Music alone is nobody talking.
-    let music = contract::soundtrack(16_000 * 12);
-    let heard = contract::transcribe(&engines, &job, &music);
-    assert!(heard.is_empty(), "music became {heard:?}");
+    let music = contract::soundtrack(SPEECH_RATE * 12);
+    let heard = contract::transcribe(&engines, &job, &music, contract::Pace::RealTime);
+    if !heard.is_empty() {
+        missed.push(format!("music became {heard:?}"));
+    }
+    assert!(missed.is_empty(), "{missed:#?}");
 }

@@ -6,17 +6,22 @@ mod clock;
 pub mod cpu;
 pub mod domain;
 pub mod error;
-pub mod graph;
+pub(crate) mod graph;
 pub mod language;
-pub mod nodes;
+pub(crate) mod nodes;
 pub mod ports;
 mod progress;
 pub mod realtime;
 pub mod registry;
 pub mod session;
+pub mod settle;
 mod speakers;
+mod sync;
+#[cfg(test)]
+mod testing;
 mod timeline;
 pub mod utterance;
 pub mod voice;
+pub mod votes;
 
 pub use error::{Error, Result};

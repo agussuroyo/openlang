@@ -6,13 +6,16 @@ use std::{
     time::Duration,
 };
 
-use crate::domain::{EventBody, Origin, Segment, SegmentId, Speaker, Transcript, Translation};
+use crate::domain::{
+    EventBody, Origin, SPEAKER_LATE, Segment, SegmentId, Speaker, Transcript, Translation,
+};
 
 /// How long a final transcript waits for its translation before it is kept without one.
 const WAIT: Duration = Duration::from_secs(5);
 /// How long a line with words and translation waits for its speaker when its voice is told apart:
-/// a voice is known only after some of its speech, and the final is told again once it is.
-const SPEAKER_WAIT: Duration = Duration::from_secs(2);
+/// a voice is known only after some of its speech, and the final is told again once it is, up
+/// to `SPEAKER_LATE` after it ended. A shorter wait wrote the line before its speaker came.
+const SPEAKER_WAIT: Duration = SPEAKER_LATE;
 /// Finished segments remembered, so words told again never make a second line.
 const FINISHED_KEPT: usize = 64;
 
@@ -21,7 +24,7 @@ pub struct Line {
     /// When the speech began, from the start of the session.
     pub at: Duration,
     pub speaker: Option<Speaker>,
-    pub language: String,
+    pub language: Option<String>,
     pub text: String,
     pub translation: Option<String>,
 }
@@ -187,7 +190,7 @@ mod tests {
     fn said(id: SegmentId, text: &str, is_final: bool) -> EventBody {
         EventBody::Transcript(Transcript {
             segment: segment(id, is_final, 1),
-            language: "en".into(),
+            language: Some("en".into()),
             text: text.into(),
         })
     }
@@ -198,6 +201,7 @@ mod tests {
             source: "en".into(),
             language: "id".into(),
             text: text.into(),
+            settled: text.encode_utf16().count(),
         })
     }
 
@@ -313,11 +317,12 @@ mod tests {
         let id = SegmentId::new();
         u.accept(&unknown(said(id, "Hello", true)), secs(10));
         u.accept(&unknown(translated(id, "Halo")), secs(10));
-        assert!(u.due(secs(11)).is_empty());
-        let lines = u.due(secs(12));
+        let due = secs(10) + SPEAKER_WAIT;
+        assert!(u.due(due - Duration::from_millis(1)).is_empty());
+        let lines = u.due(due);
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0].speaker, None);
-        assert_eq!(u.accept(&said(id, "Hello", true), secs(13)), None);
+        assert_eq!(u.accept(&said(id, "Hello", true), due + secs(1)), None);
         assert!(u.drain().is_empty());
     }
 

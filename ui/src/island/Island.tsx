@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { Icon, type IconName } from '../shared/icons';
 import { clamp, num } from '../shared/motion';
 import { explain, short, usePlatform, type Explained } from '../shared/platform';
@@ -14,7 +14,6 @@ import { innerWidth, shape, type Shape, type View } from './shape';
 const SETTLE = 700; // ms the window keeps its larger size while the island shrinks
 const COLLAPSE = 5000; // ms the panel stays open
 const PROMPT_HINT = 5000; // ms before "Starting" points at the macOS dialog
-const FETCH_QUIET = 8000; // ms without model_missing that means the model arrived
 
 /** Runs a command on a press; a failure shows on the island. */
 type Run = (command: () => Promise<unknown>) => () => void;
@@ -45,10 +44,15 @@ export function Island() {
   const [download, setDownload] = useState<Download | null>(null);
   const [slowStart, setSlowStart] = useState(false);
   const [startedAt, setStartedAt] = useState(0);
-  const timers = useRef({ collapse: 0, fetching: 0 });
+  const timers = useRef({ collapse: 0 });
   const listening = useRef(false);
 
   useDrag('island');
+
+  const fail = useCallback((error: unknown) => {
+    setProblem(explain(error));
+    setPanel(false);
+  }, []);
 
   // The window is only as big as the island, so it never blocks clicks around it.
   useLayoutEffect(() => {
@@ -64,7 +68,7 @@ export function Island() {
       const room: [number, number] = [Math.max(size[0], want[0]), Math.max(size[1], want[1])];
       const apply = (s: [number, number]) => {
         size = s;
-        void commands.resizeIsland(s[0], s[1]);
+        commands.resizeIsland(s[0], s[1]).catch(fail);
       };
       apply(room);
       if (room[0] !== want[0] || room[1] !== want[1])
@@ -80,13 +84,12 @@ export function Island() {
       bars.current?.dispose();
       shapeRef.current = bars.current = null;
     };
-  }, []);
+  }, [fail]);
 
   useEffect(() => {
     const t = timers.current;
     return () => {
       clearTimeout(t.collapse);
-      clearTimeout(t.fetching);
     };
   }, []);
 
@@ -109,8 +112,8 @@ export function Island() {
     if (!mode) return;
     const busy = problem !== null || state === 'preparing' || state === 'paused' || state === 'starting';
     const on = busy || mode === 'always' || (mode === 'hide_listening' && !live);
-    void commands.setVisible('island', on);
-  }, [problem, state, live, mode]);
+    commands.setVisible('island', on).catch(fail);
+  }, [problem, state, live, mode, fail]);
 
   useEffect(() => {
     document.body.dataset.bars = settings?.sound_bars ? 'on' : 'off';
@@ -126,11 +129,6 @@ export function Island() {
       clearTimeout(hint);
     };
   }, [status, isMac]);
-
-  function fail(error: unknown) {
-    setProblem(explain(error));
-    setPanel(false);
-  }
 
   const run: Run = (command) => () => {
     command().catch(fail);
@@ -159,13 +157,10 @@ export function Island() {
       setNote(body.data.silent ? 'silent' : 'listening');
     } else if (body.type === 'failed' && body.data.error.code === 'model_missing') {
       // A newly heard language fetches its model while captions go on. Each sentence reports it
-      // again until the model is there, so a quiet while means it arrived. It is never an error.
-      if (!live) return;
-      setNote('fetching');
-      clearTimeout(timers.current.fetching);
-      timers.current.fetching = setTimeout(() => {
-        setNote('listening');
-      }, FETCH_QUIET);
+      // again until the model is there, which `arrived` tells. It is never an error.
+      if (live) setNote('fetching');
+    } else if (body.type === 'arrived') {
+      setNote((n) => (n === 'fetching' ? 'listening' : n));
     } else if (body.type === 'failed') {
       fail(body.data.error);
     }

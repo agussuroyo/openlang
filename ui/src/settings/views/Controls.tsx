@@ -6,11 +6,12 @@ import { Group, InfoRow, Row } from '../components/Layout';
 import { PlaceGrid } from '../components/PlaceGrid';
 import { useStore } from '../useSettings';
 
-const MODES: [IslandMode, string][] = [
-  ['always', 'Always'],
-  ['hide_listening', 'Hide while listening'],
-  ['problems', 'Only when action is needed'],
-];
+// A Record, so a new Rust variant fails the typecheck until it has a label.
+const MODES = Object.entries({
+  always: 'Always',
+  hide_listening: 'Hide while listening',
+  problems: 'Only when action is needed',
+} satisfies Record<IslandMode, string>) as [IslandMode, string][];
 
 export function Controls() {
   const { snapshot, settings: s, save } = useStore();

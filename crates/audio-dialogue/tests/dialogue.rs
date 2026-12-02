@@ -5,6 +5,7 @@ use openlang_contract as contract;
 use openlang_core::registry::Registry;
 
 #[test]
+#[ignore = "real models: make test-models"]
 fn lowers_music_and_keeps_voices_on_time() {
     let mut registry = Registry::default();
     openlang_audio_dialogue::register(&mut registry);

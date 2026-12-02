@@ -1,22 +1,33 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod background;
+#[cfg(test)]
+mod bindings;
+mod caption;
 mod commands;
 mod engine;
+mod events;
 mod history;
 mod hotkey;
 mod lock;
 mod modules;
 mod placement;
 mod settings;
+mod shell;
+mod unattended;
 mod windows;
 
 use std::{
     fs,
     path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering::SeqCst},
+    },
 };
 
 use tauri::{
-    Manager, WindowEvent, Wry,
+    Manager, RunEvent, WindowEvent, Wry,
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::TrayIconBuilder,
 };
@@ -81,7 +92,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let secrets = Box::new(settings::Keychain(KEYCHAIN));
     let history = history::Store::new(history_folder);
     let engine = engine::Engine::new(
-        app.handle().clone(),
+        Arc::new(shell::Desktop(app.handle().clone())),
         modules::registry(&models),
         file,
         secrets,
@@ -91,11 +102,12 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     forget_old(history.clone(), settings.history.keep_days);
     app.manage(history);
     app.manage(windows::Desk::default());
+    app.manage(caption::Resizes::watch(app.handle()));
     app.manage::<engine::Shared>(engine.clone());
     windows::float(app.handle());
     windows::arrange(app.handle(), &settings);
     windows::backdrop(app.handle(), settings.subtitle.backdrop);
-    windows::watch_displays(app.handle(), move || engine.settings());
+    windows::watch_displays(app.handle());
 
     let toggle = MenuItem::with_id(app, "toggle", "Start / Stop", true, None::<&str>)?;
     let open = MenuItem::with_id(app, "settings", "Settings", true, None::<&str>)?;
@@ -143,12 +155,57 @@ fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
     };
     match event {
         WindowEvent::Resized(_) if floating == Floating::Caption => {
-            commands::caption_resized(window.app_handle());
+            // None until setup has run.
+            if let Some(resizes) = window.try_state::<caption::Resizes>() {
+                resizes.resized();
+            }
         }
         WindowEvent::CloseRequested { api, .. } => api.prevent_close(),
         _ => {}
     }
 }
+
+/// Every command the windows can invoke, named once: the windows' `Command` type is generated
+/// from `COMMANDS` (`bindings.rs`).
+macro_rules! commands {
+    ($($module:ident :: $command:ident),* $(,)?) => {
+        fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
+            tauri::generate_handler![$($module::$command),*]
+        }
+
+        #[cfg(test)]
+        const COMMANDS: &[&str] = &[$(stringify!($command)),*];
+    };
+}
+
+commands![
+    commands::snapshot,
+    commands::current,
+    commands::save,
+    commands::set_secret,
+    commands::start,
+    commands::stop,
+    commands::pause_download,
+    commands::cancel_download,
+    commands::resume_download,
+    commands::show_settings,
+    commands::show_history,
+    history::history_sessions,
+    history::history_read,
+    history::history_delete,
+    history::history_delete_all,
+    history::history_export,
+    windows::set_visible,
+    windows::resize_island,
+    caption::fit_caption,
+    windows::drag_start,
+    windows::drag_move,
+    commands::drag_end,
+    commands::set_preset,
+    windows::preview,
+    commands::open_privacy,
+    commands::platform,
+];
 
 fn main() {
     // On Wayland, windows cannot place themselves or stay on top, and global shortcuts need
@@ -173,34 +230,7 @@ fn main() {
             open_settings(app)
         }))
         .plugin(shortcuts)
-        .invoke_handler(tauri::generate_handler![
-            commands::snapshot,
-            commands::current,
-            commands::save,
-            commands::set_secret,
-            commands::start,
-            commands::stop,
-            commands::pause_download,
-            commands::cancel_download,
-            commands::resume_download,
-            commands::show_settings,
-            commands::show_history,
-            history::history_sessions,
-            history::history_read,
-            history::history_delete,
-            history::history_delete_all,
-            history::history_export,
-            commands::set_visible,
-            commands::resize_island,
-            commands::fit_caption,
-            commands::drag_start,
-            commands::drag_move,
-            commands::drag_end,
-            commands::set_preset,
-            commands::preview,
-            commands::open_privacy,
-            commands::platform,
-        ])
+        .invoke_handler(handler())
         .on_window_event(on_window_event)
         .setup(setup)
         .build(tauri::generate_context!());
@@ -219,5 +249,57 @@ fn run(mut app: tauri::App) {
     // app's full-screen space.
     #[cfg(target_os = "macos")]
     app.set_activation_policy(tauri::ActivationPolicy::Accessory);
-    app.run(|_, _| {});
+    let stopped = Arc::new(AtomicBool::new(false));
+    app.run(move |app, event| {
+        if stopped.load(SeqCst) {
+            return;
+        }
+        let Some(engine) = app.try_state::<engine::Shared>() else {
+            return;
+        };
+        match event {
+            // Quitting stops the session first, off the main thread, which Apple Translation
+            // needs meanwhile: its last words are kept, and no Whisper session still holds GPU
+            // memory at process exit, where ggml aborts on it.
+            RunEvent::ExitRequested { code, api, .. } => {
+                api.prevent_exit();
+                let (engine, app, stopped) = (engine.inner().clone(), app.clone(), stopped.clone());
+                std::thread::spawn(move || {
+                    engine.stop();
+                    stopped.store(true, SeqCst);
+                    app.exit(code.unwrap_or(0));
+                });
+            }
+            // macOS quits through NSApplication's terminate: (Cmd+Q, an AppleEvent, logout)
+            // without ExitRequested, and the process exits right after this event.
+            RunEvent::Exit => {
+                stopped.store(true, SeqCst);
+                stop_before_exit(engine.inner().clone());
+            }
+            _ => {}
+        }
+    });
+}
+
+/// Stops the engine on another thread while the main run loop keeps turning, so Apple
+/// Translation can still finish the last words. `Session::stop` bounds the wait.
+fn stop_before_exit(engine: engine::Shared) {
+    let stopping = std::thread::spawn(move || engine.stop());
+    #[cfg(target_os = "macos")]
+    while !stopping.is_finished() {
+        turn_run_loop(0.01);
+    }
+    let _ = stopping.join();
+}
+
+/// Runs the main thread's run loop for at most `seconds`.
+#[cfg(target_os = "macos")]
+fn turn_run_loop(seconds: f64) {
+    use std::ffi::c_void;
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        static kCFRunLoopDefaultMode: *const c_void;
+        fn CFRunLoopRunInMode(mode: *const c_void, seconds: f64, return_after_source: u8) -> i32;
+    }
+    unsafe { CFRunLoopRunInMode(kCFRunLoopDefaultMode, seconds, 1) };
 }

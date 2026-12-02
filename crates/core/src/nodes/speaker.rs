@@ -24,8 +24,7 @@ const WINDOW: usize = SPEECH_RATE * 5;
 const STEP: usize = SPEECH_RATE / 2;
 /// Each look tells again about this much before its end, so a voice known late labels its
 /// first words too.
-const RETOLD: Duration = Duration::from_secs(3);
-/// A speaker this likely or more talks in a frame.
+const RETOLD: Duration = SPEAKER_LATE;
 const ACTIVE: f32 = 0.5;
 /// A voice's vector is taken from at most this much of one stretch.
 const LONGEST_PRINT: usize = SPEECH_RATE * 3;
@@ -210,6 +209,7 @@ impl Node for SpeakerNode {
         self.clock.spawn(move || {
             match Listener::open(overlap.as_ref(), embedder.as_ref(), emitter.clone(), spare) {
                 Ok(listener) => {
+                    // Nobody to tell once the node finished.
                     let _ = opened.send(());
                     listener.run(&wanted)
                 }
@@ -348,6 +348,7 @@ impl Listener {
                 self.out.report(e);
                 return;
             }
+            // Only a buffer handed back for reuse; the node may have finished.
             let _ = self.spare.send(look.samples);
         }
     }
@@ -392,14 +393,12 @@ impl Listener {
         Ok(speaker)
     }
 
-    /// Where frame `frame` of a look starting at `from` begins.
     fn at(&self, from: Duration, frame: usize) -> Duration {
         from + self.frame * frame as u32
     }
 
     fn sample(&self, look: &Look, frame: usize) -> usize {
-        let at = (self.frame * frame as u32).as_secs_f64() * SPEECH_RATE as f64;
-        (at as usize).min(look.samples.len())
+        speech_samples(self.frame * frame as u32).min(look.samples.len())
     }
 
     /// Sends who talks in the last `RETOLD` of the look, one `Talkers` per run of the same.
@@ -633,9 +632,6 @@ mod tests {
         fn descriptor(&self) -> &Descriptor {
             unimplemented!()
         }
-        fn location(&self, _: &Options) -> Location {
-            Location::OnDevice
-        }
     }
     impl OverlapDetector for Models {
         fn open(&self) -> Result<Box<dyn OverlapSession>> {
@@ -680,7 +676,7 @@ mod tests {
         let clock = Clock::manual();
         let models = Arc::new(models(&clock));
         let mut node = SpeakerNode::timed(models.clone(), models, clock.clone());
-        let (probe, out) = Probe::new(1, Arc::new(|_, _| {}));
+        let (probe, out) = Probe::new(1, Arc::new(|_| {}));
         node.start(out).unwrap();
         (node, clock, probe)
     }
@@ -706,7 +702,6 @@ mod tests {
                 format: AudioFormat::SPEECH,
                 samples: vec![0.1; FRAME],
                 at: speech_duration(i * FRAME),
-                segment: None,
                 speech: Some(if i < speech_until { 1.0 } else { 0.0 }),
             })))
             .unwrap();
@@ -761,7 +756,6 @@ mod tests {
             format: AudioFormat::SPEECH,
             samples: vec![0.1; FRAME],
             at: Duration::ZERO,
-            segment: None,
             speech: Some(1.0),
         })))
         .unwrap();

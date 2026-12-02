@@ -133,14 +133,15 @@ final class SpeechSession: @unchecked Sendable {
     /// Converter input kept for the next push once the converter has let go of it.
     private var spare: AVAudioPCMBuffer?
 
-    init(_ tag: String, _ context: UnsafeMutableRawPointer?, _ callback: @escaping SpeechCallback)
-        async throws
-    {
+    init(
+        _ tag: String, _ rate: Double, _ context: UnsafeMutableRawPointer?,
+        _ callback: @escaping SpeechCallback
+    ) async throws {
         let recognizer = try await Recognizer(tag)
         guard
             let source = AVAudioFormat(
-                commonFormat: .pcmFormatFloat32, sampleRate: 16_000, channels: 1, interleaved: false)
-        else { throw BridgeError("cannot describe 16 kHz mono audio") }
+                commonFormat: .pcmFormatFloat32, sampleRate: rate, channels: 1, interleaved: false)
+        else { throw BridgeError("cannot describe \(rate) Hz mono audio") }
         guard
             let target = await SpeechAnalyzer.bestAvailableAudioFormat(
                 compatibleWith: [recognizer.module])
@@ -250,13 +251,13 @@ final class SpeechSession: @unchecked Sendable {
 
 @_cdecl("ol_stt_open")
 public func olSttOpen(
-    _ tag: UnsafePointer<CChar>, _ context: UnsafeMutableRawPointer?,
+    _ tag: UnsafePointer<CChar>, _ rate: Double, _ context: UnsafeMutableRawPointer?,
     _ callback: @escaping SpeechCallback,
     _ error: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>
 ) -> UnsafeMutableRawPointer? {
     let tag = string(tag)
     let context = Box(context)
-    switch blocking({ try await SpeechSession(tag, context.value, callback) }) {
+    switch blocking({ try await SpeechSession(tag, rate, context.value, callback) }) {
     case .success(let session): return Unmanaged.passRetained(session).toOpaque()
     case .failure(let failure):
         error.pointee = text(failure)

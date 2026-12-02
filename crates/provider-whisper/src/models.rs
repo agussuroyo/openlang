@@ -1,9 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use openlang_core::{
-    Error, Result, cpu,
-    ports::{Progress, Readiness, unsupported},
-};
+use openlang_core::{Error, Result, cpu::Baseline};
 use openlang_models::{Bundle, Download};
 
 pub struct Model {
@@ -17,14 +14,17 @@ pub struct Model {
 
 const WHISPER: &str = "ggerganov/whisper.cpp";
 
+/// The default model, also the language detector's.
+pub const BASE: Model = Model {
+    id: "ggml-base-q5_1",
+    label: "Base, 60 MB (fast)",
+    bytes: 59_707_625,
+    sha256: "422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898",
+    repository: WHISPER,
+};
+
 pub const ALL: &[Model] = &[
-    Model {
-        id: "ggml-base-q5_1",
-        label: "Base, 60 MB (fast)",
-        bytes: 59_707_625,
-        sha256: "422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898",
-        repository: WHISPER,
-    },
+    BASE,
     Model {
         id: "ggml-small-q5_1",
         label: "Small, 190 MB (more accurate)",
@@ -40,9 +40,6 @@ pub const ALL: &[Model] = &[
         repository: WHISPER,
     },
 ];
-
-/// The default model, also the language detector's.
-pub const BASE: &Model = &ALL[0];
 
 /// Silero VAD, converted for whisper.cpp. Hears voices through music and effects.
 pub const SILERO: Model = Model {
@@ -64,7 +61,7 @@ impl Model {
         directory.join(format!("{}.bin", self.id))
     }
 
-    fn bundle(&self, directory: &Path) -> Bundle<'static> {
+    pub fn files(&self, directory: &Path) -> Bundle {
         let download = Download {
             url: format!(
                 "https://huggingface.co/{}/resolve/main/{}.bin",
@@ -74,17 +71,9 @@ impl Model {
             sha256: self.sha256,
             gzip: false,
         };
-        [(download, self.path(directory))].into_iter().collect()
-    }
-
-    pub fn readiness(&self, directory: &Path) -> Readiness {
-        if let Err(e) = cpu::check(cpu::Baseline::Ggml) {
-            return unsupported(e.to_string());
-        }
-        self.bundle(directory).readiness()
-    }
-
-    pub fn download(&self, directory: &Path, progress: &Progress) -> Result<()> {
-        self.bundle(directory).fetch(progress)
+        [(download, self.path(directory))]
+            .into_iter()
+            .collect::<Bundle>()
+            .built_for(Baseline::Ggml)
     }
 }

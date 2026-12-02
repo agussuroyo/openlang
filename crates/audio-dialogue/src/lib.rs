@@ -35,9 +35,6 @@ impl Provider for Dialogue {
     fn descriptor(&self) -> &Descriptor {
         &self.descriptor
     }
-    fn location(&self, _: &Options) -> Location {
-        Location::OnDevice
-    }
 }
 
 fn failed(e: impl std::fmt::Display) -> Error {

@@ -32,7 +32,7 @@ public func olTrStatus(_ source: UnsafePointer<CChar>, _ target: UnsafePointer<C
     return Availability(status).rawValue
 }
 
-/// Like `ol_tr_status`, for the low-latency pack; unavailable before macOS 26.4.
+/// Like `ol_tr_status`, for the low-latency pack.
 @_cdecl("ol_tr_fast_status")
 public func olTrFastStatus(_ source: UnsafePointer<CChar>, _ target: UnsafePointer<CChar>)
     -> Int32

@@ -22,7 +22,6 @@ pub fn register(registry: &mut Registry) {
     }
 }
 
-/// Adds the speech and translate entries of one service.
 fn add(registry: &mut Registry, service: Service) {
     if let Some(translate) = service.translate {
         registry
@@ -36,6 +35,6 @@ fn add(registry: &mut Registry, service: Service) {
 
 fn text(v: &Value) -> Result<String> {
     v.as_str()
-        .map(|s| s.trim().to_owned())
+        .map(str::to_owned)
         .ok_or_else(|| Error::Provider("the server reply has no text".into()))
 }

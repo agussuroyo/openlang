@@ -1,25 +1,28 @@
 use openlang_core::{
     Error, Result,
-    domain::Origin,
+    domain::{Origin, Speakers},
     ports::{Descriptor, Halt},
 };
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
 
 use crate::{
+    background::background,
     engine::{DownloadTarget, Engine, ProviderInfo, Shared, Status},
     hotkey,
     placement::{Edge, Place},
-    settings::Settings,
+    settings::{Settings, TEXT_SIZE, speaker_levels},
     windows::{self, Floating},
 };
 
 #[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct SourceInfo {
     descriptor: Descriptor,
 }
 
 #[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Snapshot {
     settings: Settings,
     /// False when another app owns the shortcut.
@@ -27,41 +30,36 @@ pub struct Snapshot {
     sources: Vec<SourceInfo>,
     stt: Vec<ProviderInfo>,
     translators: Vec<ProviderInfo>,
-    /// True when two voices talking at once can be lifted apart on this computer.
-    separates: bool,
+    text_size: (u32, u32),
+    /// The speaker levels this computer can run.
+    speakers: Vec<Speakers>,
 }
 
-/// Runs blocking work off the main thread.
-pub async fn background<T: Send + 'static>(
-    f: impl FnOnce() -> Result<T> + Send + 'static,
-) -> Result<T> {
-    tauri::async_runtime::spawn_blocking(f)
-        .await
-        .unwrap_or_else(|e| Err(Error::Provider(e.to_string())))
+/// Blocks while engines are asked how ready they are.
+fn snapshot_of(app: &AppHandle, e: &Engine) -> Snapshot {
+    let s = e.settings();
+    Snapshot {
+        hotkey_works: hotkey::works(app, &s.hotkey),
+        sources: e
+            .registry()
+            .sources
+            .iter()
+            .map(|x| SourceInfo {
+                descriptor: x.descriptor().clone(),
+            })
+            .collect(),
+        stt: e.stt_info(&s),
+        translators: e.translator_info(&s),
+        text_size: TEXT_SIZE,
+        speakers: speaker_levels(e.registry()),
+        settings: s,
+    }
 }
 
 #[tauri::command]
 pub async fn snapshot(app: AppHandle, engine: State<'_, Shared>) -> Result<Snapshot> {
     let e = engine.inner().clone();
-    background(move || {
-        let s = e.settings();
-        Ok(Snapshot {
-            hotkey_works: hotkey::works(&app, &s.hotkey),
-            sources: e
-                .registry()
-                .sources
-                .iter()
-                .map(|x| SourceInfo {
-                    descriptor: x.descriptor().clone(),
-                })
-                .collect(),
-            stt: e.stt_info(&s),
-            translators: e.translator_info(&s),
-            separates: e.registry().separator.is_some(),
-            settings: s,
-        })
-    })
-    .await
+    background(move || Ok(snapshot_of(&app, &e))).await
 }
 
 /// Cheap state for a window that just loaded.
@@ -70,10 +68,19 @@ pub fn current(engine: State<'_, Shared>) -> (Settings, Status) {
     (engine.settings(), engine.status())
 }
 
+/// Returns the snapshot after the change: engines and the shortcut may be ready or not because of it.
 #[tauri::command]
-pub async fn save(engine: State<'_, Shared>, settings: Settings) -> Result<()> {
+pub async fn save(
+    app: AppHandle,
+    engine: State<'_, Shared>,
+    settings: Settings,
+) -> Result<Snapshot> {
     let e = engine.inner().clone();
-    background(move || e.update(|s| *s = s.edited(settings))).await
+    background(move || {
+        e.update(|s| *s = s.edited(settings))?;
+        Ok(snapshot_of(&app, &e))
+    })
+    .await
 }
 
 #[tauri::command]
@@ -133,63 +140,6 @@ pub async fn show_history(app: AppHandle) -> Result<()> {
 }
 
 #[tauri::command]
-pub fn set_visible(app: AppHandle, window: Floating, visible: bool) {
-    windows::set_visible(&app, window, visible);
-}
-
-#[tauri::command]
-pub fn resize_island(app: AppHandle, engine: State<'_, Shared>, width: f64, height: f64) {
-    windows::resize_island(&app, &engine.settings(), (width, height));
-}
-
-/// The caption page asks for the height its lines need; people choose only its width.
-#[tauri::command]
-pub async fn fit_caption(app: AppHandle, engine: State<'_, Shared>, height: f64) -> Result<()> {
-    windows::fit_caption(&app, height);
-    let size = (engine.settings().caption_size.0, height);
-    let e = engine.inner().clone();
-    background(move || keep_caption_size(&e, size, None)).await
-}
-
-/// Remembers the size people gave the caption once they stopped resizing it.
-pub fn caption_resized(app: &AppHandle) {
-    let e = app.state::<Shared>().inner().clone();
-    windows::remember_size(app, move |size, place| {
-        if let Err(error) = keep_caption_size(&e, size, place) {
-            eprintln!("caption size: {error}");
-        }
-    });
-}
-
-/// The one place the caption size is saved; a change under a point is no change.
-fn keep_caption_size(engine: &Engine, size: (f64, f64), place: Option<Place>) -> Result<()> {
-    let moved =
-        |saved: (f64, f64)| (size.0 - saved.0).abs() > 1.0 || (size.1 - saved.1).abs() > 1.0;
-    if !moved(engine.settings().caption_size) {
-        return Ok(());
-    }
-    engine.update(|s| {
-        if !moved(s.caption_size) {
-            return;
-        }
-        s.caption_size = size;
-        if let Some(place) = place {
-            s.caption_place = place;
-        }
-    })
-}
-
-#[tauri::command]
-pub fn drag_start(app: AppHandle, window: Floating) {
-    windows::drag_start(&app, window);
-}
-
-#[tauri::command]
-pub fn drag_move(app: AppHandle, dx: f64, dy: f64) {
-    windows::drag_move(&app, dx, dy);
-}
-
-#[tauri::command]
 pub async fn drag_end(app: AppHandle, engine: State<'_, Shared>) -> Result<()> {
     match windows::drag_end(&app) {
         Some((which, place)) => keep_place(engine.inner().clone(), which, place).await,
@@ -219,11 +169,6 @@ async fn keep_place(engine: Shared, which: Floating, place: Place) -> Result<()>
     .await
 }
 
-#[tauri::command]
-pub fn preview(app: AppHandle, on: bool) {
-    windows::preview(&app, on);
-}
-
 /// The system's privacy settings page for each kind of capture it asks about.
 #[cfg(target_os = "macos")]
 const PRIVACY: &[(Origin, &str)] = &[
@@ -245,6 +190,7 @@ const PRIVACY: &[(Origin, &str)] = &[];
 
 /// What the windows word and offer differently per system.
 #[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Platform {
     os: &'static str,
     privacy: Vec<Origin>,

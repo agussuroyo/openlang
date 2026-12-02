@@ -12,21 +12,38 @@ use std::{
 
 use openlang_core::{
     Error, Result,
-    auto_language::{self, Votes},
+    cpu::{self, Baseline},
     domain::SPEECH_RATE,
+    language::primary_of,
     ports::*,
     registry::Registry,
+    votes::{self, Votes},
 };
 use openlang_models::Shared;
-use openlang_speech_chunks::{ChunkedSession, Heard, Recognizer};
+use openlang_speech_chunks::{ChunkedSession, Recognized, Recognizer};
 use whisper_rs::{
     FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperSegment,
     WhisperState, get_lang_max_id, get_lang_str,
 };
 
+/// Sets up whisper.cpp's devices, once per process, before anything else uses it. It does so the
+/// first time anything uses it, voice detection on the CPU included: on macOS it compiles its
+/// Metal shaders, about 1.7 s on an M1 Pro. That setup is not safe to run while another thread
+/// loads a model (heap corruption on Windows, a trap on macOS), so every load waits for it here.
+pub(crate) fn devices() {
+    static DEVICES: std::sync::Once = std::sync::Once::new();
+    DEVICES.call_once(|| {
+        whisper_rs::print_system_info();
+    });
+}
+
 pub fn register(registry: &mut Registry, models: PathBuf) {
-    openlang_models::remove_stale_parts(&models, 0);
     whisper_rs::install_logging_hooks();
+    // Done at launch on a thread of its own, the first session's first words no longer wait for
+    // the devices.
+    if cpu::check(Baseline::Ggml).is_ok() {
+        std::thread::spawn(devices);
+    }
     registry.stt.push(Arc::new(Whisper {
         descriptor: Descriptor {
             id: "whisper",
@@ -68,12 +85,9 @@ impl Provider for Whisper {
     fn descriptor(&self) -> &Descriptor {
         &self.descriptor
     }
-    fn location(&self, _: &Options) -> Location {
-        Location::OnDevice
-    }
     fn languages(&self) -> Languages {
         Languages {
-            tags: (0..=get_lang_max_id())
+            tags: language_ids()
                 .filter_map(get_lang_str)
                 .map(str::to_owned)
                 .collect(),
@@ -83,11 +97,13 @@ impl Provider for Whisper {
     fn readiness(&self, job: &Job) -> Readiness {
         self.model(&job.options).map_or_else(
             |e| unsupported(e.to_string()),
-            |m| m.readiness(&self.models),
+            |m| m.files(&self.models).readiness(),
         )
     }
     fn prepare(&self, job: &Job, progress: &Progress) -> Result<()> {
-        self.model(&job.options)?.download(&self.models, progress)
+        self.model(&job.options)?
+            .files(&self.models)
+            .fetch(progress)
     }
     fn can_halt(&self) -> bool {
         true
@@ -108,13 +124,16 @@ struct Loaded {
 /// Models in use, by file. Two lanes and the language detector share one copy.
 static MODELS: Shared<PathBuf, WhisperContext> = Shared::new();
 
-/// Callers check the model's readiness first, which also checks the processor.
-fn load(model: &Path) -> Result<Loaded> {
-    let shared = MODELS.get(&model.to_owned(), || {
-        let mut params = WhisperContextParameters::default();
-        params.flash_attn(true);
-        let context = WhisperContext::new_with_params(model, params).map_err(failed)?;
-        Ok(Arc::new(context))
+fn load(model: &models::Model, directory: &Path) -> Result<Loaded> {
+    let path = model.path(directory);
+    let shared = model.files(directory).load(|| {
+        MODELS.get(&path, || {
+            let mut params = WhisperContextParameters::default();
+            params.flash_attn(true);
+            devices();
+            let context = WhisperContext::new_with_params(&path, params).map_err(failed)?;
+            Ok(Arc::new(context))
+        })
     })?;
     Ok(Loaded {
         state: shared.create_state().map_err(failed)?,
@@ -124,12 +143,8 @@ fn load(model: &Path) -> Result<Loaded> {
 
 impl SpeechToText for Whisper {
     fn open(&self, job: &Job, out: SttOutput) -> Result<Box<dyn SttSession>> {
-        self.readiness(job).into_result()?;
-        let loaded = load(&self.model(&job.options)?.path(&self.models))?;
-        let language = job
-            .source
-            .as_deref()
-            .map(|tag| openlang_core::language::primary(tag).to_owned());
+        let loaded = load(self.model(&job.options)?, &self.models)?;
+        let language = primary_of(job.source.as_deref());
         Ok(Box::new(ChunkedSession::new(
             Listen {
                 loaded,
@@ -137,8 +152,8 @@ impl SpeechToText for Whisper {
                 utterance: None,
                 heard: None,
                 checked: false,
-                votes: Votes::new(),
-                languages: (0..=get_lang_max_id()).collect(),
+                votes: Votes::default(),
+                languages: language_ids().collect(),
             },
             out,
             Some(PARTIAL_EVERY),
@@ -165,10 +180,11 @@ struct Listen {
 /// busy). A slower machine skips partials instead of falling behind.
 const PARTIAL_EVERY: Duration = Duration::from_millis(300);
 
-/// Whisper rejects anything shorter than a second.
+/// Whisper rejects anything shorter than a second, so shorter audio is padded with silence to
+/// a little more.
 const SHORTEST: usize = SPEECH_RATE * 11 / 10;
 /// Enough sound to trust the detected language for the rest of the utterance.
-const DETECT_AFTER: usize = auto_language::WINDOW;
+const DETECT_AFTER: usize = votes::WINDOW;
 /// An utterance detected this surely as another language is heard in it before the session
 /// switches, as in a meeting held in several languages (measured: real changes 93 to 100 %).
 const SURE: f32 = 0.9;
@@ -176,7 +192,15 @@ const SURE: f32 = 0.9;
 /// Whisper is surer of are kept: the first sentence after a video changed language was
 /// detected at 89 % and, heard in the old language, came out as nothing or as a translation.
 const LIKELY: f32 = 0.6;
+/// Of a recognizer's decodes and detections.
 const THREADS: usize = 4;
+/// Of the language detector's, which finds the language for another recognizer.
+const DETECTOR_THREADS: usize = 2;
+
+/// Every language whisper.cpp knows, by its id.
+fn language_ids() -> std::ops::RangeInclusive<i32> {
+    0..=get_lang_max_id()
+}
 
 /// The most likely of `allowed` languages in `samples`, with its chance.
 fn detect_language(
@@ -330,15 +354,12 @@ impl Listen {
         } else {
             chances.iter().sum::<f32>() / chances.len() as f32
         };
-        Ok(Decoded {
-            text: text.trim().to_owned(),
-            sure,
-        })
+        Ok(Decoded { text, sure })
     }
 }
 
 impl Recognizer for Listen {
-    fn recognize(&mut self, samples: &[f32], is_final: bool) -> Result<Heard> {
+    fn recognize(&mut self, samples: &[f32], is_final: bool) -> Result<Recognized> {
         let heard_enough = samples.len() >= DETECT_AFTER;
         if self.language.is_none() && heard_enough && (is_final || !self.checked) {
             self.detect(samples, is_final)?;
@@ -376,7 +397,7 @@ impl Recognizer for Listen {
             self.heard = None;
             self.checked = false;
         }
-        Ok(Heard {
+        Ok(Recognized {
             text: decoded.text,
             language,
         })

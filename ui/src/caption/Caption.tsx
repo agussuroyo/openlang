@@ -5,13 +5,15 @@ import { commands } from '../shared/tauri';
 import type { SessionEvent, Settings, Status } from '../shared/types';
 import { useDrag } from '../shared/useDrag';
 import { useTauriEvents } from '../shared/useTauriEvents';
+import { Turn } from '../shared/Turn';
 import { applyStyle } from './style';
-import { subtitles, type Subtitles } from './subtitles';
+import { subtitles, type Heard, type Subtitles } from './subtitles';
 import { turn } from './turn';
 
 const visible = (e: Element) => getComputedStyle(e).display !== 'none';
 const gap = (e: Element) => parseFloat(getComputedStyle(e).rowGap);
-const slot = (l: Element) => 2 * parseFloat(getComputedStyle(l.firstElementChild ?? l).lineHeight);
+const slot = (l: Element) =>
+  num('--sub-lines') * parseFloat(getComputedStyle(l.firstElementChild ?? l).lineHeight);
 
 // Children stacked with the element's gap between them.
 function stacked(parent: Element, height: (child: Element) => number) {
@@ -23,26 +25,29 @@ function stacked(parent: Element, height: (child: Element) => number) {
 function fitHeight(main: HTMLElement) {
   const page = getComputedStyle(document.body);
   const turns = stacked(main, (t) => stacked(t, slot));
-  void commands.fitCaption(Math.ceil(parseFloat(page.paddingTop) + parseFloat(page.paddingBottom) + turns));
+  // The caption has no place to show a problem of its own.
+  commands
+    .fitCaption(Math.ceil(parseFloat(page.paddingTop) + parseFloat(page.paddingBottom) + turns))
+    .catch(console.error);
 }
 
-function TurnSlots() {
-  return (
-    <div className="turn">
-      <p className="original">
-        <span />
-      </p>
-      <p className="translation">
-        <span />
-      </p>
-    </div>
-  );
-}
+// What the caption shows while Settings is open and nothing is heard.
+const SAMPLE: Heard = { id: 'sample', origin: 'system', speaker: null, is_final: true };
 
 export function Caption() {
   const main = useRef<HTMLElement>(null);
   const subtitle = useRef<Subtitles>(null);
-  const state = useRef({ live: false, previewing: false, shown: false, hiding: 0 });
+  // `session` is the session whose words are on screen; `ended` the last one that stopped, whose late words
+  // no longer show. Both are null until a session speaks.
+  const state = useRef({
+    live: false,
+    previewing: false,
+    shown: false,
+    session: null as string | null,
+    ended: null as string | null,
+  });
+  // A session's words may come before its status says it listens; they show from the first.
+  const talking = () => state.current.live || state.current.session !== state.current.ended;
 
   useDrag('caption');
 
@@ -51,21 +56,26 @@ export function Caption() {
     const [first, second] = m?.children ?? [];
     if (!m || !(first instanceof HTMLElement) || !(second instanceof HTMLElement)) return;
     const s = state.current;
-    const hideAfter = num('--quiet-fade') + 20; // ms, once the fade of .quiet is over
-    // The window itself goes away when there is nothing to read, so it never covers or blocks anything.
+    // The window itself goes away once its words faded out, so it never covers or blocks anything.
+    const hide = () => {
+      if (!m.classList.contains('quiet') || !s.shown) return;
+      s.shown = false;
+      commands.setVisible('caption', false).catch(console.error);
+    };
     const show = (on: boolean) => {
-      clearTimeout(s.hiding);
       m.classList.toggle('quiet', !on);
       if (on && !s.shown) {
         s.shown = true;
-        void commands.setVisible('caption', true);
+        commands.setVisible('caption', true).catch(console.error);
       }
-      if (!on && s.shown)
-        s.hiding = setTimeout(() => {
-          s.shown = false;
-          void commands.setVisible('caption', false);
-        }, hideAfter);
+      // No fade runs when the words were already transparent, so no transitionend would come.
+      // Reading the style starts the transition the class change asked for, if any.
+      if (!on && getComputedStyle(m).opacity && m.getAnimations().length === 0) hide();
     };
+    const faded = (e: TransitionEvent) => {
+      if (e.target === m && e.propertyName === 'opacity') hide();
+    };
+    m.addEventListener('transitionend', faded);
     // Both turns move in one call; the window is fitted once after.
     let fitting = false;
     const refit = () => {
@@ -78,7 +88,7 @@ export function Caption() {
     };
     const turns = [turn(first, refit), turn(second, refit)] as const;
     const sub = subtitles(turns, (quiet) => {
-      show(!quiet || (s.previewing && !s.live));
+      show(!quiet || (s.previewing && !talking()));
     });
     subtitle.current = sub;
     return () => {
@@ -86,14 +96,14 @@ export function Caption() {
         t.stop();
       });
       sub.dispose();
-      clearTimeout(s.hiding);
+      m.removeEventListener('transitionend', faded);
       subtitle.current = null;
     };
   }, []);
 
   function sample() {
-    subtitle.current?.heard('sample', null, 'Original text', true);
-    subtitle.current?.said('sample', null, 'Drag me anywhere on the screen.', true);
+    subtitle.current?.heard(SAMPLE, 'Original text');
+    subtitle.current?.said(SAMPLE, 'Drag me anywhere on the screen.');
   }
 
   function applySettings(settings: Settings) {
@@ -107,26 +117,32 @@ export function Caption() {
     const live = isLive(status);
     if (live === s.live) return;
     s.live = live;
+    if (live) {
+      // Words that came first stay; otherwise the sample goes.
+      if (s.session === s.ended) subtitle.current?.clear();
+      return;
+    }
+    s.ended = s.session;
     subtitle.current?.clear();
-    if (!live && s.previewing) sample();
+    if (s.previewing) sample();
   }
 
-  function onSession({ body }: SessionEvent) {
+  function onSession({ session, body }: SessionEvent) {
+    const s = state.current;
     const sub = subtitle.current;
-    if (!state.current.live || !sub) return;
-    if (body.type === 'transcript') {
-      const { segment, text } = body.data;
-      sub.heard(segment.id, segment.speaker, text, segment.is_final);
-    } else if (body.type === 'translation') {
-      const { segment, text } = body.data;
-      sub.said(segment.id, segment.speaker, text, segment.is_final);
+    if (!sub || session === s.ended) return;
+    if (session !== s.session) {
+      s.session = session;
+      sub.clear();
     }
+    if (body.type === 'transcript') sub.heard(body.data.segment, body.data.text);
+    else if (body.type === 'translation') sub.said(body.data.segment, body.data.text, body.data.settled);
   }
 
   function onPreview(on: boolean) {
     const s = state.current;
     s.previewing = on;
-    if (s.live) return;
+    if (talking()) return;
     subtitle.current?.clear();
     if (on) sample();
   }
@@ -134,17 +150,17 @@ export function Caption() {
   useTauriEvents(
     { settings: applySettings, status: applyStatus, session: onSession, preview: onPreview },
     () => {
-      void commands.current().then(([settings, status]) => {
+      commands.current().then(([settings, status]) => {
         applySettings(settings);
         applyStatus(status);
-      });
+      }, console.error);
     },
   );
 
   return (
     <main ref={main} className="subtitle quiet subtitle-ink">
-      <TurnSlots />
-      <TurnSlots />
+      <Turn />
+      <Turn />
     </main>
   );
 }

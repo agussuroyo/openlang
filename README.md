@@ -2,7 +2,8 @@
 
 Live subtitles and translation for anything your computer plays or hears: films, Meet, Zoom,
 Teams, recordings and your microphone. It runs on macOS, Windows and Linux, free and on your own
-computer. OpenLang does not save audio or text.
+computer. OpenLang never saves audio. It keeps the text of each conversation on this computer for
+30 days, unless you turn History off.
 
 | | Speech to text | Translation |
 |---|---|---|
@@ -42,7 +43,7 @@ Start or stop listening from any app with **Control+Option+Shift+Space** on macO
 **Ctrl+Alt+Shift+Space** on Windows and Linux. The island button and the OpenLang menu in the
 menu bar or system tray do the same.
 
-Settings has five areas:
+Settings has six areas:
 
 | Area | What you set |
 |---|---|
@@ -50,6 +51,7 @@ Settings has five areas:
 | Listen | System audio, microphone, or both, and links to the system privacy pages |
 | Subtitles | Text size, original and/or translation, click-through, position |
 | Controls | When the island shows, sound bars, position, the shortcut |
+| History | Whether conversations are saved and for how long |
 | Engines | Which engine hears and which translates, network use, API keys |
 
 ## Build
@@ -63,7 +65,7 @@ You need Rust, Node 22 or newer (for the UI build and the Tauri CLI), `make`, an
 - **Windows**, x64 or ARM: the Vulkan SDK, `make`, and `app/vulkan-1.dll` built from Khronos
   Vulkan-Loader. Run `make` from Git Bash. ARM needs clang-cl for whisper.cpp; the exact
   environment is in `.github/workflows/ci.yml`.
-- x86_64 processors need AVX2.
+- x86_64 processors need AVX2, FMA, F16C and BMI2.
 
 | Command | Does |
 |---|---|
@@ -73,7 +75,9 @@ You need Rust, Node 22 or newer (for the UI build and the Tauri CLI), `make`, an
 | `make run` | Builds, then opens it |
 | `make install` | Builds, then installs to /Applications, runs the Windows installer, or uses apt |
 | `make check` | Format check, clippy, UI types and lint |
-| `make test` | All tests; `ARGS=...` passes more arguments to `cargo test` |
+| `make test` | Fast tests, no models or network; `ARGS=...` passes more arguments to `cargo test` |
+| `make test-models` | Tests on real models |
+| `make test-realtime` | Captions keep up with speech played in real time (a real machine) |
 
 CI runs these same targets on macOS (Apple Silicon and Intel), Linux (x64 and ARM) and Windows
 (x64 and ARM).
@@ -98,24 +102,25 @@ ad-hoc rebuild.
 The app crate embeds `ui/dist` when it compiles, so run `make ui` once before calling `cargo` on
 `app` directly. To leave a module out, build without its feature, for example
 `cargo build -p openlang --no-default-features --features apple,coreaudio`. Features: `apple`,
-`bergamot`, `coreaudio`, `cpal`, `openai`, `whisper`.
+`bergamot`, `coreaudio`, `cpal`, `dialogue`, `openai`, `speakers`, `whisper`.
 
 To add one, write a crate that implements `SpeechToText`, `Translator` or `AudioSource` and
 exposes `register`, then add one feature to `app/Cargo.toml` and one line to `modules.rs`. The
 Settings page draws itself from the module's `Descriptor`, so the UI needs no change.
 
-To add a new branch to the pipeline, such as spoken translation or history, implement
-`Extension` or `EventSink`. `crates/core/tests/session.rs` shows both.
+To receive what a session hears, such as for history, implement `EventSink`.
+`crates/core/tests/session.rs` shows one.
 
-Tests that speak with `say` run only on macOS. The first `make test` downloads about 60 MB of
-Whisper and 120 MB of Bergamot models. Architecture notes live in `CLAUDE.md`.
+Tests that speak with `say` run only on macOS. The first `make test-models` downloads about 60 MB of
+Whisper and 120 MB of Bergamot models, and the speaker models. Architecture notes live in `CLAUDE.md`.
 
 ## Known limits
 
 - Apple Speech cannot detect the language. Auto picks it with a small Whisper model, which takes
   a few seconds of speech; you can also set the language yourself.
-- Speakers are not told apart. When two people talk at once, the louder one is written.
-- A voice mixed well under the music (about 6 dB quieter) is not heard.
+- On Intel Macs speakers are told apart, but two people talking at once are not separated: the
+  louder one is written.
+- A voice mixed well under the music (about 6 dB quieter) is missed about one time in ten.
 - Windows is tested only in CI, without a GPU or audio device. Linux is tested in CI and Docker.
 - Without a GPU, Whisper takes about 1 second per sentence.
 - On Wayland, OpenLang runs through XWayland (`GDK_BACKEND=x11`) so its windows can place

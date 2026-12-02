@@ -23,8 +23,7 @@ pub struct Choice {
     pub options: Options,
 }
 
-/// How often partials are translated, unless a plan asks otherwise.
-pub const PARTIAL_INTERVAL: Duration = Duration::from_millis(250);
+const PARTIAL_INTERVAL: Duration = Duration::from_millis(250);
 
 #[derive(Debug, Clone)]
 pub struct Plan {
@@ -37,16 +36,26 @@ pub struct Plan {
     pub language_hint: Option<String>,
     pub target_language: String,
     pub allow_network: bool,
-    pub partial_interval: Duration,
     pub speakers: Speakers,
 }
 
-/// A provider that must be ready before a plan starts, with the job it will run.
+/// When a session needs a provider ready.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Need {
+    /// Start waits for it.
+    Required,
+    /// Start prepares it, but the session runs without it, such as the voice detector:
+    /// loudness then decides.
+    Optional,
+    /// The session starts without it, and runs with it once it is ready: the speaker models.
+    Later,
+}
+
+/// A provider that must be ready for a plan, with the job it will run.
 pub struct Needed {
     pub provider: Arc<dyn Provider>,
     pub job: Job,
-    /// The session runs without it, such as the voice detector: loudness then decides.
-    pub optional: bool,
+    pub need: Need,
 }
 
 impl Plan {
@@ -59,58 +68,77 @@ impl Plan {
         }
     }
 
-    /// What must be ready before this plan starts, after consent is checked. Only the preferred
-    /// recognizer and translator: fallbacks must already be usable. Speaker models are not
-    /// listed, a session starts without them (`Registry::speaker_models`).
+    /// Everything that must be ready for this plan, after consent is checked. Only the preferred
+    /// recognizer and translator: fallbacks must already be usable. Speaker models only when a
+    /// source's voices are told apart.
     pub fn needs(&self, registry: &Registry) -> Result<Vec<Needed>> {
         let mut needs = Vec::new();
-        if let Some(c) = self.stt.first() {
-            let stt = registry.stt(&c.id)?;
-            check_consent(stt.as_ref(), &c.options, self.allow_network)?;
-            let job = self.job(&c.options);
-            let provider = auto_language::to_prepare(stt, registry.detector.as_ref(), &job);
+        for (stt, job) in self.resolve(preferred(&self.stt), |id| registry.stt(id))? {
             needs.push(Needed {
-                provider,
+                provider: auto_language::to_prepare(&stt, registry.detector.as_ref(), &job),
                 job,
-                optional: false,
+                need: Need::Required,
             });
         }
-        if let Some(c) = self.translators.first() {
-            let translator = registry.translator(&c.id)?;
-            check_consent(translator.as_ref(), &c.options, self.allow_network)?;
+        for (translator, job) in
+            self.resolve(preferred(&self.translators), |id| registry.translator(id))?
+        {
             needs.push(Needed {
-                provider: translator.clone(),
-                job: self.job(&c.options),
-                optional: false,
+                provider: translator,
+                job,
+                need: Need::Required,
             });
         }
         if let Some(voice) = &registry.voice {
             needs.push(Needed {
                 provider: voice.clone(),
                 job: Job::default(),
-                optional: true,
+                need: Need::Optional,
             });
+        }
+        if self.tells_voices_apart(registry) {
+            for model in registry.speaker_models(self.speakers) {
+                needs.push(Needed {
+                    provider: model,
+                    job: Job::default(),
+                    need: Need::Later,
+                });
+            }
         }
         Ok(needs)
     }
+
+    /// The providers `find` gives for `choices`, in order, each with its job, once the user
+    /// allowed each to run.
+    fn resolve<'a, T: Provider + ?Sized + 'a>(
+        &self,
+        choices: &[Choice],
+        find: impl Fn(&str) -> Result<&'a Arc<T>>,
+    ) -> Result<Vec<(Arc<T>, Job)>> {
+        choices
+            .iter()
+            .map(|c| {
+                let provider = find(&c.id)?.clone();
+                check_consent(provider.as_ref(), &c.options, self.allow_network)?;
+                Ok((provider, self.job(&c.options)))
+            })
+            .collect()
+    }
+
+    fn tells_voices_apart(&self, registry: &Registry) -> bool {
+        self.sources
+            .iter()
+            .filter_map(|id| registry.source(id).ok())
+            .any(|source| tells_apart(registry, self, source.origin()))
+    }
 }
 
-/// Where an extension can connect. Transcript and translation are lane A's only: lane B, the
-/// second voice in an overlap, is not tapped yet.
-pub struct Taps {
-    pub session: SessionId,
-    pub origin: Origin,
-    pub audio: NodeId,
-    pub transcript: NodeId,
-    pub translation: NodeId,
+fn preferred(choices: &[Choice]) -> &[Choice] {
+    &choices[..choices.len().min(1)]
 }
 
-/// Adds branches, such as spoken output or note taking, without touching the live pipeline.
-pub trait Extension: Send + Sync {
-    fn attach(&self, graph: &mut GraphBuilder, taps: &Taps) -> Result<()>;
-}
-
-struct Lane {
+/// The graph of one source and the thread that feeds it.
+struct Pipeline {
     graph: Graph,
     pump: JoinHandle<()>,
 }
@@ -121,45 +149,39 @@ struct Speech {
     translators: Vec<(Arc<dyn Translator>, Job)>,
     detection: Option<Detection>,
     target_language: String,
-    partial_interval: Duration,
 }
 
 impl Speech {
-    /// Wires recognition, translation and the sinks after `from`. A `lazy` lane opens its
-    /// recognizer and translators on its first sound. Returns the transcript and translation
-    /// nodes.
+    /// Wires recognition, translation and the sinks of `lane` after `from`.
     fn lane(
         &self,
         b: &mut GraphBuilder,
         from: Port,
-        lazy: bool,
+        lane: Lane,
         origin: Origin,
         sinks: &[Arc<dyn EventSink>],
         session: SessionId,
-    ) -> Result<(NodeId, NodeId)> {
-        let mut stt = SttNode::new(self.stt.clone(), self.detection.clone(), origin);
-        let mut translate = TranslateNode::new(
+    ) -> Result<()> {
+        let stt = SttNode::new(self.stt.clone(), self.detection.clone(), origin, lane);
+        let translate = TranslateNode::new(
             self.translators.clone(),
             self.target_language.clone(),
-            self.partial_interval,
+            PARTIAL_INTERVAL,
+            lane,
         );
-        if lazy {
-            (stt, translate) = (stt.lazy(), translate.lazy());
-        }
         let transcript = b.add_from(Box::new(stt), &[from])?;
-        let translation = b.add(Box::new(translate), &[transcript])?;
+        let translation = b.add_from(Box::new(translate), &[transcript.into()])?;
         for sink in sinks {
-            b.add(
+            b.add_from(
                 Box::new(SinkNode::new(sink.clone(), session)),
-                &[transcript, translation],
+                &[transcript.into(), translation.into()],
             )?;
         }
-        Ok((transcript, translation))
+        Ok(())
     }
 }
 
-/// True when the voices of `origin` are told apart in a session of `plan`.
-pub fn tells_apart(registry: &Registry, plan: &Plan, origin: Origin) -> bool {
+fn tells_apart(registry: &Registry, plan: &Plan, origin: Origin) -> bool {
     speaker_stage(registry, plan, origin).is_some()
 }
 
@@ -177,37 +199,41 @@ fn speaker_stage<'a>(
     registry.speaker_stage(plan.speakers)
 }
 
-/// Where each speech lane starts after `voice`, from how voices are told apart.
+/// Where lane A and, with a separator, lane B start after `voice`, from how voices are told
+/// apart.
 fn speech_lanes(
     b: &mut GraphBuilder,
     stage: Option<SpeakerStage>,
     voice: NodeId,
     detector: Option<Arc<dyn VoiceDetector>>,
-) -> Result<Vec<Port>> {
+) -> Result<(Port, Option<Port>)> {
     let Some(stage) = stage else {
-        return Ok(vec![voice.into()]);
+        return Ok((voice.into(), None));
     };
-    let speakers = b.add(
+    let speakers = b.add_from(
         Box::new(SpeakerNode::new(
             stage.overlap.clone(),
             stage.embedder.clone(),
         )),
-        &[voice],
+        &[voice.into()],
     )?;
     let Some(separator) = stage.separator else {
-        return Ok(vec![speakers.into()]);
+        return Ok((speakers.into(), None));
     };
-    let separate = b.add(
+    let separate = b.add_from(
         Box::new(SeparateNode::new(separator.clone(), detector)),
-        &[speakers],
+        &[speakers.into()],
     )?;
-    Ok(vec![separate.output(LANE_A), separate.output(LANE_B)])
+    Ok((
+        separate.output(Lane::A.output()),
+        Some(separate.output(Lane::B.output())),
+    ))
 }
 
 pub struct Session {
     pub id: SessionId,
     stop: Arc<AtomicBool>,
-    lanes: Vec<Lane>,
+    pipelines: Vec<Pipeline>,
     sinks: Vec<Arc<dyn EventSink>>,
 }
 
@@ -224,18 +250,19 @@ fn broadcast(sinks: &[Arc<dyn EventSink>], session: SessionId, body: EventBody) 
         body,
     };
     for s in sinks {
-        // A sink that cannot store a status event must not stop the translation.
-        let _ = s.accept(&event);
+        if let Err(error) = s.accept(&event) {
+            // A sink fails here at most once (`ReportOnce`), so this ends.
+            let failed = EventBody::Failed {
+                node: "sink".into(),
+                error,
+            };
+            broadcast(sinks, session, failed);
+        }
     }
 }
 
 impl Session {
-    pub fn start(
-        registry: &Registry,
-        plan: &Plan,
-        sinks: Vec<Arc<dyn EventSink>>,
-        extensions: &[Arc<dyn Extension>],
-    ) -> Result<Self> {
+    pub fn start(registry: &Registry, plan: &Plan, sinks: Vec<Arc<dyn EventSink>>) -> Result<Self> {
         if plan.sources.is_empty() {
             return Err(Error::Config("no audio source selected".into()));
         }
@@ -243,18 +270,8 @@ impl Session {
             .resampler
             .clone()
             .ok_or_else(|| Error::Config("no resampler installed".into()))?;
-        let mut stt = Vec::new();
-        for c in &plan.stt {
-            let p = registry.stt(&c.id)?.clone();
-            check_consent(p.as_ref(), &c.options, plan.allow_network)?;
-            stt.push((p, plan.job(&c.options)));
-        }
-        let mut translators = Vec::new();
-        for c in &plan.translators {
-            let p = registry.translator(&c.id)?.clone();
-            check_consent(p.as_ref(), &c.options, plan.allow_network)?;
-            translators.push((p, plan.job(&c.options)));
-        }
+        let stt = plan.resolve(&plan.stt, |id| registry.stt(id))?;
+        let translators = plan.resolve(&plan.translators, |id| registry.translator(id))?;
         let sources = plan
             .sources
             .iter()
@@ -264,8 +281,11 @@ impl Session {
         let mut session = Self {
             id: SessionId::new(),
             stop: Arc::new(AtomicBool::new(false)),
-            lanes: Vec::new(),
-            sinks,
+            pipelines: Vec::new(),
+            sinks: sinks
+                .into_iter()
+                .map(|s| Arc::new(ReportOnce::new(s)) as Arc<dyn EventSink>)
+                .collect(),
         };
         broadcast(
             &session.sinks,
@@ -292,23 +312,15 @@ impl Session {
                 hint: plan.language_hint.clone(),
             }),
             target_language: plan.target_language.clone(),
-            partial_interval: plan.partial_interval,
         };
         // One clock for all lanes keeps the conversation in order.
         let clock = Instant::now();
         for source in sources {
             let opened = session
-                .build(
-                    registry,
-                    plan,
-                    &speech,
-                    &resampler,
-                    extensions,
-                    source.origin(),
-                )
-                .and_then(|b| session.open_lane(b, source, clock));
+                .build(registry, plan, &speech, &resampler, source.origin())
+                .and_then(|b| session.open_pipeline(b, source, clock));
             match opened {
-                Ok(lane) => session.lanes.push(lane),
+                Ok(pipeline) => session.pipelines.push(pipeline),
                 Err(e) => {
                     session.stop();
                     return Err(e);
@@ -318,14 +330,13 @@ impl Session {
         Ok(session)
     }
 
-    /// The graph of one source, from its audio to the sinks and extensions.
+    /// The graph of one source, from its audio to the sinks.
     fn build(
         &self,
         registry: &Registry,
         plan: &Plan,
         speech: &Speech,
         resampler: &Arc<dyn TransformFactory>,
-        extensions: &[Arc<dyn Extension>],
         origin: Origin,
     ) -> Result<GraphBuilder> {
         let mut b = GraphBuilder::default();
@@ -334,56 +345,38 @@ impl Session {
                 let raw = b.root(Box::new(TransformNode::new(
                     resampler.create(enhancer.format()),
                 )))?;
-                let lifted = b.add(Box::new(EnhanceNode::new(enhancer.clone())), &[raw])?;
-                b.add(
+                let lifted =
+                    b.add_from(Box::new(EnhanceNode::new(enhancer.clone())), &[raw.into()])?;
+                b.add_from(
                     Box::new(TransformNode::new(resampler.create(AudioFormat::SPEECH))),
-                    &[lifted],
+                    &[lifted.into()],
                 )?
             }
             None => b.root(Box::new(TransformNode::new(
                 resampler.create(AudioFormat::SPEECH),
             )))?,
         };
-        let voice = b.add(Box::new(VoiceNode::new(registry.voice.clone())), &[audio])?;
-        let mut lanes = Vec::new();
+        let voice = b.add_from(
+            Box::new(VoiceNode::new(registry.voice.clone())),
+            &[audio.into()],
+        )?;
         let stage = speaker_stage(registry, plan, origin);
-        let starts = speech_lanes(&mut b, stage, voice, registry.voice.clone())?;
-        // Lane B is silent until two voices talk at once.
-        for (i, from) in starts.into_iter().enumerate() {
-            let lazy = i > 0;
-            lanes.push(speech.lane(&mut b, from, lazy, origin, &self.sinks, self.id)?);
-        }
-        let (transcript, translation) = lanes[0];
-        let taps = Taps {
-            session: self.id,
-            origin,
-            audio,
-            transcript,
-            translation,
-        };
-        for e in extensions {
-            e.attach(&mut b, &taps)?;
+        let (a, second) = speech_lanes(&mut b, stage, voice, registry.voice.clone())?;
+        speech.lane(&mut b, a, Lane::A, origin, &self.sinks, self.id)?;
+        if let Some(from) = second {
+            speech.lane(&mut b, from, Lane::B, origin, &self.sinks, self.id)?;
         }
         Ok(b)
     }
 
-    fn open_lane(
+    fn open_pipeline(
         &self,
         builder: GraphBuilder,
         source: Arc<dyn AudioSource>,
         clock: Instant,
-    ) -> Result<Lane> {
+    ) -> Result<Pipeline> {
         let (sinks, id) = (self.sinks.clone(), self.id);
-        let reporter: Reporter = Arc::new(move |node, error| {
-            broadcast(
-                &sinks,
-                id,
-                EventBody::Failed {
-                    node: node.into(),
-                    error,
-                },
-            );
-        });
+        let reporter: Reporter = Arc::new(move |body| broadcast(&sinks, id, body));
         let opened = source.open()?;
         let graph = builder.start(reporter)?;
         let pump = Pump {
@@ -401,19 +394,25 @@ impl Session {
         };
         let input = graph.input();
         let pump = std::thread::spawn(move || pump.run(&input));
-        Ok(Lane { graph, pump })
+        Ok(Pipeline { graph, pump })
     }
 
     /// Waits for the last spoken words to be translated and delivered, but never longer than
-    /// `STOP_LIMIT` per source.
+    /// `STOP_LIMIT` in all.
     pub fn stop(mut self) {
         self.stop.store(true, SeqCst);
-        for lane in std::mem::take(&mut self.lanes) {
-            if lane.pump.join().is_err() {
-                self.failed("source", "audio pump panicked");
+        let deadline = Instant::now() + STOP_LIMIT;
+        for pipeline in std::mem::take(&mut self.pipelines) {
+            // The pump hands over its last audio first. One stuck on a full queue is let go
+            // when the graph is cancelled at the deadline.
+            while !pipeline.pump.is_finished() && Instant::now() < deadline {
+                std::thread::sleep(STOP_POLL);
             }
-            for node in lane.graph.finish_within(STOP_LIMIT) {
+            for node in pipeline.graph.finish_by(deadline) {
                 self.failed(&node, "did not finish in time; its last words are lost");
+            }
+            if pipeline.pump.join().is_err() {
+                self.failed("source", "audio pump panicked");
             }
         }
         broadcast(
@@ -435,6 +434,7 @@ impl Session {
 }
 
 const STOP_LIMIT: Duration = Duration::from_secs(6);
+const STOP_POLL: Duration = Duration::from_millis(10);
 const TICK: Duration = Duration::from_millis(20);
 /// Sound bars move at this rate, whatever the tick.
 const LEVEL_EVERY: Duration = Duration::from_millis(50);
@@ -463,11 +463,7 @@ const LOUD: f32 = -10.0;
 
 /// Loudness of a chunk from 0 to 1, from its RMS between `NOISE_FLOOR` and `LOUD`.
 fn loudness(samples: &[f32]) -> f32 {
-    if samples.is_empty() {
-        return 0.0;
-    }
-    let power = samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32;
-    let decibels = 10.0 * power.max(1e-12).log10();
+    let decibels = 20.0 * crate::voice::level(samples).max(1e-6).log10();
     ((decibels - NOISE_FLOOR) / (LOUD - NOISE_FLOOR)).clamp(0.0, 1.0)
 }
 
@@ -524,10 +520,14 @@ impl Pump {
         if samples.is_empty() {
             return;
         }
-        let length = Duration::from_secs_f64(
-            samples.len() as f64 / f64::from(format.channels) / f64::from(format.sample_rate),
-        );
-        if samples.iter().all(|s| *s == 0.0) {
+        let length = format.duration(samples.len());
+        let chunk = AudioChunk {
+            format,
+            samples,
+            at: self.clock.elapsed().saturating_sub(length),
+            speech: None,
+        };
+        if chunk.is_silence() {
             self.silent_for += length;
         } else {
             self.silent_for = Duration::ZERO;
@@ -538,7 +538,7 @@ impl Pump {
             self.send(EventBody::Silent { origin, silent });
         }
         // Quiet after quiet sends nothing, so an idle session stays idle.
-        self.peak = self.peak.max(loudness(&samples));
+        self.peak = self.peak.max(loudness(&chunk.samples));
         if self.level_at.elapsed() >= LEVEL_EVERY {
             let level = std::mem::take(&mut self.peak);
             self.level_at = Instant::now();
@@ -547,14 +547,7 @@ impl Pump {
                 self.send(EventBody::Level { origin, level });
             }
         }
-        let at = self.clock.elapsed().saturating_sub(length);
-        input.emit(Packet::Audio(Arc::new(AudioChunk {
-            format,
-            samples,
-            at,
-            segment: None,
-            speech: None,
-        })));
+        input.emit(Packet::Audio(Arc::new(chunk)));
     }
 }
 

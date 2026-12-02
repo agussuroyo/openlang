@@ -4,4 +4,5 @@ import './caption.css';
 import { mount } from '../shared/mount';
 import { Caption } from './Caption';
 
-void mount(<Caption />);
+// Without the platform there is no page to show why.
+mount(<Caption />).catch(console.error);

@@ -5,7 +5,7 @@ use std::{
     collections::VecDeque,
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
-        Arc, Condvar, Mutex, MutexGuard, PoisonError,
+        Arc, Condvar, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering::SeqCst},
     },
     thread::JoinHandle,
@@ -14,7 +14,8 @@ use std::{
 
 use crate::{
     Error, Result,
-    domain::{Packet, PacketKind},
+    domain::{EventBody, Packet, PacketKind},
+    sync::lock,
 };
 
 pub trait Node: Send {
@@ -23,7 +24,7 @@ pub trait Node: Send {
     fn emits(&self) -> &'static [PacketKind];
 
     fn queue(&self) -> QueuePolicy {
-        QueuePolicy::Block(256)
+        QueuePolicy::Block
     }
 
     /// The emitter may be cloned and used from any thread until `finish` returns.
@@ -38,22 +39,21 @@ pub trait Node: Send {
     fn finish(&mut self) -> Result<()> {
         Ok(())
     }
-
-    /// Partial packets are held back, and replaced by newer ones, until this moment.
-    fn ready_at(&self) -> Option<Instant> {
-        None
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QueuePolicy {
-    /// Slows the producer down when full. Nothing is lost.
-    Block(usize),
+    /// Slows the producer down once `BLOCK_CAPACITY` packets wait. Nothing is lost.
+    Block,
     /// A newer partial replaces the queued partial of the same segment. Finals are never lost.
     Coalesce,
 }
 
-pub type Reporter = Arc<dyn Fn(&str, Error) + Send + Sync>;
+/// Packets a `Block` queue holds before its producer waits.
+const BLOCK_CAPACITY: usize = 256;
+
+/// Hears what nodes tell the session: a `Failed` or an `Arrived` event.
+pub type Reporter = Arc<dyn Fn(EventBody) + Send + Sync>;
 
 struct QueueState {
     items: VecDeque<Packet>,
@@ -62,19 +62,17 @@ struct QueueState {
 
 struct Queue {
     policy: QueuePolicy,
+    capacity: usize,
     state: Mutex<QueueState>,
     changed: Condvar,
     cancelled: Arc<AtomicBool>,
-}
-
-pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Queue {
     fn new(policy: QueuePolicy, open_inputs: usize, cancelled: Arc<AtomicBool>) -> Arc<Self> {
         Arc::new(Self {
             policy,
+            capacity: BLOCK_CAPACITY,
             state: Mutex::new(QueueState {
                 items: VecDeque::new(),
                 open_inputs,
@@ -87,8 +85,8 @@ impl Queue {
     fn push(&self, packet: Packet) {
         let mut s = lock(&self.state);
         match self.policy {
-            QueuePolicy::Block(capacity) => {
-                while s.items.len() >= capacity && !self.cancelled.load(SeqCst) {
+            QueuePolicy::Block => {
+                while s.items.len() >= self.capacity && !self.cancelled.load(SeqCst) {
                     s = self.changed.wait(s).unwrap_or_else(PoisonError::into_inner);
                 }
             }
@@ -112,37 +110,20 @@ impl Queue {
         self.changed.notify_all();
     }
 
-    fn pop(&self, ready_at: Option<Instant>) -> Option<Packet> {
+    fn pop(&self) -> Option<Packet> {
         let mut s = lock(&self.state);
         loop {
             if self.cancelled.load(SeqCst) {
                 return None;
             }
-            let wait = match s.items.front() {
-                Some(front) if front.is_partial() && s.open_inputs > 0 => {
-                    ready_at.and_then(|at| at.checked_duration_since(Instant::now()))
-                }
-                Some(_) => None,
-                None if s.open_inputs == 0 => return None,
-                None => {
-                    s = self.changed.wait(s).unwrap_or_else(PoisonError::into_inner);
-                    continue;
-                }
-            };
-            match wait.filter(|d| !d.is_zero()) {
-                Some(d) => {
-                    s = self
-                        .changed
-                        .wait_timeout(s, d)
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .0;
-                }
-                None => {
-                    let packet = s.items.pop_front();
-                    self.changed.notify_all();
-                    return packet;
-                }
+            if let Some(packet) = s.items.pop_front() {
+                self.changed.notify_all();
+                return Some(packet);
             }
+            if s.open_inputs == 0 {
+                return None;
+            }
+            s = self.changed.wait(s).unwrap_or_else(PoisonError::into_inner);
         }
     }
 }
@@ -175,7 +156,17 @@ impl Emitter {
     }
 
     pub fn report(&self, error: Error) {
-        (self.reporter)(&self.name, error);
+        (self.reporter)(EventBody::Failed {
+            node: self.name.to_string(),
+            error,
+        });
+    }
+
+    /// Tells that a model this node reported missing is there now.
+    pub fn arrived(&self) {
+        (self.reporter)(EventBody::Arrived {
+            node: self.name.to_string(),
+        });
     }
 
     fn close(&self) {
@@ -193,12 +184,22 @@ pub(crate) struct Probe(Vec<Arc<Queue>>);
 #[cfg(test)]
 impl Probe {
     pub(crate) fn new(outputs: usize, reporter: Reporter) -> (Self, Emitter) {
+        // Nobody takes from these queues until the test does, so they never fill.
         let queues: Vec<Arc<Queue>> = (0..outputs)
-            .map(|_| Queue::new(QueuePolicy::Block(usize::MAX), 1, Arc::default()))
+            .map(|_| {
+                let mut queue = Queue::new(QueuePolicy::Block, 1, Arc::default());
+                Arc::get_mut(&mut queue).expect("just made").capacity = usize::MAX;
+                queue
+            })
             .collect();
         let targets = queues.iter().enumerate().map(|(output, queue)| Target {
             output,
-            accepts: PacketKind::ALL,
+            accepts: &[
+                PacketKind::Audio,
+                PacketKind::Talkers,
+                PacketKind::Transcript,
+                PacketKind::Translation,
+            ],
             queue: queue.clone(),
         });
         let out = Emitter {
@@ -249,12 +250,6 @@ pub struct GraphBuilder {
 }
 
 impl GraphBuilder {
-    /// Adds a node fed by the first output of `from`.
-    pub fn add(&mut self, node: Box<dyn Node>, from: &[NodeId]) -> Result<NodeId> {
-        let ports: Vec<Port> = from.iter().map(|&id| id.into()).collect();
-        self.add_from(node, &ports)
-    }
-
     /// Adds a node fed by `from`. Because inputs must already exist, the graph cannot have cycles.
     pub fn add_from(&mut self, node: Box<dyn Node>, from: &[Port]) -> Result<NodeId> {
         if from.is_empty() {
@@ -297,7 +292,8 @@ impl GraphBuilder {
         Ok(NodeId(0))
     }
 
-    /// Starts every node. If one fails to start, nothing keeps running.
+    /// Starts every node. If one fails to start, nothing keeps running: the nodes already
+    /// started are finished.
     pub fn start(mut self, reporter: Reporter) -> Result<Graph> {
         if self.slots.is_empty() {
             return Err(Error::Graph("empty graph".into()));
@@ -324,10 +320,13 @@ impl GraphBuilder {
         let input = emitter("input".into(), &[(0, 0)]);
 
         let mut emitters = Vec::new();
-        for slot in &mut self.slots {
+        for i in 0..self.slots.len() {
+            let slot = &mut self.slots[i];
             let out = emitter(slot.node.name(), &slot.targets);
             if let Err(e) = slot.node.start(out.clone()) {
                 cancelled.store(true, SeqCst);
+                let started: Vec<_> = self.slots.drain(..i).map(|s| s.node).collect();
+                finish_aside(started);
                 return Err(e);
             }
             emitters.push(out);
@@ -357,6 +356,18 @@ impl GraphBuilder {
     }
 }
 
+/// Finishes `nodes` on a thread of their own, never waited for: a recognizer that heard nothing
+/// may never finish, as Apple Speech does. What they emit goes nowhere, as the graph is
+/// cancelled.
+fn finish_aside(nodes: Vec<Box<dyn Node>>) {
+    std::thread::spawn(move || {
+        for mut node in nodes {
+            // The failed start is what is reported.
+            let _ = catch_unwind(AssertUnwindSafe(|| node.finish()));
+        }
+    });
+}
+
 fn run(mut node: Box<dyn Node>, out: Emitter, queue: &Queue) {
     let mut alive = true;
     let guarded = |node: &mut Box<dyn Node>, f: &mut dyn FnMut(&mut dyn Node) -> Result<()>| {
@@ -368,7 +379,7 @@ fn run(mut node: Box<dyn Node>, out: Emitter, queue: &Queue) {
         }
         true
     };
-    while let Some(packet) = queue.pop(if alive { node.ready_at() } else { None }) {
+    while let Some(packet) = queue.pop() {
         if alive {
             let mut packet = Some(packet);
             alive = guarded(&mut node, &mut |n| match packet.take() {
@@ -385,7 +396,6 @@ fn run(mut node: Box<dyn Node>, out: Emitter, queue: &Queue) {
 pub struct Graph {
     input: Emitter,
     queues: Vec<Arc<Queue>>,
-    /// Each node's name and thread.
     threads: Vec<(String, JoinHandle<()>)>,
     cancelled: Arc<AtomicBool>,
     closed: bool,
@@ -396,17 +406,12 @@ impl Graph {
         self.input.clone()
     }
 
-    /// Lets every queued packet and every final segment through, then stops.
-    pub fn finish(mut self) {
-        self.close();
-    }
-
-    /// Like `finish`, but a node that does not return in time is left behind and its output
-    /// discarded. Returns the names of the nodes left behind.
-    pub fn finish_within(mut self, limit: Duration) -> Vec<String> {
+    /// Lets every queued packet and every final segment through, then stops; dropping the graph
+    /// does the same without a deadline. A node that has not returned by `deadline` is left
+    /// behind and its output discarded. Returns the names of the nodes left behind.
+    pub fn finish_by(mut self, deadline: Instant) -> Vec<String> {
         self.closed = true;
         self.input.close();
-        let deadline = Instant::now() + limit;
         let running = |threads: &[(String, JoinHandle<()>)]| {
             threads.iter().any(|(_, thread)| !thread.is_finished())
         };
@@ -438,6 +443,7 @@ impl Graph {
             self.input.close();
         }
         for (_, thread) in self.threads.drain(..) {
+            // `run` catches and reports a node's panics, so there is nothing left to tell.
             let _ = thread.join();
         }
     }
@@ -446,5 +452,149 @@ impl Graph {
 impl Drop for Graph {
     fn drop(&mut self) {
         self.close();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+
+    use super::*;
+    use crate::domain::{AudioChunk, AudioFormat};
+
+    /// A node that does what its fields say.
+    struct Fake {
+        name: &'static str,
+        accepts: &'static [PacketKind],
+        emits: &'static [PacketKind],
+        starts: bool,
+        handle: fn(),
+        finish: Box<dyn FnMut() + Send>,
+    }
+
+    impl Fake {
+        fn new(name: &'static str, accepts: &'static [PacketKind]) -> Self {
+            Self {
+                name,
+                accepts,
+                emits: &[],
+                starts: true,
+                handle: || {},
+                finish: Box::new(|| {}),
+            }
+        }
+    }
+
+    impl Node for Fake {
+        fn name(&self) -> String {
+            self.name.into()
+        }
+        fn accepts(&self) -> &'static [PacketKind] {
+            self.accepts
+        }
+        fn emits(&self) -> &'static [PacketKind] {
+            self.emits
+        }
+        fn start(&mut self, _: Emitter) -> Result<()> {
+            if !self.starts {
+                return Err(Error::Config("refused".into()));
+            }
+            Ok(())
+        }
+        fn handle(&mut self, _: Packet) -> Result<()> {
+            (self.handle)();
+            Ok(())
+        }
+        fn finish(&mut self) -> Result<()> {
+            (self.finish)();
+            Ok(())
+        }
+    }
+
+    fn audio() -> Packet {
+        Packet::Audio(Arc::new(AudioChunk {
+            format: AudioFormat::SPEECH,
+            samples: vec![],
+            at: Duration::ZERO,
+            speech: None,
+        }))
+    }
+
+    #[test]
+    fn incompatible_nodes_are_rejected() {
+        // Turns translations into audio, as speech synthesis would.
+        let voice = || Fake {
+            emits: &[PacketKind::Audio],
+            ..Fake::new("voice", &[PacketKind::Translation])
+        };
+        let mut g = GraphBuilder::default();
+        let root = g.root(Box::new(voice())).unwrap();
+        let err = g.add_from(Box::new(voice()), &[root.into()]);
+        assert!(matches!(err, Err(Error::Graph(_))));
+        let speaker = Fake::new("speaker", &[PacketKind::Audio]);
+        g.add_from(Box::new(speaker), &[root.into()]).unwrap();
+    }
+
+    #[test]
+    fn a_panicking_node_is_reported_and_contained() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        let mut g = GraphBuilder::default();
+        let panics = Fake {
+            handle: || panic!("boom"),
+            ..Fake::new("panics", &[PacketKind::Audio])
+        };
+        g.root(Box::new(panics)).unwrap();
+        let graph = g
+            .start(Arc::new(move |body| {
+                if let EventBody::Failed { node, .. } = body {
+                    lock(&log).push(node);
+                }
+            }))
+            .unwrap();
+        for _ in 0..300 {
+            graph.input().emit(audio());
+        }
+        drop(graph);
+        assert_eq!(*lock(&seen), ["panics"]);
+    }
+
+    #[test]
+    fn a_stuck_provider_cannot_block_stop() {
+        let mut g = GraphBuilder::default();
+        let stuck = Fake {
+            finish: Box::new(|| std::thread::sleep(Duration::from_secs(600))),
+            ..Fake::new("stuck", &[PacketKind::Audio])
+        };
+        g.root(Box::new(stuck)).unwrap();
+        let graph = g.start(Arc::new(|_| {})).unwrap();
+        let t = Instant::now();
+        assert_eq!(
+            graph.finish_by(Instant::now() + Duration::from_millis(20)),
+            ["stuck"]
+        );
+        // Guards against a hang: waiting for the node would take ten minutes.
+        assert!(t.elapsed() < Duration::from_secs(60));
+    }
+
+    #[test]
+    fn nodes_started_before_one_that_fails_to_start_are_finished() {
+        let (tx, finished) = mpsc::channel();
+        let mut g = GraphBuilder::default();
+        let tells_finish = Fake {
+            emits: &[PacketKind::Audio],
+            finish: Box::new(move || {
+                let _ = tx.send(());
+            }),
+            ..Fake::new("tells finish", &[PacketKind::Audio])
+        };
+        let root = g.root(Box::new(tells_finish)).unwrap();
+        let refuses = Fake {
+            starts: false,
+            ..Fake::new("refuses", &[PacketKind::Audio])
+        };
+        g.add_from(Box::new(refuses), &[root.into()]).unwrap();
+        assert!(g.start(Arc::new(|_| {})).is_err());
+        finished.recv_timeout(Duration::from_secs(10)).unwrap();
     }
 }

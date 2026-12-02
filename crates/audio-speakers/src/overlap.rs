@@ -11,7 +11,7 @@ use crate::module::{File, Kind, Module, Plan, failed, fill, load, numbers};
 pub struct Overlap;
 
 /// The model hears 5 s at a time: half the cost of its own 10 s, and overlap is heard as well.
-const WINDOW: usize = 80_000;
+const WINDOW: usize = SPEECH_RATE * 5;
 /// Frames answered per window, one every `STEP` samples.
 const FRAMES: usize = 293;
 const STEP: usize = 270;

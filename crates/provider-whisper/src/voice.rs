@@ -37,14 +37,11 @@ impl Provider for Silero {
     fn descriptor(&self) -> &Descriptor {
         &self.descriptor
     }
-    fn location(&self, _: &Options) -> Location {
-        Location::OnDevice
-    }
     fn readiness(&self, _: &Job) -> Readiness {
-        SILERO.readiness(&self.models)
+        SILERO.files(&self.models).readiness()
     }
     fn prepare(&self, _: &Job, progress: &Progress) -> Result<()> {
-        SILERO.download(&self.models, progress)
+        SILERO.files(&self.models).fetch(progress)
     }
     fn can_halt(&self) -> bool {
         true
@@ -53,7 +50,6 @@ impl Provider for Silero {
 
 impl VoiceDetector for Silero {
     fn open(&self) -> Result<Box<dyn VoiceSession>> {
-        SILERO.readiness(&self.models).into_result()?;
         let path = SILERO.path(&self.models);
         let path = path
             .to_str()
@@ -61,22 +57,26 @@ impl VoiceDetector for Silero {
         let mut params = WhisperVadContextParams::new();
         params.set_n_threads(1);
         params.set_use_gpu(false);
-        Ok(Box::new(Listen {
-            vad: WhisperVadContext::new(path, params).map_err(failed)?,
+        let vad = SILERO.files(&self.models).load(|| {
+            crate::devices();
+            WhisperVadContext::new(path, params).map_err(failed)
+        })?;
+        Ok(Box::new(SileroSession {
+            vad,
             heard: VecDeque::new(),
             waiting: 0,
         }))
     }
 }
 
-struct Listen {
+struct SileroSession {
     vad: WhisperVadContext,
     /// The context and the frames not answered yet.
     heard: VecDeque<f32>,
     waiting: usize,
 }
 
-impl Listen {
+impl SileroSession {
     fn answer(&mut self) -> Result<Vec<f32>> {
         if self.waiting == 0 {
             return Ok(Vec::new());
@@ -99,7 +99,7 @@ impl Listen {
     }
 }
 
-impl VoiceSession for Listen {
+impl VoiceSession for SileroSession {
     fn hear(&mut self, samples: &[f32]) -> Result<Vec<f32>> {
         self.heard.extend(samples);
         self.waiting += samples.len() / FRAME;

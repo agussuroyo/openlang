@@ -13,19 +13,20 @@ use std::{
 use flate2::read::GzDecoder;
 use openlang_core::{
     Error, Result,
-    ports::{Halt, Progress, Readiness},
+    cpu::{self, Baseline},
+    ports::{Halt, Progress, Readiness, unsupported},
 };
 use sha2::{Digest, Sha256};
 
 mod shared;
 pub use shared::Shared;
 
-pub struct Download<'a> {
+pub struct Download {
     pub url: String,
     /// Size on the wire; a larger reply is refused.
     pub bytes: u64,
     /// Of the stored file, after unpacking.
-    pub sha256: &'a str,
+    pub sha256: &'static str,
     /// The reply is gzip and is stored unpacked.
     pub gzip: bool,
 }
@@ -62,7 +63,13 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(name)
 }
 
-impl Download<'_> {
+/// The end of the name a gzip file is unpacked to by this process, so another process's is
+/// known to be left over.
+fn unpacking() -> String {
+    format!(".{}.unpack", std::process::id())
+}
+
+impl Download {
     /// Writes `path` only once its checksum matched, so an existing `path` is always complete.
     /// A second download of the same file waits for the first, then uses what it got.
     pub fn fetch(&self, path: &Path, progress: &Progress) -> Result<()> {
@@ -71,6 +78,8 @@ impl Download<'_> {
         }
         let _owner = Owner::take(path, progress)?;
         let part = part_of(path);
+        // A part that cannot be removed here goes later, once stale (`remove_stale_parts`), so
+        // these removals are not reported.
         if path.is_file() {
             let _ = fs::remove_file(&part);
             return Ok(());
@@ -135,9 +144,7 @@ impl Download<'_> {
     /// Unpacks and checks the whole part, then gives the file its final name.
     fn finish(&self, mut part: File, part_path: &Path, path: &Path) -> Result<()> {
         part.seek(SeekFrom::Start(0)).map_err(failed)?;
-        let unpacked = self
-            .gzip
-            .then(|| with_suffix(path, &format!(".{}.unpack", std::process::id())));
+        let unpacked = self.gzip.then(|| with_suffix(path, &unpacking()));
         let sum = match &unpacked {
             Some(unpacked) => hash(GzDecoder::new(part), Some(unpacked)),
             None => hash(part, None),
@@ -148,6 +155,7 @@ impl Download<'_> {
             Ok(_) => Err(failed("the file does not match its checksum")),
             Err(e) => Err(e),
         };
+        // Left behind on failure, it goes later, once stale (`remove_stale_parts`).
         let _ = fs::remove_file(part_path);
         if let Some(unpacked) = unpacked {
             let _ = fs::remove_file(unpacked);
@@ -156,22 +164,31 @@ impl Download<'_> {
     }
 }
 
-/// Files used together, each with the path it is stored at: ready once every one is there.
-pub struct Bundle<'a> {
-    files: Vec<(Download<'a>, PathBuf)>,
+/// Files used together, each with the path it is stored at: ready once every one is there and
+/// the processor can run the native code that loads them.
+pub struct Bundle {
+    files: Vec<(Download, PathBuf)>,
+    processor: Option<Baseline>,
 }
 
-impl<'a> FromIterator<(Download<'a>, PathBuf)> for Bundle<'a> {
-    fn from_iter<I: IntoIterator<Item = (Download<'a>, PathBuf)>>(files: I) -> Self {
+impl FromIterator<(Download, PathBuf)> for Bundle {
+    fn from_iter<I: IntoIterator<Item = (Download, PathBuf)>>(files: I) -> Self {
         Self {
             files: files.into_iter().collect(),
+            processor: None,
         }
     }
 }
 
-impl Bundle<'_> {
+impl Bundle {
+    /// The files are loaded by native code built for `baseline`.
+    pub fn built_for(mut self, baseline: Baseline) -> Self {
+        self.processor = Some(baseline);
+        self
+    }
+
     /// A file only gets its name once its checksum matched, so one that is there is complete.
-    fn missing(&self) -> Vec<&(Download<'_>, PathBuf)> {
+    fn missing(&self) -> Vec<&(Download, PathBuf)> {
         self.files
             .iter()
             .filter(|(_, path)| !path.is_file())
@@ -186,6 +203,9 @@ impl Bundle<'_> {
     }
 
     pub fn readiness(&self) -> Readiness {
+        if let Some(Err(e)) = self.processor.map(cpu::check) {
+            return unsupported(e.to_string());
+        }
         match self.missing_bytes() {
             0 => Readiness::Ready,
             bytes => Readiness::NeedsDownload { bytes: Some(bytes) },
@@ -204,6 +224,13 @@ impl Bundle<'_> {
         }
         progress.report(1.0);
         Ok(())
+    }
+
+    /// Runs `load` once every file is there and the processor can run it, so a missing file or
+    /// an older processor is an error instead of a failure inside native code.
+    pub fn load<T>(&self, load: impl FnOnce() -> Result<T>) -> Result<T> {
+        self.readiness().into_result()?;
+        load()
     }
 }
 
@@ -314,9 +341,9 @@ fn place(part: &Path, path: &Path) -> Result<()> {
     })
 }
 
-/// Removes, in `directory` and `depth` levels of folders below it, what downloads left behind
-/// that no one will go on with. Links are never followed.
-pub fn remove_stale_parts(directory: &Path, depth: usize) {
+/// Removes, in `directory` and every folder below it, what downloads left behind that no one
+/// will go on with. Links are never followed.
+pub fn remove_stale_parts(directory: &Path) {
     let Ok(entries) = fs::read_dir(directory) else {
         return;
     };
@@ -325,8 +352,8 @@ pub fn remove_stale_parts(directory: &Path, depth: usize) {
             continue;
         };
         let path = entry.path();
-        if kind.is_dir() && depth > 0 {
-            remove_stale_parts(&path, depth - 1);
+        if kind.is_dir() {
+            remove_stale_parts(&path);
         } else if kind.is_file() && is_stale(&path) {
             let _ = fs::remove_file(path);
         }
@@ -335,8 +362,8 @@ pub fn remove_stale_parts(directory: &Path, depth: usize) {
 
 fn is_stale(path: &Path) -> bool {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
-    if let Some(stem) = name.strip_suffix(".unpack") {
-        return !stem.ends_with(&format!(".{}", std::process::id()));
+    if name.ends_with(".unpack") {
+        return !name.ends_with(&unpacking());
     }
     let Some(stem) = name.strip_suffix(".part") else {
         return false;
@@ -444,7 +471,7 @@ mod tests {
         let directory = folder("parts");
         let nested = directory.join("en-id");
         fs::create_dir_all(&nested).unwrap();
-        let mine = format!("model.bin.{}.unpack", std::process::id());
+        let mine = format!("model.bin{}", unpacking());
         for name in [
             "fresh.bin.part",
             "done.bin",
@@ -464,7 +491,7 @@ mod tests {
             .unwrap()
             .set_modified(month_ago)
             .unwrap();
-        remove_stale_parts(&directory, 1);
+        remove_stale_parts(&directory);
         let mut left: Vec<_> = fs::read_dir(&nested)
             .unwrap()
             .map(|e| e.unwrap().file_name().into_string().unwrap())

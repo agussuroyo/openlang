@@ -14,6 +14,7 @@ pub use crate::progress::{Halt, HaltFlag, Progress};
 pub type Options = BTreeMap<String, String>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum Location {
     OnDevice,
@@ -22,6 +23,7 @@ pub enum Location {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Descriptor {
     pub id: &'static str,
     pub name: &'static str,
@@ -31,6 +33,7 @@ pub struct Descriptor {
 
 /// One setting a provider needs. The settings screen is drawn from these.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Field {
     pub key: &'static str,
     pub label: &'static str,
@@ -39,6 +42,7 @@ pub struct Field {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum FieldKind {
     Text,
@@ -47,6 +51,7 @@ pub enum FieldKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Choice {
     pub value: &'static str,
     pub label: &'static str,
@@ -78,6 +83,7 @@ pub struct Job {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum Readiness {
     Ready,
@@ -94,6 +100,7 @@ pub enum Readiness {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Languages {
     /// BCP 47 tags.
     pub tags: Vec<String>,
@@ -102,9 +109,12 @@ pub struct Languages {
 
 pub trait Provider: Send + Sync {
     fn descriptor(&self) -> &Descriptor;
-    /// Depends on the options: the same client may talk to localhost or to a cloud.
-    fn location(&self, options: &Options) -> Location;
-    /// None for a stage that does not work on words.
+    /// Depends on the options: the same client may talk to localhost or to a cloud. A provider
+    /// that sends anything off this computer says so here, or consent is never asked.
+    fn location(&self, _options: &Options) -> Location {
+        Location::OnDevice
+    }
+    /// Empty for a stage that does not work on words.
     fn languages(&self) -> Languages {
         Languages::default()
     }
@@ -131,7 +141,7 @@ pub trait Provider: Send + Sync {
 #[derive(Debug, Clone, PartialEq)]
 pub struct SttUpdate {
     pub text: String,
-    /// Detected language; `None` means the one that was asked for.
+    /// Detected language; `None` means the one that was asked for, or, with Auto, not known.
     pub language: Option<String>,
     /// Offsets from the first pushed sample.
     pub start: Duration,
@@ -262,7 +272,6 @@ pub trait TranslatorSession: Send {
 pub trait AudioSource: Send + Sync {
     fn descriptor(&self) -> &Descriptor;
     fn origin(&self) -> Origin;
-    /// Capture runs until the returned handle is dropped.
     fn open(&self) -> Result<(AudioReader, Box<dyn Capture>)>;
 }
 
@@ -279,7 +288,7 @@ pub trait TransformFactory: Send + Sync {
     fn create(&self, output: AudioFormat) -> Box<dyn AudioTransform>;
 }
 
-/// Receives everything that happens in a session: the screen today, history later.
+/// Receives everything that happens in a session, as the screen and the history do.
 pub trait EventSink: Send + Sync {
     fn accept(&self, event: &SessionEvent) -> Result<()>;
 }
@@ -305,7 +314,7 @@ impl Readiness {
         match self {
             Self::Ready => Ok(()),
             Self::NeedsDownload { .. } => Err(Error::ModelMissing("download it first".into())),
-            Self::NeedsAction { message } => Err(Error::ModelMissing(message)),
+            Self::NeedsAction { message } => Err(Error::NeedsAction(message)),
             Self::Unsupported { message } => Err(Error::Language(message)),
         }
     }

@@ -1,10 +1,17 @@
 //! Real recognition and translation of spoken audio.
 
 #[cfg(not(target_os = "macos"))]
-fn main() {}
+fn main() {
+    println!("skipped: Apple speech and translation exist on macOS only");
+}
 
 #[cfg(target_os = "macos")]
 fn main() {
+    // No test harness here, so the ignored tier is chosen by hand, as `#[ignore]` would.
+    if !std::env::args().any(|a| a == "--ignored" || a == "--include-ignored") {
+        println!("skipped: real models, run by make test-models");
+        return;
+    }
     #[link(name = "CoreFoundation", kind = "framework")]
     unsafe extern "C" {
         fn CFRunLoopRun();
@@ -56,8 +63,11 @@ fn run() {
             options: Options::new(),
         };
         contract::stops_without_audio(stt, &job);
-        let (heard, _) = contract::speech(stt, &job, &contract::speak(voice, text));
-        let translated = contract::translation(translator, &job, &heard);
+        // In real time, as words show while someone talks.
+        let speech = contract::speak(voice, text);
+        let heard = contract::speech(stt, &job, &speech, contract::Pace::RealTime);
+        assert!(heard.partials > 0, "no partial results");
+        let translated = contract::translation(translator, &job, &heard.text);
         assert!(
             translated.to_lowercase().contains(expect),
             "missing `{expect}`"
@@ -77,21 +87,22 @@ fn run() {
     let talk = contract::Talk::default().turn(&contract::speak("Samantha", text), text, 0, 0.0);
     // Auto language needs a detector, and voices are found by another; the app takes both from
     // Whisper.
-    let models = std::env::temp_dir().join("openlang-test-models");
     let mut whisper = Registry::default();
-    openlang_provider_whisper::register(&mut whisper, models);
+    openlang_provider_whisper::register(&mut whisper, contract::models());
     let auto = |hint: Option<&str>| {
         whisper.detector.clone().map(|detector| Detection {
             detector,
             hint: hint.map(str::to_owned),
         })
     };
-    // No limits measured for Apple yet: each case only has to caption the talk.
-    for (detection, stress) in [
-        (None, false),
-        (None, true),
-        (auto(None), false),
-        (auto(Some("en")), false),
+    // No time limits measured for Apple yet, so the talk is heard as fast as Apple takes it and
+    // each case only has to caption it. Auto without a hint keeps at most 10 s of audio until it
+    // knows the language, which only audio coming in real time never outgrows.
+    let (fast, real_time) = (contract::Pace::Fast, contract::Pace::RealTime);
+    for (detection, pace) in [
+        (None, fast),
+        (auto(None), real_time),
+        (auto(Some("en")), fast),
     ] {
         let engines = contract::Engines {
             stt: registry.stt("apple-speech").unwrap().clone(),
@@ -100,10 +111,12 @@ fn run() {
             voice: whisper.voice.clone(),
             enhancer: None,
         };
-        let report = contract::latency(&engines, &job, &talk, stress);
+        let finals = contract::transcribe(&engines, &job, &talk.samples, pace);
+        let recall = contract::recall(&talk, &finals);
+        // 0.98 measured in each case on an M1 Pro: one word of 48 missed.
         assert!(
-            report.recall.iter().all(|&heard| heard > 0.0),
-            "{report:#?}"
+            recall.iter().all(|&heard| heard >= 0.9),
+            "{recall:?} {finals:?}"
         );
     }
     let bad = Job {

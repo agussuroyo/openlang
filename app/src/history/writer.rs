@@ -1,24 +1,30 @@
 //! Saves each finished line of a session on its own thread, so captions never wait for the disk.
 
 use std::{
-    sync::mpsc::{self, RecvTimeoutError},
+    sync::{
+        Arc, Mutex,
+        mpsc::{self, RecvTimeoutError},
+    },
     time::{Duration, Instant},
 };
 
 use openlang_core::{
-    Result,
+    Error, Result,
     domain::{EventBody, SessionEvent},
     ports::EventSink,
     utterance::{Line, Utterances},
 };
 
 use super::store::{Entry, Store, now_ms};
+use crate::lock::lock;
 
 /// How often lines waiting for a translation are checked.
 const CHECK: Duration = Duration::from_secs(1);
 
 pub struct Writer {
     events: mpsc::Sender<EventBody>,
+    /// The last line that could not be saved, told with the next event the session hands over.
+    failed: Arc<Mutex<Option<Error>>>,
 }
 
 impl Writer {
@@ -33,10 +39,13 @@ impl Writer {
     ) -> Self {
         let (events, inbox) = mpsc::channel();
         let opened_at = now_ms();
+        let failed = Arc::new(Mutex::new(None));
+        let failing = failed.clone();
         std::thread::spawn(move || {
             Session {
                 store,
                 saved,
+                failed: failing,
                 saving: Box::new(saving),
                 file,
                 opened_at,
@@ -45,7 +54,7 @@ impl Writer {
             }
             .run(&inbox);
         });
-        Self { events }
+        Self { events, failed }
     }
 }
 
@@ -61,13 +70,14 @@ impl EventSink for Writer {
             // Unbounded, so it never blocks; a send fails only once the thread is gone.
             let _ = self.events.send(event.body.clone());
         }
-        Ok(())
+        lock(&self.failed).take().map_or(Ok(()), Err)
     }
 }
 
 struct Session<F> {
     store: Store,
     saved: F,
+    failed: Arc<Mutex<Option<Error>>>,
     saving: Box<dyn Fn() -> bool + Send>,
     file: u64,
     /// When `clock` started, in milliseconds since 1970.
@@ -110,7 +120,7 @@ impl<F: Fn(u64, &Entry)> Session<F> {
         };
         match self.store.append(self.file, &entry) {
             Ok(()) => (self.saved)(self.file, &entry),
-            Err(e) => eprintln!("{e}"),
+            Err(e) => *lock(&self.failed) = Some(e),
         }
     }
 }
