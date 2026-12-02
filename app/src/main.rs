@@ -3,6 +3,7 @@
 mod background;
 #[cfg(test)]
 mod bindings;
+mod caption;
 mod commands;
 mod engine;
 mod events;
@@ -97,11 +98,12 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     forget_old(history.clone(), settings.history.keep_days);
     app.manage(history);
     app.manage(windows::Desk::default());
+    app.manage(caption::Resizes::watch(app.handle()));
     app.manage::<engine::Shared>(engine.clone());
     windows::float(app.handle());
     windows::arrange(app.handle(), &settings);
     windows::backdrop(app.handle(), settings.subtitle.backdrop);
-    windows::watch_displays(app.handle(), move || engine.settings());
+    windows::watch_displays(app.handle());
 
     let toggle = MenuItem::with_id(app, "toggle", "Start / Stop", true, None::<&str>)?;
     let open = MenuItem::with_id(app, "settings", "Settings", true, None::<&str>)?;
@@ -149,7 +151,7 @@ fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
     };
     match event {
         WindowEvent::Resized(_) if floating == Floating::Caption => {
-            commands::caption_resized(window.app_handle());
+            window.state::<caption::Resizes>().resized();
         }
         WindowEvent::CloseRequested { api, .. } => api.prevent_close(),
         _ => {}
@@ -186,14 +188,14 @@ commands![
     history::history_delete,
     history::history_delete_all,
     history::history_export,
-    commands::set_visible,
-    commands::resize_island,
-    commands::fit_caption,
-    commands::drag_start,
-    commands::drag_move,
+    windows::set_visible,
+    windows::resize_island,
+    caption::fit_caption,
+    windows::drag_start,
+    windows::drag_move,
     commands::drag_end,
     commands::set_preset,
-    commands::preview,
+    windows::preview,
     commands::open_privacy,
     commands::platform,
 ];

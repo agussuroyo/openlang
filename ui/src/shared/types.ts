@@ -146,7 +146,11 @@ stt: Array<string>, translators: Array<string>, options: { [key in string]: { [k
 /**
  * The caption ignores the mouse; the controls never do.
  */
-click_through: boolean, caption_place: Place, caption_size: [number, number], island_place: Place, island_mode: IslandMode, 
+click_through: boolean, caption_place: Place, 
+/**
+ * The width people gave the caption, in points; its page sets the height.
+ */
+caption_width: number, island_place: Place, island_mode: IslandMode, 
 /**
  * Three bars on the controls that move with the sound while listening.
  */

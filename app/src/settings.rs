@@ -9,7 +9,10 @@ use openlang_core::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::placement::{Edge, Place};
+use crate::{
+    placement::{Edge, Place},
+    windows::CAPTION_SIZE,
+};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -30,7 +33,8 @@ pub struct Settings {
     /// The caption ignores the mouse; the controls never do.
     pub click_through: bool,
     pub caption_place: Place,
-    pub caption_size: (f64, f64),
+    /// The width people gave the caption, in points; its page sets the height.
+    pub caption_width: f64,
     pub island_place: Place,
     pub island_mode: IslandMode,
     /// Three bars on the controls that move with the sound while listening.
@@ -155,8 +159,7 @@ impl Default for Settings {
             subtitle: SubtitleStyle::default(),
             click_through: false,
             caption_place: Place::preset(Edge::Middle, Edge::End),
-            // Twin of the caption's width and height in `tauri.conf.json`.
-            caption_size: (480.0, 120.0),
+            caption_width: CAPTION_SIZE.0,
             // A corner, because the middle of the screen is where people look.
             island_place: Place::preset(Edge::End, Edge::Start),
             island_mode: IslandMode::Always,
@@ -240,7 +243,7 @@ impl Settings {
             subtitle,
             click_through: _,
             caption_place: _,
-            caption_size: _,
+            caption_width: _,
             island_place: _,
             island_mode: _,
             sound_bars: _,
@@ -278,7 +281,7 @@ impl Settings {
             subtitle,
             click_through,
             caption_place: _,
-            caption_size: _,
+            caption_width: _,
             island_place: _,
             island_mode,
             sound_bars,
@@ -298,7 +301,7 @@ impl Settings {
             subtitle,
             click_through,
             caption_place: self.caption_place.clone(),
-            caption_size: self.caption_size,
+            caption_width: self.caption_width,
             island_place: self.island_place.clone(),
             island_mode,
             sound_bars,
@@ -373,7 +376,8 @@ pub fn secret_key(provider: &str, field: &str) -> String {
 /// The file format `save` writes. Files from before versioning are format 1.
 /// 2: on Windows a custom place is in desktop pixels, no longer in points (`placement`).
 /// 3: the original line is as big as the translation; it was drawn at 0.8 of `text_size`.
-const SCHEMA: u32 = 3;
+/// 4: `caption_width` instead of `caption_size`; the caption's page sets its height.
+const SCHEMA: u32 = 4;
 
 /// What goes to disk: the settings plus the format they are in.
 #[derive(Serialize)]
@@ -385,13 +389,18 @@ struct Stored<'a> {
 
 /// Settings from file bytes, or why they cannot be used.
 fn parse(bytes: &[u8]) -> std::result::Result<Settings, String> {
-    let value: serde_json::Value = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+    let mut value: serde_json::Value = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
     let version = value
         .get("version")
         .and_then(serde_json::Value::as_u64)
         .unwrap_or(1);
     if version > u64::from(SCHEMA) {
         return Err(format!("written by a newer OpenLang (format {version})"));
+    }
+    if version < 4
+        && let Some(width) = value.pointer("/caption_size/0").and_then(|w| w.as_f64())
+    {
+        value["caption_width"] = width.into();
     }
     let mut settings: Settings = serde_json::from_value(value).map_err(|e| e.to_string())?;
     if version < 2 && cfg!(windows) {
@@ -531,6 +540,12 @@ mod tests {
     }
 
     #[test]
+    fn the_caption_keeps_the_width_it_had() {
+        let s = parse(br#"{"version":3,"caption_size":[640.0,90.0]}"#).unwrap();
+        assert_eq!(s.caption_width, 640.0);
+    }
+
+    #[test]
     fn points_places_become_the_same_part_of_the_screen() {
         let s = Settings {
             caption_place: Place::Custom {
@@ -596,7 +611,7 @@ mod tests {
             |s| s.subtitle.backdrop = false,
             |s| s.click_through = true,
             |s| s.caption_place = Place::preset(Edge::Start, Edge::Start),
-            |s| s.caption_size = (600.0, 90.0),
+            |s| s.caption_width = 600.0,
             |s| s.island_place = Place::preset(Edge::Start, Edge::Start),
             |s| s.island_mode = IslandMode::Problems,
             |s| s.sound_bars = false,
@@ -617,7 +632,7 @@ mod tests {
     fn an_edit_keeps_what_the_windows_and_session_own() {
         let now = Settings {
             heard_language: Some("en".into()),
-            caption_size: (600.0, 90.0),
+            caption_width: 600.0,
             ..Settings::default()
         };
         let sent = Settings {
@@ -627,7 +642,7 @@ mod tests {
         let edited = now.edited(sent);
         assert_eq!(edited.target_language, "ja");
         assert_eq!(edited.heard_language, now.heard_language);
-        assert_eq!(edited.caption_size, now.caption_size);
+        assert_eq!(edited.caption_width, now.caption_width);
     }
 
     #[test]

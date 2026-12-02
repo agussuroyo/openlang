@@ -1,25 +1,24 @@
-use std::{
-    sync::{
-        Mutex,
-        atomic::{AtomicU64, Ordering::SeqCst},
-    },
-    time::Duration,
-};
+use std::sync::Mutex;
 
 use openlang_core::{Error, Result};
 use serde::{Deserialize, Serialize};
 use tauri::{
-    AppHandle, LogicalPosition, LogicalSize, Manager, PhysicalPosition, PhysicalSize, WebviewUrl,
-    WebviewWindow, WebviewWindowBuilder,
+    AppHandle, LogicalPosition, LogicalSize, Manager, PhysicalPosition, PhysicalSize, State,
+    WebviewUrl, WebviewWindow, WebviewWindowBuilder,
     window::{Effect, EffectState, EffectsBuilder},
 };
 
 use crate::{
+    engine::Shared,
     events,
     lock::lock,
     placement::{self, Edge, Monitor, Place, Rect},
     settings::Settings,
 };
+
+/// The caption's size before people resize it, in points: the twin of its width and height in
+/// `tauri.conf.json` (checked by a test).
+pub const CAPTION_SIZE: (f64, f64) = (480.0, 120.0);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -56,14 +55,32 @@ impl Floating {
     fn window(self, app: &AppHandle) -> Option<WebviewWindow> {
         app.get_webview_window(self.label())
     }
+
+    /// People choose the caption's width and its page its height; the island's page asks for both.
+    fn size(self, app: &AppHandle, s: &Settings) -> (f64, f64) {
+        let desk = app.state::<Desk>();
+        match self {
+            Self::Caption => (s.caption_width, *lock(&desk.caption_height)),
+            Self::Island => *lock(&desk.island),
+        }
+    }
 }
 
-/// Size the island asked for, where a running drag began, and how many caption resizes there were.
-#[derive(Default)]
+/// What the pages asked for and where a running drag began.
 pub struct Desk {
     island: Mutex<(f64, f64)>,
+    caption_height: Mutex<f64>,
     drag: Mutex<Option<(Floating, Rect)>>,
-    resizes: AtomicU64,
+}
+
+impl Default for Desk {
+    fn default() -> Self {
+        Self {
+            island: Mutex::default(),
+            caption_height: Mutex::new(CAPTION_SIZE.1),
+            drag: Mutex::default(),
+        }
+    }
 }
 
 /// Windows places windows in pixels across displays of different scales; macOS and Linux in
@@ -153,15 +170,17 @@ pub fn arrange(app: &AppHandle, s: &Settings) {
         return;
     }
     let screens = monitors(app);
-    let caption = s.caption_place.resolve(s.caption_size, &screens);
+    let caption = s
+        .caption_place
+        .resolve(Floating::Caption.size(app, s), &screens);
     if let (Some(w), Some(r)) = (Floating::Caption.window(app), caption) {
         let _ = w.set_ignore_cursor_events(s.click_through);
         put(&w, r);
     }
-    let size = *lock(&app.state::<Desk>().island);
     if let (Some(w), Some(mut r)) = (
         Floating::Island.window(app),
-        s.island_place.resolve(size, &screens),
+        s.island_place
+            .resolve(Floating::Island.size(app, s), &screens),
     ) {
         if let Some(c) = caption {
             r = placement::beside(r, c, &screens);
@@ -174,7 +193,7 @@ pub fn arrange(app: &AppHandle, s: &Settings) {
 
 /// Puts the windows back when a display is plugged, unplugged, resized or wakes up. While every
 /// display sleeps the list is empty and nothing can be placed.
-pub fn watch_displays(app: &AppHandle, settings: impl Fn() -> Settings + Send + 'static) {
+pub fn watch_displays(app: &AppHandle) {
     let app = app.clone();
     std::thread::spawn(move || {
         let mut known = Vec::new();
@@ -182,35 +201,39 @@ pub fn watch_displays(app: &AppHandle, settings: impl Fn() -> Settings + Send + 
             let now = monitors(&app);
             if !now.is_empty() && now != known {
                 known = now;
-                arrange(&app, &settings());
+                arrange(&app, &app.state::<Shared>().settings());
             }
             std::thread::sleep(std::time::Duration::from_secs(2));
         }
     });
 }
 
-pub fn resize_island(app: &AppHandle, s: &Settings, size: (f64, f64)) {
-    *lock(&app.state::<Desk>().island) = size;
-    arrange(app, s);
+#[tauri::command]
+pub fn resize_island(app: AppHandle, engine: State<'_, Shared>, width: f64, height: f64) {
+    *lock(&app.state::<Desk>().island) = (width, height);
+    arrange(&app, &engine.settings());
 }
 
-pub fn set_visible(app: &AppHandle, which: Floating, visible: bool) {
-    if let Some(w) = which.window(app) {
+#[tauri::command]
+pub fn set_visible(app: AppHandle, window: Floating, visible: bool) {
+    if let Some(w) = window.window(&app) {
         let _ = if visible { w.show() } else { w.hide() };
     }
 }
 
-pub fn drag_start(app: &AppHandle, which: Floating) {
-    if let Some(r) = which.window(app).as_ref().and_then(rect) {
-        *lock(&app.state::<Desk>().drag) = Some((which, r));
+#[tauri::command]
+pub fn drag_start(app: AppHandle, window: Floating) {
+    if let Some(r) = window.window(&app).as_ref().and_then(rect) {
+        *lock(&app.state::<Desk>().drag) = Some((window, r));
     }
 }
 
-pub fn drag_move(app: &AppHandle, dx: f64, dy: f64) {
+#[tauri::command]
+pub fn drag_move(app: AppHandle, dx: f64, dy: f64) {
     let Some((which, from)) = *lock(&app.state::<Desk>().drag) else {
         return;
     };
-    let Some(w) = which.window(app) else {
+    let Some(w) = which.window(&app) else {
         return;
     };
     // The page measures the drag in points.
@@ -220,7 +243,7 @@ pub fn drag_move(app: &AppHandle, dx: f64, dy: f64) {
         y: from.y + dy * per,
         ..from
     };
-    move_to(&w, placement::snap(moved, &monitors(app)));
+    move_to(&w, placement::snap(moved, &monitors(&app)));
 }
 
 /// Ends a drag and returns the new place to remember.
@@ -232,6 +255,7 @@ pub fn drag_end(app: &AppHandle) -> Option<(Floating, Place)> {
 
 /// Fixes the caption's height; its width stays free to resize.
 pub fn fit_caption(app: &AppHandle, height: f64) {
+    *lock(&app.state::<Desk>().caption_height) = height;
     let min_width = app
         .config()
         .app
@@ -246,7 +270,8 @@ pub fn fit_caption(app: &AppHandle, height: f64) {
     }
 }
 
-/// Corner radius of the blur behind subtitles; `--backdrop-radius` in `ui/src/shared/tokens.css` matches it.
+/// Corner radius of the blur behind subtitles; `--backdrop-radius` in `ui/src/shared/tokens.css` is
+/// its twin (checked by a test).
 const BACKDROP_RADIUS: f64 = 10.0;
 
 /// Puts the system blur behind the caption, or takes it away. Linux has none; the page's tint stands alone there.
@@ -269,13 +294,20 @@ pub fn backdrop(app: &AppHandle, on: bool) {
     let _ = w.set_effects(effects);
 }
 
-fn caption_size(app: &AppHandle) -> Option<(f64, f64)> {
+/// The caption's width in points.
+pub fn caption_width(app: &AppHandle) -> Option<f64> {
     let w = Floating::Caption.window(app)?;
     let size = w
         .inner_size()
         .ok()?
         .to_logical::<f64>(w.scale_factor().ok()?);
-    Some((size.width, size.height))
+    Some(size.width)
+}
+
+/// Where the caption is now, as a place to remember.
+pub fn caption_place(app: &AppHandle) -> Option<Place> {
+    let r = Floating::Caption.window(app).as_ref().and_then(rect)?;
+    Place::dropped(r, &monitors(app))
 }
 
 /// A preset applies to the display the window is on now.
@@ -283,7 +315,7 @@ pub fn preset(app: &AppHandle, which: Floating, s: &Settings, h: Edge, v: Edge) 
     let screens = monitors(app);
     let now = which
         .place(s)
-        .resolve(s.caption_size, &screens)
+        .resolve(Floating::Caption.size(app, s), &screens)
         .and_then(|r| placement::nearest(r, &screens));
     Place::Preset {
         h,
@@ -314,11 +346,11 @@ pub const HISTORY: Page = Page {
     min: (560.0, 420.0),
 };
 
-/// Shows the page, building it first when needed; `built` runs once on a new window.
-fn show_page(app: &AppHandle, page: &Page, built: impl FnOnce(&WebviewWindow)) -> Result<()> {
+/// Shows the page, building it first when needed. Returns the window when it was just built.
+fn show_page(app: &AppHandle, page: &Page) -> Result<Option<WebviewWindow>> {
     let fail = |e: tauri::Error| Error::Config(e.to_string());
-    let window = match app.get_webview_window(page.label) {
-        Some(w) => w,
+    let (window, built) = match app.get_webview_window(page.label) {
+        Some(w) => (w, false),
         None => {
             let url = WebviewUrl::App(format!("{}/index.html", page.label).into());
             let window = blend_title_bar(WebviewWindowBuilder::new(app, page.label, url))
@@ -327,28 +359,29 @@ fn show_page(app: &AppHandle, page: &Page, built: impl FnOnce(&WebviewWindow)) -
                 .min_inner_size(page.min.0, page.min.1)
                 .build()
                 .map_err(fail)?;
-            built(&window);
-            window
+            (window, true)
         }
     };
     window.show().map_err(fail)?;
-    window.set_focus().map_err(fail)
+    window.set_focus().map_err(fail)?;
+    Ok(built.then_some(window))
 }
 
 pub fn show_settings(app: &AppHandle) -> Result<()> {
-    show_page(app, &SETTINGS, |window| {
+    if let Some(window) = show_page(app, &SETTINGS)? {
         // The page cannot be trusted to say goodbye, so the sample caption it asked for ends here.
         let app = app.clone();
         window.on_window_event(move |e| {
             if matches!(e, tauri::WindowEvent::Destroyed) {
-                preview(&app, false);
+                preview(app.clone(), false);
             }
         });
-    })
+    }
+    Ok(())
 }
 
 pub fn show_history(app: &AppHandle) -> Result<()> {
-    show_page(app, &HISTORY, |_| {})
+    show_page(app, &HISTORY).map(drop)
 }
 
 type Builder<'a> = WebviewWindowBuilder<'a, tauri::Wry, AppHandle>;
@@ -367,8 +400,9 @@ fn blend_title_bar(builder: Builder) -> Builder {
 }
 
 /// Shows or removes the sample caption that lets people see where subtitles will be.
-pub fn preview(app: &AppHandle, on: bool) {
-    let _ = events::PREVIEW.emit_to(app, Floating::Caption.label(), &on);
+#[tauri::command]
+pub fn preview(app: AppHandle, on: bool) {
+    let _ = events::PREVIEW.emit_to(&app, Floating::Caption.label(), &on);
 }
 
 /// Keeps the floating windows above other apps, including their full-screen spaces.
@@ -389,25 +423,23 @@ pub fn float(app: &AppHandle) {
 #[cfg(not(target_os = "macos"))]
 pub fn float(_: &AppHandle) {}
 
-/// Hands the caption's size and place to `keep` once the user stopped resizing for a moment.
-pub fn remember_size(
-    app: &AppHandle,
-    keep: impl FnOnce((f64, f64), Option<Place>) + Send + 'static,
-) {
-    let app = app.clone();
-    let resize = app.state::<Desk>().resizes.fetch_add(1, SeqCst) + 1;
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(400));
-        if app.state::<Desk>().resizes.load(SeqCst) != resize {
-            return;
-        }
-        if let Some(size) = caption_size(&app) {
-            keep(size, rect_place(&app));
-        }
-    });
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-fn rect_place(app: &AppHandle) -> Option<Place> {
-    let r = Floating::Caption.window(app).as_ref().and_then(rect)?;
-    Place::dropped(r, &monitors(app))
+    #[test]
+    fn the_caption_starts_at_its_configured_size() {
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let windows = config["app"]["windows"].as_array().unwrap();
+        let caption = windows.iter().find(|w| w["label"] == "caption").unwrap();
+        let size = (caption["width"].as_f64(), caption["height"].as_f64());
+        assert_eq!(size, (Some(CAPTION_SIZE.0), Some(CAPTION_SIZE.1)));
+    }
+
+    #[test]
+    fn the_page_rounds_the_tint_like_the_blur() {
+        let tokens = include_str!("../../ui/src/shared/tokens.css");
+        assert!(tokens.contains(&format!("--backdrop-radius: {BACKDROP_RADIUS}px;")));
+    }
 }
