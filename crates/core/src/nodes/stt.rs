@@ -17,8 +17,9 @@ use crate::{
 /// Who talked is kept this long, for finals that come late.
 const REMEMBER: Duration = Duration::from_secs(60);
 /// A final is told again with its speaker when who talked becomes known within this long after
-/// it ended: a voice is known only after some of its speech.
-const RELABEL: Duration = Duration::from_secs(5);
+/// it ended: a voice is known only after some of its speech (`SPEAKER_LATE`). The 2 s more keep
+/// a final for who talked that arrives after a later final.
+const RELABEL: Duration = SPEAKER_LATE.saturating_add(Duration::from_secs(2));
 
 /// Gives provider updates a stable identity, so no provider has to manage segments itself.
 struct Segmenter {

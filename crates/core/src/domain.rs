@@ -176,6 +176,10 @@ pub struct Talkers {
     pub talkers: Vec<Talker>,
 }
 
+/// Who talked becomes known only after some of their speech: each `Talkers` tells again about
+/// this long before its end, so who said a final may be told up to this long after it ended.
+pub(crate) const SPEAKER_LATE: Duration = Duration::from_secs(3);
+
 #[derive(Debug, Clone)]
 pub enum Packet {
     Audio(Arc<AudioChunk>),

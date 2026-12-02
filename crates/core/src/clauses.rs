@@ -13,9 +13,11 @@ use crate::{
     language::{ends_clause, spaced},
 };
 
-/// Segments whose clauses are kept: the one being spoken, and those whose final may still be
-/// on its way.
-const SEGMENTS_KEPT: usize = 4;
+/// Recent segments a translate node remembers: their clause translations here, and in
+/// `TranslateNode` the finals ended and their translations. It must cover every final that can
+/// still be told again with its speaker (`RELABEL` in `nodes/stt.rs`, finals a pause apart) and
+/// every segment whose final may still be on its way.
+pub(crate) const RECENT_SEGMENTS: usize = 16;
 
 /// Clause translations of the latest segments, shared by their partials and their final.
 #[derive(Default)]
@@ -87,7 +89,7 @@ impl Clauses {
     fn put(&self, segment: SegmentId, clause: &str, translated: &str) {
         let mut segments = lock(&self.segments);
         if !segments.iter().any(|(id, _)| *id == segment) {
-            if segments.len() == SEGMENTS_KEPT {
+            if segments.len() == RECENT_SEGMENTS {
                 segments.pop_front();
             }
             segments.push_back((segment, HashMap::new()));
@@ -272,12 +274,12 @@ mod tests {
             Ok(s.to_owned())
         };
         let c = Clauses::default();
-        let ids: Vec<_> = (0..=SEGMENTS_KEPT).map(|_| SegmentId::new()).collect();
+        let ids: Vec<_> = (0..=RECENT_SEGMENTS).map(|_| SegmentId::new()).collect();
         for id in &ids {
             c.translate(*id, "Hi.", "id", false, count).unwrap();
         }
         *asked.borrow_mut() = 0;
-        c.translate(ids[SEGMENTS_KEPT], "Hi.", "id", false, count)
+        c.translate(ids[RECENT_SEGMENTS], "Hi.", "id", false, count)
             .unwrap();
         assert_eq!(*asked.borrow(), 0, "the newest segment is known");
         c.translate(ids[0], "Hi.", "id", false, count).unwrap();

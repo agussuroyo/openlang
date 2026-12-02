@@ -12,7 +12,7 @@ use std::{
 use super::started;
 use crate::{
     Error, Result,
-    clauses::Clauses,
+    clauses::{Clauses, RECENT_SEGMENTS},
     domain::*,
     graph::{Emitter, Node, QueuePolicy, lock},
     language::same_language,
@@ -172,7 +172,7 @@ struct Delivery {
 
 /// Ended segments remembered. A partial that took longer than this many finals is dropped, since
 /// its own segment may be forgotten by then.
-const ENDED_KEPT: usize = 16;
+const ENDED_KEPT: usize = RECENT_SEGMENTS;
 
 /// Translates unfinished speech on its own thread with its own translators, so a final never
 /// waits for a partial. A busy worker skips to the newest partial.
@@ -260,7 +260,7 @@ fn translate_partials(
 
 /// Recent final translations kept, so a final told again with its speaker is not translated
 /// twice.
-const TRANSLATED_KEPT: usize = 16;
+const TRANSLATED_KEPT: usize = RECENT_SEGMENTS;
 
 /// A translator that answers this fast translates a final whole, for the best wording. A slower
 /// one reuses the clauses of its partials instead (see `Clauses`).

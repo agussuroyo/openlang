@@ -24,7 +24,7 @@ const WINDOW: usize = SPEECH_RATE * 5;
 const STEP: usize = SPEECH_RATE / 2;
 /// Each look tells again about this much before its end, so a voice known late labels its
 /// first words too.
-const RETOLD: Duration = Duration::from_secs(3);
+const RETOLD: Duration = SPEAKER_LATE;
 /// A speaker this likely or more talks in a frame.
 const ACTIVE: f32 = 0.5;
 /// A voice's vector is taken from at most this much of one stretch.
