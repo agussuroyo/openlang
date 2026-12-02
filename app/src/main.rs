@@ -16,7 +16,7 @@ use std::{
 };
 
 use tauri::{
-    Manager, WindowEvent,
+    Manager, WindowEvent, Wry,
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::TrayIconBuilder,
 };
@@ -107,16 +107,9 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     if let Err(e) = hotkey::replace(app.handle(), None, &settings.hotkey) {
         eprintln!("hotkey: {e}");
     }
-    let tray = TrayIconBuilder::with_id("tray")
-        .title("OpenLang")
-        .tooltip("OpenLang");
-    // The menu bar shows the title; Windows and Linux trays show only an icon.
-    #[cfg(not(target_os = "macos"))]
-    let tray = match app.default_window_icon() {
-        Some(icon) => tray.icon(icon.clone()),
-        None => tray,
-    };
-    tray.menu(&menu)
+    with_icon(TrayIconBuilder::with_id("tray"), app)
+        .tooltip("OpenLang")
+        .menu(&menu)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "toggle" => commands::toggle(app),
             "settings" => open_settings(app),
@@ -125,6 +118,22 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         })
         .build(app)?;
     Ok(())
+}
+
+/// macOS tints the template icon to match the menu bar.
+#[cfg(target_os = "macos")]
+fn with_icon(tray: TrayIconBuilder<Wry>, _app: &tauri::App) -> TrayIconBuilder<Wry> {
+    tray.icon(tauri::include_image!("icons/tray.png"))
+        .icon_as_template(true)
+}
+
+/// Windows and Linux trays show the app icon, which stays visible on a dark or light taskbar.
+#[cfg(not(target_os = "macos"))]
+fn with_icon(tray: TrayIconBuilder<Wry>, app: &tauri::App) -> TrayIconBuilder<Wry> {
+    let Some(icon) = app.default_window_icon() else {
+        return tray;
+    };
+    tray.icon(icon.clone())
 }
 
 /// The floating windows live as long as the app; the caption remembers the size people give it.
