@@ -53,19 +53,24 @@ export function Caption() {
     const [first, second] = m?.children ?? [];
     if (!m || !(first instanceof HTMLElement) || !(second instanceof HTMLElement)) return;
     const s = state.current;
+    // The window itself goes away once its words faded out, so it never covers or blocks anything.
+    const hide = () => {
+      if (!m.classList.contains('quiet') || !s.shown) return;
+      s.shown = false;
+      void commands.setVisible('caption', false);
+    };
     const show = (on: boolean) => {
       m.classList.toggle('quiet', !on);
       if (on && !s.shown) {
         s.shown = true;
         void commands.setVisible('caption', true);
       }
+      // No fade runs when the words were already transparent, so no transitionend would come.
+      // Reading the style starts the transition the class change asked for, if any.
+      if (!on && getComputedStyle(m).opacity && m.getAnimations().length === 0) hide();
     };
-    // The window itself goes away once its words faded out, so it never covers or blocks anything.
     const faded = (e: TransitionEvent) => {
-      if (e.target !== m || e.propertyName !== 'opacity' || !m.classList.contains('quiet') || !s.shown)
-        return;
-      s.shown = false;
-      void commands.setVisible('caption', false);
+      if (e.target === m && e.propertyName === 'opacity') hide();
     };
     m.addEventListener('transitionend', faded);
     // Both turns move in one call; the window is fitted once after.
