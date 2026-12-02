@@ -34,6 +34,10 @@ ureq = { version = "3.5", default-features = false, features = ["rustls"] }
 cidre = { version = "=0.30.1", default-features = false, features = ["core_audio", "macos_15_0"] }
 ort = { version = "=2.0.0-rc.15", default-features = false }
 
+# Line tables keep backtraces readable; full debug info made every link slower.
+[profile.dev]
+debug = "line-tables-only"
+
 [profile.release]
 opt-level = "s"
 lto = true

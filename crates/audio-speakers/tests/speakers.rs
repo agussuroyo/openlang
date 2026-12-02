@@ -115,6 +115,7 @@ fn report(what: &str, started: Instant, audio: usize) {
 }
 
 #[test]
+#[ignore = "real models: make test-models"]
 fn voice_prints_tell_voices_apart() {
     let f = fixture();
     let started = Instant::now();
@@ -143,6 +144,7 @@ fn voice_prints_tell_voices_apart() {
 }
 
 #[test]
+#[ignore = "real models: make test-models"]
 fn overlap_is_heard() {
     let f = fixture();
     let mut session = f.registry.overlap.as_ref().unwrap().open().unwrap();
@@ -225,6 +227,7 @@ mod separation {
     }
 
     #[test]
+    #[ignore = "real models: make test-models"]
     fn separation_lifts_each_voice() {
         let f = fixture();
         let first = |voice| {

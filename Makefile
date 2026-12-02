@@ -39,7 +39,7 @@ else
   INSTALL := sudo apt install -y "$$(realpath $(call newest,deb/*.deb))" && (openlang &)
 endif
 
-.PHONY: help build dev open run install check test conventions ui
+.PHONY: help build dev open run install check test test-models test-realtime conventions ui
 
 # Building the speakers crate makes ort download onnxruntime once into the user's cache (ORT_CACHE_DIR
 # when set), DirectML.dll beside it.
@@ -63,7 +63,9 @@ help:
 	@echo "make run            build, then open"
 	@echo "make install        build, then install it on this computer and open it"
 	@echo "make check          format check, lint, UI types and lint"
-	@echo "make test           all tests (speaks real audio on macOS, needs network once)"
+	@echo "make test           fast tests: no models, no network, no real-time audio"
+	@echo "make test-models    tests on real models (speaks real audio on macOS, needs network once)"
+	@echo "make test-realtime  captions keep up with speech played in real time (minutes, a real machine)"
 	@echo "                    ARGS=... passes more arguments to cargo test"
 	@echo "make conventions    branch name and commit subjects since BASE (CONTRIBUTING.md)"
 	@echo "                    TITLE=... also checks a pull request title"
@@ -71,9 +73,13 @@ help:
 $(UI_DEPS): ui/package-lock.json
 	cd ui && npm ci
 
-# The app crate embeds ui/dist when it compiles, so cargo needs it built first.
-ui: $(UI_DEPS)
+# The app crate embeds ui/dist when it compiles, so cargo needs it built first. Built again only when
+# a UI source changed.
+UI_BUILT := ui/dist/.built
+ui: $(UI_BUILT)
+$(UI_BUILT): $(UI_DEPS) $(shell find ui/src ui/*/index.html ui/vite.config.ts ui/tsconfig*.json -type f 2>/dev/null)
 	cd ui && npm run build
+	touch $@
 
 dev: $(UI_DEPS) $(DLLS)
 	cd app && $(TOOLS) npx --yes @tauri-apps/cli@2 dev
@@ -95,8 +101,15 @@ check: ui $(DLLS)
 	$(TOOLS) cargo clippy -q --workspace --all-targets -- -D warnings
 	cd ui && npm run typecheck && npm run lint
 
+# Tests that need real models or real time are `#[ignore]`d with the target that runs them.
 test: ui $(DLLS)
 	$(TOOLS) cargo test --workspace $(ARGS)
+
+test-models: ui $(DLLS)
+	$(TOOLS) cargo test --workspace $(ARGS) -- --ignored --skip realtime_
+
+test-realtime: ui $(DLLS)
+	$(TOOLS) cargo test -p openlang-provider-whisper --test realtime $(ARGS) -- --ignored
 
 # CONTRIBUTING.md describes these rules. TITLE and BRANCH reach the shell through the
 # environment, so quotes in a pull request title cannot break the command.

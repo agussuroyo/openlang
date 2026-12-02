@@ -73,7 +73,9 @@ You need Rust, Node 22 or newer (for the UI build and the Tauri CLI), `make`, an
 | `make run` | Builds, then opens it |
 | `make install` | Builds, then installs to /Applications, runs the Windows installer, or uses apt |
 | `make check` | Format check, clippy, UI types and lint |
-| `make test` | All tests; `ARGS=...` passes more arguments to `cargo test` |
+| `make test` | Fast tests, no models or network; `ARGS=...` passes more arguments to `cargo test` |
+| `make test-models` | Tests on real models |
+| `make test-realtime` | Captions keep up with speech played in real time (a real machine) |
 
 CI runs these same targets on macOS (Apple Silicon and Intel), Linux (x64 and ARM) and Windows
 (x64 and ARM).
@@ -107,7 +109,7 @@ Settings page draws itself from the module's `Descriptor`, so the UI needs no ch
 To add a new branch to the pipeline, such as spoken translation or history, implement
 `Extension` or `EventSink`. `crates/core/tests/session.rs` shows both.
 
-Tests that speak with `say` run only on macOS. The first `make test` downloads about 60 MB of
+Tests that speak with `say` run only on macOS. The first `make test-models` downloads about 60 MB of
 Whisper and 120 MB of Bergamot models. Architecture notes live in `CLAUDE.md`.
 
 ## Known limits

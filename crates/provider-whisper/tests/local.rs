@@ -14,6 +14,7 @@ fn registry() -> Registry {
 }
 
 #[test]
+#[ignore = "real models: make test-models"]
 fn stops_without_audio() {
     let registry = registry();
     contract::stops_without_audio(registry.stt("whisper").unwrap().as_ref(), &Job::default());
@@ -21,6 +22,7 @@ fn stops_without_audio() {
 
 #[cfg(target_os = "macos")]
 #[test]
+#[ignore = "real models: make test-models"]
 fn recognizes_speech_and_detects_the_language() {
     let registry = registry();
     let stt = registry.stt("whisper").unwrap().as_ref();
@@ -47,6 +49,7 @@ fn recognizes_speech_and_detects_the_language() {
 }
 
 #[test]
+#[ignore = "real models: make test-models"]
 fn voices_are_told_from_music() {
     let voice = registry().voice.unwrap();
     let speech = contract::sample_speech();
@@ -66,12 +69,14 @@ fn detector() -> Box<dyn DetectorSession> {
 }
 
 #[test]
+#[ignore = "real models: make test-models"]
 fn detector_ignores_silence() {
     assert_eq!(detector().detect(&vec![0.0; 48_000]).unwrap(), None);
 }
 
 #[cfg(target_os = "macos")]
 #[test]
+#[ignore = "real models: make test-models"]
 fn detector_names_the_language() {
     let mut session = detector();
     for (voice, text, language) in [

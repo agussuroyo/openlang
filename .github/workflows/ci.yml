@@ -44,6 +44,7 @@ jobs:
       - uses: ./.github/actions/setup
       - run: make check
       - run: make test ARGS="${{ matrix.test }}"
+      - run: make test-models ARGS="${{ matrix.test }}"
 
   bundle:
     strategy:

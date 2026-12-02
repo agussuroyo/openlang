@@ -170,7 +170,8 @@ impl<'a> Case<'a> {
 }
 
 #[test]
-fn whisper_and_bergamot_keep_up_with_speech() {
+#[ignore = "real time: make test-realtime"]
+fn realtime_captions_keep_up_with_speech() {
     // CI runners are virtual machines without a usable GPU; Whisper there runs about seven times
     // slower than on a real Mac, so they cannot say whether captions keep up.
     if std::env::var_os("CI").is_some() {

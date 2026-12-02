@@ -5,6 +5,11 @@ fn main() {}
 
 #[cfg(target_os = "macos")]
 fn main() {
+    // No test harness here, so the ignored tier is chosen by hand, as `#[ignore]` would.
+    if !std::env::args().any(|a| a == "--ignored" || a == "--include-ignored") {
+        println!("skipped: real models, run by make test-models");
+        return;
+    }
     #[link(name = "CoreFoundation", kind = "framework")]
     unsafe extern "C" {
         fn CFRunLoopRun();

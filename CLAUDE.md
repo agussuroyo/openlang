@@ -10,13 +10,14 @@ The `Makefile` is the one place commands live, on every system; CI runs the same
 
 ```sh
 make check                                               # fmt, clippy -D warnings, UI typecheck, eslint, prettier
-make test                                                # see test notes below; ARGS=... adds cargo test arguments
+make test                                                # fast: no models, network or real time; ARGS=... adds cargo test arguments
+make test-models / make test-realtime                    # real models (`#[ignore]`d tests); realtime.rs only
 make build                                               # bundles in target/release/bundle/ (C:/t on Windows)
 make run / make install                                  # open the build / install it on this computer
 make dev                                                 # tauri dev, Vite reloads the UI on save
-make ui                                                  # npm ci (when the lockfile changed) + vite build into ui/dist
+make ui                                                  # npm ci (when the lockfile changed) + vite build into ui/dist (when a UI source changed)
 cargo test -p openlang-core --test session a_stuck       # one test by name filter
-cargo test -p openlang-provider-apple -- --nocapture     # real Apple speech/translation
+cargo test -p openlang-provider-apple -- --ignored --nocapture  # real Apple speech/translation
 make conventions                                         # branch name and commit subjects; TITLE=... a PR title
 ```
 
@@ -29,6 +30,7 @@ Unplug a module: `cargo build -p openlang --no-default-features --features apple
 Windows and Linux build what CI builds (`.github/workflows/ci.yml`): Linux needs `libasound2-dev libdbus-1-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libclang-dev cmake libvulkan-dev glslc` with Vulkan headers 1.3.275 or newer (Ubuntu 24.04, Debian 13; Debian 12 is too old for ggml); Windows needs the Vulkan SDK (`VULKAN_SDK`) and `make`, and its bundle ships `app/vulkan-1.dll`, built from Khronos Vulkan-Loader as CI does, and `app/DirectML.dll`, which the Makefile copies from ort's download cache. Windows on ARM builds whisper.cpp with clang-cl, since ggml refuses MSVC on ARM: `CMAKE_GENERATOR=Ninja CMAKE_C_COMPILER=clang-cl CMAKE_CXX_COMPILER=clang-cl CXXFLAGS_aarch64_pc_windows_msvc=-EHsc` inside the arm64 MSVC environment, without Git Bash's `link.exe` ahead of MSVC's (the cmake crate forces `-Thost=x64` on the Visual Studio generator). CI covers macOS arm64 and x86_64, Linux x64 and arm64, Windows x64 and arm64; `check` and `bundle` run as parallel jobs sharing `.github/actions/setup`. On Windows CI builds whisper.cpp with Ninja inside the MSVC environment, so `target` stays in the workspace where the Rust cache keeps it (the Makefile's `C:/t` exists only for the Visual Studio generator's 260-character limit). Linux in Docker on this Mac: copy the source into the container first, `tauri-build` writes into `app/`; the container also needs Node 22+. CI installs Node through `actions/setup-node` in `.github/actions/setup`.
 
 Test notes:
+- `make test` must stay fast (seconds to run): a test that needs a real model, network, `say` or real time is `#[ignore = "real models: make test-models"]` (`realtime.rs`: `make test-realtime`). CI runs `make test` and `make test-models`.
 - Provider tests that speak real audio with macOS `say` are macOS-only (`contract::speak` exists only there). Whisper's tests without speech run everywhere. Bergamot's test needs no audio and runs everywhere; it downloads about 120 MB of models once.
 - `provider-whisper/tests/realtime.rs` plays speech in real time through DeepFilterNet, Whisper, Silero and Bergamot: idle and with every core busy, under music, at low volume, a conversation of five voices with quick turns, a soft speaker and an overlap, and two languages. It fails when translation adds 600 ms, partials lag, captions go 2 s without news while someone talks, a turn loses words, or music alone becomes text. It skips itself on CI, whose virtual machines run Whisper about seven times slower than a real Mac.
 - `FXTRANSLATE_REQUIRE_SIMD=1` (set in CI) fails a build that would fall back to the slow scalar translation kernel.
