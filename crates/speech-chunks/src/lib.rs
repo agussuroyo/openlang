@@ -55,7 +55,6 @@ struct Cut {
     speaker: Option<Speaker>,
 }
 
-/// One frame of an utterance.
 struct Frame {
     len: usize,
     chance: f32,
@@ -83,7 +82,6 @@ struct Cutter {
     /// soon as speech is sure, so the first words show without waiting `partial_every`.
     since_partial: Option<usize>,
     position: usize,
-    /// Who talks now, when known.
     speaker: Option<Speaker>,
     /// Speaker changes told before their audio came, applied once it has.
     coming: VecDeque<(usize, Speaker)>,

@@ -61,7 +61,6 @@ impl Model {
         directory.join(format!("{}.bin", self.id))
     }
 
-    /// Its file, run by whisper.cpp.
     pub fn files(&self, directory: &Path) -> Bundle {
         let download = Download {
             url: format!(

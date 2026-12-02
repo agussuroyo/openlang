@@ -310,9 +310,7 @@ pub struct Engines {
     pub translator: Arc<dyn Translator>,
     /// With one, the spoken language is Auto; `job.source` then only makes providers ready.
     pub detection: Option<Detection>,
-    /// Without one, loudness decides what is speech.
     pub voice: Option<Arc<dyn VoiceDetector>>,
-    /// Without one, recognizers hear the audio as it came.
     pub enhancer: Option<Arc<dyn Enhancer>>,
 }
 

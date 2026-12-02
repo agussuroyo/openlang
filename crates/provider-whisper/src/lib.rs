@@ -162,7 +162,8 @@ struct Listen {
 /// busy). A slower machine skips partials instead of falling behind.
 const PARTIAL_EVERY: Duration = Duration::from_millis(300);
 
-/// Whisper rejects anything shorter than a second.
+/// Whisper rejects anything shorter than a second, so shorter audio is padded with silence to
+/// a little more.
 const SHORTEST: usize = SPEECH_RATE * 11 / 10;
 /// Enough sound to trust the detected language for the rest of the utterance.
 const DETECT_AFTER: usize = votes::WINDOW;

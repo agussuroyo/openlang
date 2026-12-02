@@ -22,7 +22,6 @@ pub fn register(registry: &mut Registry) {
     }
 }
 
-/// Adds the speech and translate entries of one service.
 fn add(registry: &mut Registry, service: Service) {
     if let Some(translate) = service.translate {
         registry
