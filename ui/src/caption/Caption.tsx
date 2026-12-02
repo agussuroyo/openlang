@@ -34,7 +34,17 @@ const SAMPLE: Heard = { id: 'sample', origin: 'system', speaker: null, is_final:
 export function Caption() {
   const main = useRef<HTMLElement>(null);
   const subtitle = useRef<Subtitles>(null);
-  const state = useRef({ live: false, previewing: false, shown: false });
+  // `session` is the session whose words are on screen; `ended` the last one that stopped, whose late words
+  // no longer show. Both are null until a session speaks.
+  const state = useRef({
+    live: false,
+    previewing: false,
+    shown: false,
+    session: null as string | null,
+    ended: null as string | null,
+  });
+  // A session's words may come before its status says it listens; they show from the first.
+  const talking = () => state.current.live || state.current.session !== state.current.ended;
 
   useDrag('caption');
 
@@ -70,7 +80,7 @@ export function Caption() {
     };
     const turns = [turn(first, refit), turn(second, refit)] as const;
     const sub = subtitles(turns, (quiet) => {
-      show(!quiet || (s.previewing && !s.live));
+      show(!quiet || (s.previewing && !talking()));
     });
     subtitle.current = sub;
     return () => {
@@ -99,13 +109,24 @@ export function Caption() {
     const live = isLive(status);
     if (live === s.live) return;
     s.live = live;
+    if (live) {
+      // Words that came first stay; otherwise the sample goes.
+      if (s.session === s.ended) subtitle.current?.clear();
+      return;
+    }
+    s.ended = s.session;
     subtitle.current?.clear();
-    if (!live && s.previewing) sample();
+    if (s.previewing) sample();
   }
 
-  function onSession({ body }: SessionEvent) {
+  function onSession({ session, body }: SessionEvent) {
+    const s = state.current;
     const sub = subtitle.current;
-    if (!state.current.live || !sub) return;
+    if (!sub || session === s.ended) return;
+    if (session !== s.session) {
+      s.session = session;
+      sub.clear();
+    }
     if (body.type === 'transcript') sub.heard(body.data.segment, body.data.text);
     else if (body.type === 'translation') sub.said(body.data.segment, body.data.text);
   }
@@ -113,7 +134,7 @@ export function Caption() {
   function onPreview(on: boolean) {
     const s = state.current;
     s.previewing = on;
-    if (s.live) return;
+    if (talking()) return;
     subtitle.current?.clear();
     if (on) sample();
   }
