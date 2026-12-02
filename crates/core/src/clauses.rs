@@ -1,12 +1,14 @@
 //! Speech translated clause by clause: a complete clause is translated once, so each new partial
-//! costs only its last, still growing clause, and the final only what changed.
+//! costs only its last, still growing clause, and the final only what changed. A growing clause
+//! is cut after words that settled, so their translation settles too instead of changing with
+//! every word that follows (a target language that orders words differently rewrites it).
 
 use std::{
     collections::{HashMap, VecDeque},
     sync::Mutex,
 };
 
-use crate::{Result, domain::SegmentId, language::ends_clause, sync::lock};
+use crate::{Result, domain::SegmentId, language::ends_clause, settle::units, sync::lock};
 
 /// Recent segments a translate node remembers: their clause translations here, and in
 /// `TranslateNode` the finals ended and their translations. It must cover every final that can
@@ -20,11 +22,18 @@ enum Part<'a> {
     Ask(&'a str),
 }
 
+/// Words of a growing clause that settled make a piece of their own once there are this many
+/// (characters in text without spaces): translated once, their translation settles with them.
+/// Fewer words translate too poorly alone.
+const CUT_WORDS: usize = 4;
+
 /// What one segment's partials translated.
 struct Known {
     segment: SegmentId,
-    /// Translations by clause, or run of clauses, known by its words.
+    /// Translations by clause, or run of clauses or pieces, known by its words.
     translated: HashMap<String, String>,
+    /// Where unfinished speech is cut inside a clause: after how many words, and those words.
+    cuts: Vec<(usize, String)>,
 }
 
 /// Clause translations of the latest segments, shared by their partials and their final.
@@ -42,8 +51,8 @@ impl Clauses {
     /// missing clause, and keeps each one, so the next partial can reuse it.
     ///
     /// Returns the translation and how much of it (in bytes) has settled: the translations of
-    /// the leading complete clauses within the first `settled` bytes of `text`, which the next
-    /// partial reuses as they are.
+    /// the leading complete clauses and pieces within the first `settled` bytes of `text`, which
+    /// the next partial reuses as they are.
     pub fn translate_partial(
         &self,
         segment: SegmentId,
@@ -55,7 +64,8 @@ impl Clauses {
         let mut out = String::new();
         let mut fixed = 0;
         let mut steady = true;
-        for (part, end) in self.plan(segment, text, &split(text), false) {
+        let pieces = self.pieces(segment, text, settled);
+        for (part, end) in self.plan(segment, text, &pieces, false) {
             let translated = match part {
                 Part::Known(known) => known,
                 Part::Ask(clause) => {
@@ -130,6 +140,59 @@ impl Clauses {
         plan
     }
 
+    /// The clauses of unfinished `text`, with the growing one cut after words that settled
+    /// (within its first `settled` bytes), so they keep their translation while it grows. A cut
+    /// stays while the words before it stay the same.
+    fn pieces<'a>(&self, segment: SegmentId, text: &'a str, settled: usize) -> Vec<&'a str> {
+        let words = units(text);
+        let said = |n: usize| {
+            words[..n]
+                .iter()
+                .map(|(_, w)| w.as_str())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let mut segments = lock(&self.segments);
+        let known = Self::entry(&mut segments, segment);
+        let kept = known
+            .cuts
+            .iter()
+            .take_while(|(n, before)| *n < words.len() && said(*n) == *before)
+            .count();
+        known.cuts.truncate(kept);
+        let agreed = words.iter().take_while(|(end, _)| *end <= settled).count();
+        let clause_start = (0..agreed)
+            .rev()
+            .find(|&i| ends_clause(&text[..words[i].0]))
+            .map_or(0, |i| i + 1);
+        let from = known.cuts.last().map_or(0, |(n, _)| *n).max(clause_start);
+        if agreed < words.len() && agreed >= from + CUT_WORDS {
+            known.cuts.push((agreed, said(agreed)));
+        }
+        let mut cuts = known.cuts.iter().map(|(n, _)| words[*n - 1].0).peekable();
+        let mut pieces = Vec::new();
+        for clause in split(text) {
+            let mut rest = clause;
+            let end = |part: &str| part.as_ptr() as usize - text.as_ptr() as usize + part.len();
+            let start = end(clause) - clause.len();
+            while let Some(&cut) = cuts.peek() {
+                if cut <= start {
+                    cuts.next();
+                    continue;
+                }
+                if cut >= end(clause) {
+                    break;
+                }
+                let at = cut - (end(rest) - rest.len());
+                pieces.push(rest[..at].trim());
+                rest = rest[at..].trim();
+                cuts.next();
+            }
+            pieces.push(rest);
+        }
+        pieces
+    }
+
     /// The translations of `segment`, remembered from now on as one of the latest.
     fn entry(segments: &mut VecDeque<Known>, segment: SegmentId) -> &mut Known {
         let at = match segments.iter().position(|k| k.segment == segment) {
@@ -141,6 +204,7 @@ impl Clauses {
                 segments.push_back(Known {
                     segment,
                     translated: HashMap::new(),
+                    cuts: Vec::new(),
                 });
                 segments.len() - 1
             }
@@ -267,6 +331,36 @@ mod tests {
             .translate_partial(id, done, done.len(), " ", upper)
             .unwrap();
         assert_eq!(whole.1, done.len());
+    }
+
+    #[test]
+    fn a_growing_clause_is_cut_after_enough_settled_words() {
+        let asked = RefCell::new(Vec::new());
+        let upper = |s: &str| {
+            asked.borrow_mut().push(s.to_owned());
+            Ok(s.to_uppercase())
+        };
+        let c = Clauses::default();
+        let id = SegmentId::new();
+        let partial = |text: &str, settled: &str| {
+            c.translate_partial(id, text, settled.len(), " ", upper)
+                .unwrap()
+        };
+        partial("one two three four five six", "");
+        let six = "one two three four five six";
+        let (text, settled) = partial("One two three four five six seven", six);
+        assert_eq!(text, "ONE TWO THREE FOUR FIVE SIX SEVEN");
+        assert_eq!(settled, six.len());
+        // Too few settled words since the cut for another one.
+        let (_, settled) = partial(
+            "one two three four five six seven eight",
+            "one two three four five six seven",
+        );
+        assert_eq!(settled, six.len());
+        assert_eq!(asked.borrow()[1..], ["seven", "seven eight"]);
+        // Words before the cut changed: the cut goes.
+        let (_, settled) = partial("one two three four five sticks seven eight", "");
+        assert_eq!(settled, 0);
     }
 
     #[test]
