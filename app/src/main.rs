@@ -151,7 +151,10 @@ fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
     };
     match event {
         WindowEvent::Resized(_) if floating == Floating::Caption => {
-            window.state::<caption::Resizes>().resized();
+            // None until setup has run.
+            if let Some(resizes) = window.try_state::<caption::Resizes>() {
+                resizes.resized();
+            }
         }
         WindowEvent::CloseRequested { api, .. } => api.prevent_close(),
         _ => {}
