@@ -26,7 +26,6 @@ use whisper_rs::{
 };
 
 pub fn register(registry: &mut Registry, models: PathBuf) {
-    openlang_models::remove_stale_parts(&models);
     whisper_rs::install_logging_hooks();
     registry.stt.push(Arc::new(Whisper {
         descriptor: Descriptor {

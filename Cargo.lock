@@ -3318,6 +3318,7 @@ dependencies = [
  "openlang-audio-dsp",
  "openlang-audio-speakers",
  "openlang-core",
+ "openlang-models",
  "openlang-provider-apple",
  "openlang-provider-bergamot",
  "openlang-provider-openai",

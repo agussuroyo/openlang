@@ -27,6 +27,7 @@ ts-rs.workspace = true
 [dependencies]
 openlang-core.workspace = true
 openlang-audio-dsp.workspace = true
+openlang-models.workspace = true
 openlang-audio-cpal = { workspace = true, optional = true }
 openlang-audio-dialogue = { workspace = true, optional = true }
 openlang-audio-speakers = { workspace = true, optional = true }

@@ -20,7 +20,6 @@ use crate::module::Module;
 /// `models` is the app's model folder; these live in its `speakers` folder.
 pub fn register(registry: &mut Registry, models: PathBuf) {
     let directory = models.join("speakers");
-    openlang_models::remove_stale_parts(&directory);
     registry.overlap = Some(Arc::new(Module::<overlap::Overlap>::new(directory.clone())));
     registry.embedder = Some(Arc::new(Module::<embedder::Embedder>::new(
         directory.clone(),

@@ -4,12 +4,10 @@ use std::path::Path;
 
 use openlang_core::registry::Registry;
 
-/// `models` is where modules that download models keep them.
-#[cfg_attr(
-    not(any(feature = "whisper", feature = "bergamot", feature = "speakers")),
-    allow(unused_variables)
-)]
+/// `models` is where modules that download models keep them. What a download left behind that no
+/// one will go on with goes first, for every module at once.
 pub fn registry(models: &Path) -> Registry {
+    openlang_models::remove_stale_parts(models);
     let mut r = Registry::default();
     openlang_audio_dsp::register(&mut r);
     #[cfg(all(feature = "coreaudio", target_os = "macos"))]

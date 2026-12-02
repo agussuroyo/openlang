@@ -22,7 +22,6 @@ use openlang_models::{Bundle, Download, Shared};
 
 pub fn register(registry: &mut Registry, models: PathBuf) {
     let root = models.join("bergamot");
-    openlang_models::remove_stale_parts(&root);
     registry.translators.push(Arc::new(Bergamot {
         descriptor: Descriptor {
             id: "bergamot",
