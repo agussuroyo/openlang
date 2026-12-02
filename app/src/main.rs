@@ -20,11 +20,14 @@ mod windows;
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering::SeqCst},
+    },
 };
 
 use tauri::{
-    Manager, WindowEvent, Wry,
+    Manager, RunEvent, WindowEvent, Wry,
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::TrayIconBuilder,
 };
@@ -246,5 +249,22 @@ fn run(mut app: tauri::App) {
     // app's full-screen space.
     #[cfg(target_os = "macos")]
     app.set_activation_policy(tauri::ActivationPolicy::Accessory);
-    app.run(|_, _| {});
+    let stopped = Arc::new(AtomicBool::new(false));
+    app.run(move |app, event| {
+        // Quitting stops the session first, off the main thread, which Apple Translation needs
+        // meanwhile: its last words are kept, and no Whisper session still holds GPU memory at
+        // process exit, where ggml aborts on it.
+        if let RunEvent::ExitRequested { code, api, .. } = event
+            && !stopped.load(SeqCst)
+            && let Some(engine) = app.try_state::<engine::Shared>()
+        {
+            api.prevent_exit();
+            let (engine, app, stopped) = (engine.inner().clone(), app.clone(), stopped.clone());
+            std::thread::spawn(move || {
+                engine.stop();
+                stopped.store(true, SeqCst);
+                app.exit(code.unwrap_or(0));
+            });
+        }
+    });
 }
