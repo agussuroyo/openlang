@@ -12,6 +12,7 @@ use std::{
 
 use openlang_core::{
     Error, Result,
+    cpu::{self, Baseline},
     domain::SPEECH_RATE,
     language::primary_of,
     ports::*,
@@ -27,6 +28,13 @@ use whisper_rs::{
 
 pub fn register(registry: &mut Registry, models: PathBuf) {
     whisper_rs::install_logging_hooks();
+    // whisper.cpp sets up its devices the first time anything in this process uses it, voice
+    // detection on the CPU included: on macOS it compiles its Metal shaders, about 1.7 s on an
+    // M1 Pro. Done at launch on a thread of its own, the first session's first words no longer
+    // wait for it.
+    if cpu::check(Baseline::Ggml).is_ok() {
+        std::thread::spawn(whisper_rs::print_system_info);
+    }
     registry.stt.push(Arc::new(Whisper {
         descriptor: Descriptor {
             id: "whisper",
