@@ -502,9 +502,12 @@ fn conversation(one: &[(f32, f32)], two: &[(f32, f32)], length: f32) -> Vec<f32>
 }
 
 /// Gives its whole recording at once.
+/// Plays its audio once the speaker models opened: audio heard while they still open is never
+/// looked at, by design, and a test about who talks needs every look.
 struct Tape {
     d: Descriptor,
     audio: Vec<f32>,
+    models: Mutex<mpsc::Receiver<()>>,
 }
 impl AudioSource for Tape {
     fn descriptor(&self) -> &Descriptor {
@@ -515,7 +518,14 @@ impl AudioSource for Tape {
     }
     fn open(&self) -> Result<(AudioReader, Box<dyn Capture>)> {
         let (mut w, r) = realtime::channel(AudioFormat::SPEECH, 10);
-        w.write(&self.audio);
+        let audio = self.audio.clone();
+        let models = std::mem::replace(&mut *self.models.lock().unwrap(), mpsc::channel().1);
+        // The session opens its sources before its nodes start, so the models open after this.
+        std::thread::spawn(move || {
+            if models.recv_timeout(HANG).is_ok() {
+                w.write(&audio);
+            }
+        });
         Ok((r, Box::new(Running)))
     }
 }
@@ -608,10 +618,12 @@ impl OverlapSession for ToneOverlapSession {
 /// A voice's vector is how strong each tone is.
 struct ToneEmbedder {
     base: Base,
+    opened: mpsc::Sender<()>,
 }
 provider!(ToneEmbedder);
 impl SpeakerEmbedder for ToneEmbedder {
     fn open(&self) -> Result<Box<dyn SpeakerSession>> {
+        let _ = self.opened.send(());
         Ok(Box::new(ToneEmbedderSession))
     }
 }
@@ -680,15 +692,19 @@ impl SeparatorSession for ToneSeparatorSession {
 }
 
 /// `words`: the overlap detector's first look waits until words reached the screen.
-fn speakers_registry(audio: Vec<f32>, words: Option<mpsc::Receiver<()>>) -> Registry {
+/// A registry that plays `audio` and tells voices apart, and how long `audio` lasts.
+fn speakers_registry(audio: Vec<f32>, words: Option<mpsc::Receiver<()>>) -> (Registry, Duration) {
+    let length = speech_duration(audio.len());
     let base = |id| Base {
         d: descriptor(id),
         location: Location::OnDevice,
     };
     let mut r = registry();
+    let (opened, models) = mpsc::channel();
     r.sources.push(Arc::new(Tape {
         d: descriptor("recording"),
         audio,
+        models: Mutex::new(models),
     }));
     r.stt.push(Arc::new(ToneStt {
         base: base("tones"),
@@ -703,11 +719,12 @@ fn speakers_registry(audio: Vec<f32>, words: Option<mpsc::Receiver<()>>) -> Regi
     }));
     r.embedder = Some(Arc::new(ToneEmbedder {
         base: base("embedder"),
+        opened,
     }));
     r.separator = Some(Arc::new(ToneSeparator {
         base: base("separator"),
     }));
-    r
+    (r, length)
 }
 
 fn speakers_plan() -> Plan {
@@ -718,11 +735,27 @@ fn speakers_plan() -> Plan {
 }
 
 /// Runs a session on `registry` until every lane said its last words. Returns what it said.
-fn listen(registry: Registry, sinks: Vec<Arc<dyn EventSink>>) -> Arc<Recorder> {
+fn listen((registry, length): (Registry, Duration), sinks: Vec<Arc<dyn EventSink>>) -> Arc<Recorder> {
     let rec = Arc::new(Recorder::default());
-    let sinks = [vec![rec.clone() as Arc<dyn EventSink>], sinks].concat();
-    run_on(registry, &speakers_plan(), sinks);
+    let (tx, heard) = mpsc::channel();
+    let sinks = [vec![rec.clone() as Arc<dyn EventSink>, Arc::new(HeardTo(tx))], sinks].concat();
+    let s = Session::start(&registry, &speakers_plan(), sinks).unwrap();
+    // Every chunk is told as a partial, so the first lane has heard it all once one ends there.
+    let frame = speech_duration(FRAME);
+    while heard.recv_timeout(HANG).expect("the tape was heard") + frame < length {}
+    s.stop();
     rec
+}
+
+/// Tells where each transcript ends.
+struct HeardTo(mpsc::Sender<Duration>);
+impl EventSink for HeardTo {
+    fn accept(&self, e: &SessionEvent) -> Result<()> {
+        if let EventBody::Transcript(t) = &e.body {
+            let _ = self.0.send(t.segment.end);
+        }
+        Ok(())
+    }
 }
 
 fn spoken(rec: &Recorder) -> Vec<Transcript> {
@@ -791,7 +824,7 @@ fn a_second_voice_at_once_gets_its_own_lane_from_where_it_began() {
 fn the_second_lane_opens_a_recognizer_only_once_two_voices_talk() {
     let alone = conversation(&[(0.0, 3.0)], &[], 3.0);
     for (audio, opened) in [(alone, 1), (two_at_once(), 2)] {
-        let mut registry = speakers_registry(audio, None);
+        let (mut registry, length) = speakers_registry(audio, None);
         let opens = Arc::new(AtomicUsize::new(0));
         registry.stt = vec![Arc::new(ToneStt {
             base: Base {
@@ -800,7 +833,7 @@ fn the_second_lane_opens_a_recognizer_only_once_two_voices_talk() {
             },
             opened: opens.clone(),
         })];
-        listen(registry, vec![]);
+        listen((registry, length), vec![]);
         assert_eq!(opens.load(SeqCst), opened);
     }
 }
@@ -810,7 +843,7 @@ fn told_apart(speakers: Speakers) -> Vec<Origin> {
     let rec = Arc::new(Recorder::default());
     let mut p = speakers_plan();
     p.speakers = speakers;
-    let registry = speakers_registry(two_at_once(), None);
+    let (registry, _) = speakers_registry(two_at_once(), None);
     let s = Session::start(&registry, &p, vec![rec.clone()]).unwrap();
     s.stop();
     match rec.events().into_iter().next() {
