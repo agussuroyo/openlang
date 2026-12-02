@@ -30,7 +30,6 @@ pub enum Ended {
 
 #[derive(Default)]
 struct State {
-    /// Counts the Stops people asked for.
     stops: u64,
     /// The flag of the Start under way. Each Start has its own, so a halt is never lost to the
     /// next Start clearing it.
@@ -74,7 +73,6 @@ impl StartDownload {
         Some(halt)
     }
 
-    /// Notes the download that just paused.
     pub fn pause(&self, paused: Paused) {
         self.state().paused = Some(paused);
     }

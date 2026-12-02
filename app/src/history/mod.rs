@@ -12,12 +12,10 @@ pub use writer::Writer;
 
 use crate::background::background;
 
-/// A line just saved, for the history window to show while the session runs.
 #[derive(Clone, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[cfg_attr(test, ts(rename = "SavedLine"))]
 pub struct Saved {
-    /// The id of its session.
     pub session: String,
     pub line: Entry,
 }

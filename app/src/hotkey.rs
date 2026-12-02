@@ -29,7 +29,6 @@ pub fn parse(text: &str) -> Result<Shortcut> {
     Ok(s)
 }
 
-/// Listens to `new` instead of `old`. When `new` cannot be had, `old` keeps working.
 pub fn replace(app: &AppHandle, old: Option<&str>, new: &str) -> Result<()> {
     let wanted = parse(new)?;
     let keys = app.global_shortcut();

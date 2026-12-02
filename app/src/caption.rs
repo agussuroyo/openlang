@@ -12,7 +12,6 @@ use crate::{engine::Shared, windows};
 /// How long people stop resizing before the width is kept.
 const SETTLED: Duration = Duration::from_millis(400);
 
-/// The caption page asks for the height its lines need.
 #[tauri::command]
 pub fn fit_caption(app: AppHandle, engine: State<'_, Shared>, height: f64) {
     windows::fit_caption(&app, height);

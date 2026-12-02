@@ -30,7 +30,6 @@ pub struct Snapshot {
     sources: Vec<SourceInfo>,
     stt: Vec<ProviderInfo>,
     translators: Vec<ProviderInfo>,
-    /// The smallest and largest subtitle text size.
     text_size: (u32, u32),
     /// The speaker levels this computer can run.
     speakers: Vec<Speakers>,

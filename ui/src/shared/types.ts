@@ -100,14 +100,7 @@ stored_secrets: Array<string>, };
 
 export type Readiness = { "state": "ready" } | { "state": "needs_download", bytes: number | null, } | { "state": "needs_action", message: string, } | { "state": "unsupported", message: string, };
 
-/**
- * A line just saved, for the history window to show while the session runs.
- */
-export type SavedLine = { 
-/**
- * The id of its session.
- */
-session: string, line: HistoryLine, };
+export type SavedLine = { session: string, line: HistoryLine, };
 
 /**
  * Identity and timing shared by everything derived from one stretch of speech.
@@ -164,11 +157,7 @@ export type Snapshot = { settings: Settings,
 /**
  * False when another app owns the shortcut.
  */
-hotkey_works: boolean, sources: Array<SourceInfo>, stt: Array<ProviderInfo>, translators: Array<ProviderInfo>, 
-/**
- * The smallest and largest subtitle text size.
- */
-text_size: [number, number], 
+hotkey_works: boolean, sources: Array<SourceInfo>, stt: Array<ProviderInfo>, translators: Array<ProviderInfo>, text_size: [number, number], 
 /**
  * The speaker levels this computer can run.
  */

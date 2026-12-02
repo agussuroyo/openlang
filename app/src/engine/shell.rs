@@ -13,7 +13,6 @@ pub trait Shell: Send + Sync {
     fn status(&self, status: &Status);
     /// How far a background download is; `None` once it is over.
     fn download(&self, download: &Option<Download>);
-    /// An event of the running session.
     fn session(&self, event: &SessionEvent) -> Result<()>;
     /// A finished line went into the history file `file`.
     fn saved(&self, file: u64, line: &Entry);

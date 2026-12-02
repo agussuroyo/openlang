@@ -48,7 +48,6 @@ macro_rules! events {
             vec![$(($name, <$payload as ts_rs::TS>::name(cfg))),*]
         }
 
-        /// Visits the type each event carries.
         #[cfg(test)]
         pub fn visit(v: &mut impl ts_rs::TypeVisitor) {
             $(v.visit::<$payload>();)*

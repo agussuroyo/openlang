@@ -336,7 +336,6 @@ impl Engine {
         }
     }
 
-    /// Goes on with a paused download.
     pub fn resume_download(&self, target: DownloadTarget) -> Result<()> {
         if target == DownloadTarget::Start {
             return self.start();
