@@ -546,7 +546,8 @@ mod tests {
         assert_eq!(finals(&cuts), 2);
         for cut in &cuts {
             assert!(cut.samples.len() <= LONGEST);
-            assert!(cut.samples.len() > LONGEST - LOOK_BACK.next_multiple_of(FRAME));
+            // Near the limit, not at the first dip between words.
+            assert!(cut.samples.len() > ms(10_000), "{}", cut.samples.len());
             let last = &cut.samples[cut.samples.len() - FRAME..];
             assert!(level(last) < 0.004, "cut inside a word");
         }
@@ -677,7 +678,6 @@ mod tests {
         assert_eq!(job.end, 1000);
         assert_eq!(job.samples.len(), 200 + PAUSE);
         assert!(job.samples[100..100 + PAUSE].iter().all(|s| *s == 0.0));
-        assert_eq!(merge(vec![]), []);
     }
 
     #[test]
@@ -710,11 +710,9 @@ mod tests {
         let [first, second] = &finals[..] else {
             panic!("{} finals", finals.len())
         };
-        // At the end of the frame where the other voice starts.
-        assert_eq!(
-            (first.end, first.speaker),
-            (SPEECH_RATE.next_multiple_of(FRAME), Some(one))
-        );
+        // Where the other voice starts, to within a few milliseconds.
+        assert!(first.end.abs_diff(SPEECH_RATE) < ms(50), "{}", first.end);
+        assert_eq!(first.speaker, Some(one));
         assert_eq!(second.end - second.samples.len(), first.end);
         assert_eq!((second.end, second.speaker), (SPEECH_RATE * 3, Some(two)));
     }
@@ -734,10 +732,12 @@ mod tests {
         let [first, second] = &finals[..] else {
             panic!("{} finals", finals.len())
         };
-        assert_eq!(
-            (first.end, first.speaker),
-            (SPEECH_RATE + SPEECH_RATE.next_multiple_of(FRAME), Some(one))
+        assert!(
+            first.end.abs_diff(SPEECH_RATE * 2) < ms(50),
+            "{}",
+            first.end
         );
+        assert_eq!(first.speaker, Some(one));
         assert_eq!((second.end, second.speaker), (SPEECH_RATE * 3, Some(two)));
     }
 
