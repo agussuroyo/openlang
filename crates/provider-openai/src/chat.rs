@@ -58,6 +58,6 @@ impl TranslatorSession for Chat {
             fields.extend(self.extra.clone());
         }
         let reply = self.client.post("chat/completions", &body)?;
-        crate::text(&reply["choices"][0]["message"]["content"])
+        crate::text(&reply["choices"][0]["message"]["content"]).map(|t| t.trim().to_owned())
     }
 }

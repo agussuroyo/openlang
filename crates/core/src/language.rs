@@ -9,6 +9,12 @@ pub fn primary(tag: &str) -> &str {
     tag.split(['-', '_']).next().unwrap_or(tag)
 }
 
+/// The primary language of a spoken language, for engines that take no more; `None` asks them
+/// to detect it.
+pub fn primary_of(tag: Option<&str>) -> Option<String> {
+    tag.map(|tag| primary(tag).to_owned())
+}
+
 /// Tags, and each of their parts, are case-insensitive: `zh-Hant` is `zh-hant`.
 pub fn same_tag(a: &str, b: &str) -> bool {
     a.eq_ignore_ascii_case(b)

@@ -36,6 +36,6 @@ fn add(registry: &mut Registry, service: Service) {
 
 fn text(v: &Value) -> Result<String> {
     v.as_str()
-        .map(|s| s.trim().to_owned())
+        .map(str::to_owned)
         .ok_or_else(|| Error::Provider("the server reply has no text".into()))
 }

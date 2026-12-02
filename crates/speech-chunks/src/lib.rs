@@ -12,18 +12,19 @@ use openlang_core::{
     Error, Result,
     domain::{AudioChunk, Speaker, speech_duration, speech_samples},
     ports::{SttOutput, SttSession, SttUpdate},
-    voice::{FRAME, Framer, Heard as Voiced, Speaking, level},
+    voice::{FRAME, Framer, Heard, Speaking, level},
 };
 
-/// Text and, when the engine detects it, the language.
-pub struct Heard {
+/// Text and, when the engine detects it, the language. The text is trimmed here, so an engine
+/// passes it on as it came.
+pub struct Recognized {
     pub text: String,
     pub language: Option<String>,
 }
 
 pub trait Recognizer: Send + 'static {
     /// 16 kHz mono. `is_final` is the last call for this utterance; the next call starts a new one.
-    fn recognize(&mut self, samples: &[f32], is_final: bool) -> Result<Heard>;
+    fn recognize(&mut self, samples: &[f32], is_final: bool) -> Result<Recognized>;
 }
 
 /// Samples in `ms` milliseconds. Every length here is in samples.
@@ -155,7 +156,7 @@ impl Cutter {
         Ok(cuts)
     }
 
-    fn frames(&mut self, heard: Vec<Voiced>) -> Vec<Cut> {
+    fn frames(&mut self, heard: Vec<Heard>) -> Vec<Cut> {
         let mut cuts = Vec::new();
         for (samples, chance) in heard {
             cuts.extend(self.frame(&samples, chance));
@@ -651,9 +652,9 @@ mod tests {
 
     struct Slow;
     impl Recognizer for Slow {
-        fn recognize(&mut self, s: &[f32], _: bool) -> Result<Heard> {
+        fn recognize(&mut self, s: &[f32], _: bool) -> Result<Recognized> {
             std::thread::sleep(Duration::from_millis(30));
-            Ok(Heard {
+            Ok(Recognized {
                 text: s.len().to_string(),
                 language: None,
             })

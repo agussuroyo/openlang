@@ -13,12 +13,13 @@ use std::{
 use openlang_core::{
     Error, Result,
     domain::SPEECH_RATE,
+    language::primary_of,
     ports::*,
     registry::Registry,
     votes::{self, Votes},
 };
 use openlang_models::Shared;
-use openlang_speech_chunks::{ChunkedSession, Heard, Recognizer};
+use openlang_speech_chunks::{ChunkedSession, Recognized, Recognizer};
 use whisper_rs::{
     FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperSegment,
     WhisperState, get_lang_max_id, get_lang_str,
@@ -129,10 +130,7 @@ fn load(model: &models::Model, directory: &Path) -> Result<Loaded> {
 impl SpeechToText for Whisper {
     fn open(&self, job: &Job, out: SttOutput) -> Result<Box<dyn SttSession>> {
         let loaded = load(self.model(&job.options)?, &self.models)?;
-        let language = job
-            .source
-            .as_deref()
-            .map(|tag| openlang_core::language::primary(tag).to_owned());
+        let language = primary_of(job.source.as_deref());
         Ok(Box::new(ChunkedSession::new(
             Listen {
                 loaded,
@@ -341,15 +339,12 @@ impl Listen {
         } else {
             chances.iter().sum::<f32>() / chances.len() as f32
         };
-        Ok(Decoded {
-            text: text.trim().to_owned(),
-            sure,
-        })
+        Ok(Decoded { text, sure })
     }
 }
 
 impl Recognizer for Listen {
-    fn recognize(&mut self, samples: &[f32], is_final: bool) -> Result<Heard> {
+    fn recognize(&mut self, samples: &[f32], is_final: bool) -> Result<Recognized> {
         let heard_enough = samples.len() >= DETECT_AFTER;
         if self.language.is_none() && heard_enough && (is_final || !self.checked) {
             self.detect(samples, is_final)?;
@@ -387,7 +382,7 @@ impl Recognizer for Listen {
             self.heard = None;
             self.checked = false;
         }
-        Ok(Heard {
+        Ok(Recognized {
             text: decoded.text,
             language,
         })
