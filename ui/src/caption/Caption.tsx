@@ -25,7 +25,10 @@ function stacked(parent: Element, height: (child: Element) => number) {
 function fitHeight(main: HTMLElement) {
   const page = getComputedStyle(document.body);
   const turns = stacked(main, (t) => stacked(t, slot));
-  void commands.fitCaption(Math.ceil(parseFloat(page.paddingTop) + parseFloat(page.paddingBottom) + turns));
+  // The caption has no place to show a problem of its own.
+  commands
+    .fitCaption(Math.ceil(parseFloat(page.paddingTop) + parseFloat(page.paddingBottom) + turns))
+    .catch(console.error);
 }
 
 // What the caption shows while Settings is open and nothing is heard.
@@ -57,13 +60,13 @@ export function Caption() {
     const hide = () => {
       if (!m.classList.contains('quiet') || !s.shown) return;
       s.shown = false;
-      void commands.setVisible('caption', false);
+      commands.setVisible('caption', false).catch(console.error);
     };
     const show = (on: boolean) => {
       m.classList.toggle('quiet', !on);
       if (on && !s.shown) {
         s.shown = true;
-        void commands.setVisible('caption', true);
+        commands.setVisible('caption', true).catch(console.error);
       }
       // No fade runs when the words were already transparent, so no transitionend would come.
       // Reading the style starts the transition the class change asked for, if any.
@@ -147,10 +150,10 @@ export function Caption() {
   useTauriEvents(
     { settings: applySettings, status: applyStatus, session: onSession, preview: onPreview },
     () => {
-      void commands.current().then(([settings, status]) => {
+      commands.current().then(([settings, status]) => {
         applySettings(settings);
         applyStatus(status);
-      });
+      }, console.error);
     },
   );
 

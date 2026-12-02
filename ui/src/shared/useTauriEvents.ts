@@ -23,16 +23,21 @@ export function useTauriEvents(handlers: Handlers, ready?: () => void) {
         }),
       ),
     );
-    void listening.then(() => {
+    // A hook has no place to show a problem; a window that cannot listen stays as it is.
+    listening.then(() => {
       if (!stopped) onReady.current?.();
-    });
+    }, console.error);
     return () => {
       stopped = true;
-      void listening.then((all) => {
-        all.forEach((unlisten) => {
-          unlisten();
-        });
-      });
+      // Already logged above when listening failed.
+      listening.then(
+        (all) => {
+          all.forEach((unlisten) => {
+            unlisten();
+          });
+        },
+        () => undefined,
+      );
     };
   }, [names]);
 }

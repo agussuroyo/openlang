@@ -5,6 +5,7 @@ import type { Floating } from './types';
 
 const SLOP = 4;
 
+/** Shared by windows that may have no place to show a problem, so failures go to the console. */
 export function useDrag(name: Floating) {
   useEffect(() => {
     let from: { x: number; y: number; id: number } | null = null;
@@ -16,7 +17,7 @@ export function useDrag(name: Floating) {
       if (!queued) return;
       const [dx, dy] = queued;
       queued = null;
-      void commands.dragMove(dx, dy);
+      commands.dragMove(dx, dy).catch(console.error);
     };
     const down = (e: PointerEvent) => {
       if (e.button === 0) from = { x: e.screenX, y: e.screenY, id: e.pointerId };
@@ -31,7 +32,7 @@ export function useDrag(name: Floating) {
         dragging = swallow = true;
         document.documentElement.setPointerCapture(from.id);
         document.body.classList.add('dragging');
-        void commands.dragStart(name);
+        commands.dragStart(name).catch(console.error);
       }
       if (!queued) requestAnimationFrame(flush);
       queued = [dx, dy];
@@ -42,7 +43,7 @@ export function useDrag(name: Floating) {
       dragging = false;
       document.body.classList.remove('dragging');
       flush();
-      void commands.dragEnd();
+      commands.dragEnd().catch(console.error);
     };
     const click = (e: MouseEvent) => {
       if (!swallow) return;

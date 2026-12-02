@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { Icon, type IconName } from '../shared/icons';
 import { clamp, num } from '../shared/motion';
 import { explain, short, usePlatform, type Explained } from '../shared/platform';
@@ -50,6 +50,11 @@ export function Island() {
 
   useDrag('island');
 
+  const fail = useCallback((error: unknown) => {
+    setProblem(explain(error));
+    setPanel(false);
+  }, []);
+
   // The window is only as big as the island, so it never blocks clicks around it.
   useLayoutEffect(() => {
     const el = island.current;
@@ -64,7 +69,7 @@ export function Island() {
       const room: [number, number] = [Math.max(size[0], want[0]), Math.max(size[1], want[1])];
       const apply = (s: [number, number]) => {
         size = s;
-        void commands.resizeIsland(s[0], s[1]);
+        commands.resizeIsland(s[0], s[1]).catch(fail);
       };
       apply(room);
       if (room[0] !== want[0] || room[1] !== want[1])
@@ -80,7 +85,7 @@ export function Island() {
       bars.current?.dispose();
       shapeRef.current = bars.current = null;
     };
-  }, []);
+  }, [fail]);
 
   useEffect(() => {
     const t = timers.current;
@@ -109,8 +114,8 @@ export function Island() {
     if (!mode) return;
     const busy = problem !== null || state === 'preparing' || state === 'paused' || state === 'starting';
     const on = busy || mode === 'always' || (mode === 'hide_listening' && !live);
-    void commands.setVisible('island', on);
-  }, [problem, state, live, mode]);
+    commands.setVisible('island', on).catch(fail);
+  }, [problem, state, live, mode, fail]);
 
   useEffect(() => {
     document.body.dataset.bars = settings?.sound_bars ? 'on' : 'off';
@@ -126,11 +131,6 @@ export function Island() {
       clearTimeout(hint);
     };
   }, [status, isMac]);
-
-  function fail(error: unknown) {
-    setProblem(explain(error));
-    setPanel(false);
-  }
 
   const run: Run = (command) => () => {
     command().catch(fail);

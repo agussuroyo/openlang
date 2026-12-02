@@ -23,6 +23,7 @@ export function languageName(tag: string | null): string {
   try {
     return names.of(tag) ?? tag;
   } catch {
+    // A tag the browser cannot parse is best shown as written.
     return tag;
   }
 }
