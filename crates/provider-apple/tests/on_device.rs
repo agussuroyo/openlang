@@ -1,7 +1,9 @@
 //! Real recognition and translation of spoken audio.
 
 #[cfg(not(target_os = "macos"))]
-fn main() {}
+fn main() {
+    println!("skipped: Apple speech and translation exist on macOS only");
+}
 
 #[cfg(target_os = "macos")]
 fn main() {

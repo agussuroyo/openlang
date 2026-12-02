@@ -75,6 +75,7 @@ pub fn sample_speech() -> Option<Vec<f32>> {
 /// Only macOS can make speech.
 #[cfg(not(target_os = "macos"))]
 pub fn sample_speech() -> Option<Vec<f32>> {
+    println!("skipped: the checks with speech, which only macOS `say` makes");
     None
 }
 
