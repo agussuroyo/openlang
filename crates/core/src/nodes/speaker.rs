@@ -398,8 +398,7 @@ impl Listener {
     }
 
     fn sample(&self, look: &Look, frame: usize) -> usize {
-        let at = (self.frame * frame as u32).as_secs_f64() * SPEECH_RATE as f64;
-        (at as usize).min(look.samples.len())
+        speech_samples(self.frame * frame as u32).min(look.samples.len())
     }
 
     /// Sends who talks in the last `RETOLD` of the look, one `Talkers` per run of the same.

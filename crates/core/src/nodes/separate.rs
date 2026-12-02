@@ -46,10 +46,6 @@ const LAST: Duration = Duration::from_secs(1);
 /// drifts settles again.
 const LEAD_WINDOW: Duration = Duration::from_secs(5);
 
-fn end(chunk: &AudioChunk) -> Duration {
-    chunk.at + speech_duration(chunk.samples.len())
-}
-
 fn silence(frame: &AudioChunk) -> Packet {
     like(frame, vec![0.0; frame.samples.len()], Some(0.0))
 }
@@ -152,7 +148,7 @@ impl SeparateNode {
     }
 
     fn hear(&mut self, chunk: Arc<AudioChunk>) -> Result<()> {
-        self.arrivals.heard(self.since_began(), end(&chunk));
+        self.arrivals.heard(self.since_began(), chunk.end());
         self.kept.push_back(chunk.clone());
         self.forget_old()?;
         self.take_lifted()?;
@@ -175,7 +171,7 @@ impl SeparateNode {
     /// Audio older than `KEEP` is let go; lane B, once begun, hears it as silence. While a
     /// voice is lifted, audio lane B still waits for is kept.
     fn forget_old(&mut self) -> Result<()> {
-        let newest = self.kept.back().map_or(Duration::ZERO, |c| end(c));
+        let newest = self.kept.back().map_or(Duration::ZERO, |c| c.end());
         let lane_b = match self.lifts() {
             true => self.b_until.unwrap_or_default(),
             false => Duration::MAX,
@@ -183,12 +179,12 @@ impl SeparateNode {
         while let Some(old) = self
             .kept
             .front()
-            .filter(|c| end(c) + KEEP < newest && end(c) <= lane_b)
+            .filter(|c| c.end() + KEEP < newest && c.end() <= lane_b)
             .cloned()
         {
             self.kept.pop_front();
             self.quiet_b(&old)?;
-            self.decided = self.decided.max(end(&old));
+            self.decided = self.decided.max(old.end());
         }
         Ok(())
     }
@@ -224,7 +220,7 @@ impl SeparateNode {
         let known: Vec<Arc<AudioChunk>> = self
             .kept
             .iter()
-            .filter(|c| end(c) > self.decided && end(c) <= until)
+            .filter(|c| c.end() > self.decided && c.end() <= until)
             .cloned()
             .collect();
         for frame in known {
@@ -235,7 +231,7 @@ impl SeparateNode {
             if self.held() {
                 return Ok(());
             }
-            self.decided = end(&frame);
+            self.decided = frame.end();
         }
         Ok(())
     }
@@ -348,12 +344,12 @@ impl SeparateNode {
     /// Lifts from where the second voice began, up to `BACKLOG` of the audio kept, which lane
     /// A already has, alongside the live audio from now on.
     fn lift_from(&mut self, session: Box<dyn SeparatorSession>, opening: &Opening) -> Result<()> {
-        let newest = self.kept.back().map_or(opening.from, |c| end(c));
+        let newest = self.kept.back().map_or(opening.from, |c| c.end());
         // On a frame's edge, so no frame is cut in two.
         let recent = self
             .kept
             .iter()
-            .find(|c| end(c) > newest.saturating_sub(BACKLOG))
+            .find(|c| c.end() > newest.saturating_sub(BACKLOG))
             .map_or(opening.from, |c| c.at);
         let from = opening
             .from
@@ -371,7 +367,11 @@ impl SeparateNode {
         let since = self.since_began();
         let mut backlog = Lifter::start(session, opening.speaker, since, &self.clock);
         let until = opening.until.unwrap_or(Duration::MAX);
-        for chunk in self.kept.iter().filter(|c| c.at >= from && end(c) <= until) {
+        for chunk in self
+            .kept
+            .iter()
+            .filter(|c| c.at >= from && c.end() <= until)
+        {
             backlog.feed(chunk);
         }
         backlog.end();
@@ -397,7 +397,7 @@ impl SeparateNode {
         let unserved: Vec<Arc<AudioChunk>> = lifter
             .waiting
             .iter()
-            .filter(|c| end(c) > self.a_until)
+            .filter(|c| c.end() > self.a_until)
             .cloned()
             .collect();
         for frame in unserved {
@@ -517,10 +517,10 @@ impl SeparateNode {
         let done = lifter.ending && lifter.unanswered == 0;
         for lifted in lifted {
             // Lane A already has it: only lane B waits, so it is never too late.
-            let served = end(&lifted.chunk) <= self.a_until;
+            let served = lifted.chunk.end() <= self.a_until;
             let late = self
                 .arrivals
-                .late(self.since_began(), end(&lifted.chunk) + delay, since);
+                .late(self.since_began(), lifted.chunk.end() + delay, since);
             if late > LATEST && !served {
                 self.send_a(&lifted.chunk, Packet::Audio(lifted.chunk.clone()))?;
                 self.quiet_b(&lifted.chunk)?;
@@ -552,7 +552,7 @@ impl SeparateNode {
         let skipped: Vec<Arc<AudioChunk>> = self
             .kept
             .iter()
-            .filter(|c| c.at >= from && end(c) <= until)
+            .filter(|c| c.at >= from && c.end() <= until)
             .cloned()
             .collect();
         for frame in skipped {
@@ -592,10 +592,10 @@ impl SeparateNode {
     }
 
     fn send_a(&mut self, frame: &AudioChunk, packet: Packet) -> Result<()> {
-        if end(frame) <= self.a_until {
+        if frame.end() <= self.a_until {
             return Ok(());
         }
-        self.a_until = end(frame);
+        self.a_until = frame.end();
         started(&self.out)?.emit_on(LANE_A, packet);
         Ok(())
     }
@@ -603,15 +603,15 @@ impl SeparateNode {
     /// Lane B gets each frame once its chance of speech is heard, a few frames later. Exact
     /// silence, most of lane B, is never speech: the detector does not run on it.
     fn send_b(&mut self, frame: &AudioChunk, packet: Packet) -> Result<()> {
-        if self.b_until.is_some_and(|until| end(frame) <= until) {
+        if self.b_until.is_some_and(|until| frame.end() <= until) {
             return Ok(());
         }
-        self.b_until = Some(end(frame));
+        self.b_until = Some(frame.end());
         let Packet::Audio(chunk) = packet else {
             return Ok(());
         };
         let lane_b = self.lane_b()?;
-        let marked = match chunk.samples.iter().all(|s| *s == 0.0) {
+        let marked = match chunk.is_silence() {
             true => lane_b.silence(&chunk),
             false => lane_b.push(&chunk),
         };
@@ -1269,9 +1269,9 @@ mod tests {
                 };
                 lane.push(Heard {
                     at: chunk.at,
-                    end: end(&chunk),
+                    end: chunk.end(),
                     when,
-                    sound: chunk.samples.iter().any(|s| *s != 0.0),
+                    sound: !chunk.is_silence(),
                     speech: chunk.speech,
                 });
             }

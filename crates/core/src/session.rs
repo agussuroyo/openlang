@@ -463,11 +463,7 @@ const LOUD: f32 = -10.0;
 
 /// Loudness of a chunk from 0 to 1, from its RMS between `NOISE_FLOOR` and `LOUD`.
 fn loudness(samples: &[f32]) -> f32 {
-    if samples.is_empty() {
-        return 0.0;
-    }
-    let power = samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32;
-    let decibels = 10.0 * power.max(1e-12).log10();
+    let decibels = 20.0 * crate::voice::level(samples).max(1e-6).log10();
     ((decibels - NOISE_FLOOR) / (LOUD - NOISE_FLOOR)).clamp(0.0, 1.0)
 }
 
@@ -524,10 +520,15 @@ impl Pump {
         if samples.is_empty() {
             return;
         }
-        let length = Duration::from_secs_f64(
-            samples.len() as f64 / f64::from(format.channels) / f64::from(format.sample_rate),
-        );
-        if samples.iter().all(|s| *s == 0.0) {
+        let length = format.duration(samples.len());
+        let chunk = AudioChunk {
+            format,
+            samples,
+            at: self.clock.elapsed().saturating_sub(length),
+            segment: None,
+            speech: None,
+        };
+        if chunk.is_silence() {
             self.silent_for += length;
         } else {
             self.silent_for = Duration::ZERO;
@@ -538,7 +539,7 @@ impl Pump {
             self.send(EventBody::Silent { origin, silent });
         }
         // Quiet after quiet sends nothing, so an idle session stays idle.
-        self.peak = self.peak.max(loudness(&samples));
+        self.peak = self.peak.max(loudness(&chunk.samples));
         if self.level_at.elapsed() >= LEVEL_EVERY {
             let level = std::mem::take(&mut self.peak);
             self.level_at = Instant::now();
@@ -547,14 +548,7 @@ impl Pump {
                 self.send(EventBody::Level { origin, level });
             }
         }
-        let at = self.clock.elapsed().saturating_sub(length);
-        input.emit(Packet::Audio(Arc::new(AudioChunk {
-            format,
-            samples,
-            at,
-            segment: None,
-            speech: None,
-        })));
+        input.emit(Packet::Audio(Arc::new(chunk)));
     }
 }
 

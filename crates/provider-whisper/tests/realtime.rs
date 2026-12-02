@@ -4,7 +4,13 @@
 #![cfg(target_os = "macos")]
 
 use openlang_contract::{self as contract, Engines, Talk};
-use openlang_core::{auto_language::Detection, ports::*, registry::Registry};
+use openlang_core::{
+    auto_language::Detection,
+    domain::{SPEECH_RATE, speech_duration},
+    ports::*,
+    registry::Registry,
+};
+use openlang_speech_chunks::PRE_ROLL;
 
 const MONOLOGUE: &str = "Listeners, imagine a friend asks, would you rather have a picnic in the \
      park or watch a movie at home this Saturday? Choose one now, even if you could go either \
@@ -96,8 +102,8 @@ struct Case<'a> {
     engines: &'a Engines,
     talk: Talk,
     stress: bool,
-    /// Milliseconds from the start of each sentence, which includes 300 ms of sound before
-    /// speech, to its first text and translation. 1300 is one second after the voice began.
+    /// Milliseconds from the start of each sentence, which includes `PRE_ROLL` of sound before
+    /// speech, to its first text and translation.
     first_text: u64,
     /// The share of each turn's words that must be heard.
     recall: Vec<f32>,
@@ -111,7 +117,8 @@ impl<'a> Case<'a> {
             engines,
             talk,
             stress: false,
-            first_text: 1300,
+            // One second after the voice began.
+            first_text: 1000 + speech_duration(PRE_ROLL).as_millis() as u64,
             recall: vec![0.9; turns],
         }
     }
@@ -249,7 +256,7 @@ fn realtime_captions_keep_up_with_speech() {
         case.check(&job);
     }
     // Music alone is nobody talking.
-    let music = contract::soundtrack(16_000 * 12);
+    let music = contract::soundtrack(SPEECH_RATE * 12);
     let heard = contract::transcribe(&engines, &job, &music);
     assert!(heard.is_empty(), "music became {heard:?}");
 }

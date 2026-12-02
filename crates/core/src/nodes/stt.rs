@@ -265,7 +265,7 @@ impl Node for SttNode {
             Packet::Talkers(said) => return self.hear_talkers(said),
             _ => return Ok(()),
         };
-        if self.lazy && chunk.samples.iter().any(|s| *s != 0.0) {
+        if self.lazy && !chunk.is_silence() {
             self.lazy = false;
             // Already reported; the lane then stays without a recognizer.
             let _ = self.open_first();

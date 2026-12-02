@@ -16,6 +16,7 @@ use openlang_core::{
     realtime::{self, AudioReader},
     registry::Registry,
     session::{Choice, PARTIAL_INTERVAL, Plan, Session},
+    voice::level,
 };
 
 /// 16 kHz mono speech made by macOS `say`.
@@ -115,7 +116,7 @@ pub fn voice(detector: &dyn VoiceDetector, speech: Option<&[f32]>) -> Option<f32
             .map(|(_, chance)| chance)
             .collect::<Vec<_>>()
     };
-    let music = soundtrack(RATE * 10);
+    let music = soundtrack(SPEECH_RATE * 10);
     let taken = hear(&music).iter().filter(|c| **c >= SPEAKING).count();
     assert_eq!(taken, 0, "music taken for a voice");
     let speech = speech?;
@@ -135,7 +136,7 @@ pub fn voice(detector: &dyn VoiceDetector, speech: Option<&[f32]>) -> Option<f32
 pub fn enhancement(enhancer: &dyn Enhancer, speech: Option<&[f32]>) {
     let format = enhancer.format();
     assert_eq!(format.channels, 1);
-    let ratio = format.sample_rate as usize / RATE;
+    let ratio = format.sample_rate as usize / SPEECH_RATE;
     let lift = |samples: &[f32]| {
         let mut session = enhancer.open().unwrap();
         let mut out: Vec<f32> = samples
@@ -330,38 +331,22 @@ pub struct Talk {
     pub turns: Vec<Turn>,
 }
 
-const RATE: usize = AudioFormat::SPEECH.sample_rate as usize;
-
-fn at(sample: usize) -> Duration {
-    Duration::from_secs_f64(sample as f64 / RATE as f64)
-}
-
 fn gain(db: f32) -> f32 {
     10_f32.powf(db / 20.0)
 }
 
 /// Root mean square of what is louder than silence, so pauses do not count.
 fn loudness(samples: &[f32]) -> f32 {
-    let (sum, count) = samples
-        .iter()
-        .filter(|s| s.abs() > 0.01)
-        .fold((0.0, 0), |(sum, count), s| (sum + s * s, count + 1));
-    if count == 0 {
-        0.0
-    } else {
-        (sum / count as f32).sqrt()
-    }
+    let sound: Vec<f32> = samples.iter().copied().filter(|s| s.abs() > 0.01).collect();
+    level(&sound)
 }
 
 impl Talk {
     /// Adds a turn `gap_ms` after the previous one ends; a negative gap talks over its end.
     /// `db` sets its level against the voice as `speak` makes it.
     pub fn turn(mut self, voice: &[f32], text: &str, gap_ms: i64, db: f32) -> Self {
-        let end = self
-            .turns
-            .last()
-            .map_or(0, |t| (t.end.as_secs_f64() * RATE as f64) as usize);
-        let shift = (gap_ms.unsigned_abs() as usize) * RATE / 1000;
+        let end = self.turns.last().map_or(0, |t| speech_samples(t.end));
+        let shift = speech_samples(Duration::from_millis(gap_ms.unsigned_abs()));
         let start = if gap_ms < 0 {
             end.saturating_sub(shift)
         } else {
@@ -375,8 +360,8 @@ impl Talk {
             *mixed += s * gain(db);
         }
         self.turns.push(Turn {
-            start: at(start),
-            end: at(length),
+            start: speech_duration(start),
+            end: speech_duration(length),
             text: text.into(),
         });
         self
@@ -415,7 +400,7 @@ pub fn soundtrack(length: usize) -> Vec<f32> {
     let mut seed = 1_u32;
     (0..length)
         .map(|i| {
-            let t = i as f32 / RATE as f32;
+            let t = i as f32 / SPEECH_RATE as f32;
             let chord = CHORDS[(t * 2.0) as usize % CHORDS.len()];
             let tone = chord
                 .iter()
@@ -504,7 +489,7 @@ fn play(engines: &Engines, job: &Job, samples: &[f32], stress: bool) -> (Instant
     let sink = Arc::new(Arrivals::default());
     let began = Instant::now();
     let session = Session::start(&registry, &plan, vec![sink.clone()], &[]).unwrap();
-    std::thread::sleep(at(samples.len()) + Duration::from_secs(3));
+    std::thread::sleep(speech_duration(samples.len()) + Duration::from_secs(3));
     session.stop();
     done.store(true, SeqCst);
     for b in busy {

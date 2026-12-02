@@ -301,7 +301,7 @@ impl AutoLanguage {
             return;
         }
         self.since_detection = 0;
-        let from = end(chunk).saturating_sub(speech_duration(WINDOW));
+        let from = chunk.end().saturating_sub(speech_duration(WINDOW));
         // Full means a detection is still running; this window is skipped.
         let _ = self
             .requests
@@ -414,7 +414,7 @@ impl AutoLanguage {
         // Heard by the old recognizer, but already in the new language.
         let replay: Vec<AudioChunk> = mem::take(&mut self.heard)
             .into_iter()
-            .filter(|c| end(c) > opening.from)
+            .filter(|c| c.end() > opening.from)
             .collect();
         self.heard_samples = 0;
         let first_at = self.first_at.unwrap_or_default();
@@ -498,10 +498,6 @@ fn output(current: &Arc<Mutex<Current>>, out: SttOutput) -> SttOutput {
             None => out(update),
         }
     })
-}
-
-fn end(chunk: &AudioChunk) -> Duration {
-    chunk.at + speech_duration(chunk.samples.len())
 }
 
 fn label(current: &Current, mut update: SttUpdate) -> SttUpdate {

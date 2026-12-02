@@ -11,6 +11,7 @@ use std::{
 
 use openlang_core::{
     Error, Result,
+    domain::SPEECH_RATE,
     ports::{SttOutput, SttUpdate},
 };
 
@@ -24,6 +25,7 @@ unsafe extern "C" {
     fn ol_stt_install(tag: *const c_char, ctx: *mut c_void, cb: ProgressCallback) -> *mut c_char;
     fn ol_stt_open(
         tag: *const c_char,
+        rate: f64,
         ctx: *mut c_void,
         cb: SpeechCallback,
         error: *mut *mut c_char,
@@ -153,7 +155,9 @@ pub mod speech {
         pub fn open(tag: &str, output: SttOutput) -> Result<Self> {
             let output = Box::into_raw(Box::new(output));
             let mut error = null_mut();
-            let raw = unsafe { ol_stt_open(c(tag).as_ptr(), output.cast(), on_update, &mut error) };
+            let rate = SPEECH_RATE as f64;
+            let raw =
+                unsafe { ol_stt_open(c(tag).as_ptr(), rate, output.cast(), on_update, &mut error) };
             if raw.is_null() {
                 // `output` is leaked on purpose: a listener that already started may still hold it.
                 let message = unsafe { take(error) }.unwrap_or_else(|| "unknown error".into());
@@ -162,7 +166,7 @@ pub mod speech {
             Ok(Self { raw, output })
         }
 
-        /// 16 kHz mono samples.
+        /// Mono samples at `SPEECH_RATE`.
         pub fn push(&mut self, samples: &[f32]) -> Result<()> {
             if self.raw.is_null() {
                 return Err(Error::Provider(

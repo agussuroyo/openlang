@@ -1088,7 +1088,7 @@ fn run_audio(node: Box<dyn Node>, audio: &[f32]) -> (Vec<String>, Vec<AudioChunk
         graph.input().emit(Packet::Audio(Arc::new(AudioChunk {
             format: AudioFormat::SPEECH,
             samples: part.to_vec(),
-            at: Duration::from_secs(2) + Duration::from_secs_f64(i as f64 * 700.0 / 16_000.0),
+            at: Duration::from_secs(2) + speech_duration(i * 700),
             segment: None,
             speech: None,
         })));
@@ -1126,7 +1126,7 @@ fn whole(audio: &[f32], chunks: &[AudioChunk]) {
             .all(|c| c.samples.len() <= FRAME && c.speech.is_some())
     );
     assert_eq!(chunks[0].at, Duration::from_secs(2));
-    let frame = Duration::from_secs_f64(FRAME as f64 / 16_000.0);
+    let frame = speech_duration(FRAME);
     assert!(chunks.windows(2).all(|w| w[1].at - w[0].at == frame));
 }
 
@@ -1256,7 +1256,7 @@ fn a_broken_enhancer_is_reported_once_and_the_audio_goes_on() {
     );
     assert_eq!(
         chunks.last().unwrap().at,
-        Duration::from_secs_f64(2.0 + 4_900.0 / 16_000.0)
+        Duration::from_secs(2) + speech_duration(4_900)
     );
     let (seen, chunks) = run_audio(Box::new(EnhanceNode::new(enhancer(false, 0))), &audio);
     assert_eq!(seen, ["enhance"]);
@@ -1363,7 +1363,7 @@ impl ToneSttSession {
             text: words.join(" "),
             language: None,
             start: Duration::ZERO,
-            end: Duration::from_secs_f64(self.heard as f64 / RATE as f64),
+            end: speech_duration(self.heard),
             is_final,
         }));
     }

@@ -78,6 +78,13 @@ impl AudioFormat {
         sample_rate: 16_000,
         channels: 1,
     };
+
+    /// How long `samples`, interleaved over all channels, last.
+    pub fn duration(&self, samples: usize) -> Duration {
+        Duration::from_secs_f64(
+            samples as f64 / f64::from(self.channels) / f64::from(self.sample_rate),
+        )
+    }
 }
 
 /// Samples in one second of `AudioFormat::SPEECH`.
@@ -85,7 +92,17 @@ pub const SPEECH_RATE: usize = AudioFormat::SPEECH.sample_rate as usize;
 
 /// How long `samples` of `AudioFormat::SPEECH` last.
 pub fn speech_duration(samples: usize) -> Duration {
-    Duration::from_secs_f64(samples as f64 / SPEECH_RATE as f64)
+    AudioFormat::SPEECH.duration(samples)
+}
+
+/// Samples of `AudioFormat::SPEECH` in `duration`, rounded down.
+pub const fn speech_samples(duration: Duration) -> usize {
+    let samples = duration.as_nanos() * SPEECH_RATE as u128 / 1_000_000_000;
+    if samples > usize::MAX as u128 {
+        usize::MAX
+    } else {
+        samples as usize
+    }
 }
 
 /// Interleaved PCM. Used for captured audio and, with `segment` set, for synthesized speech.
@@ -99,6 +116,18 @@ pub struct AudioChunk {
     /// Chance this chunk is speech, from 0 to 1. The voice stage sends one `voice::FRAME` per
     /// chunk with it set; before that stage it is `None`.
     pub speech: Option<f32>,
+}
+
+impl AudioChunk {
+    /// Where this chunk's last sample ends, from the start of the session.
+    pub fn end(&self) -> Duration {
+        self.at + self.format.duration(self.samples.len())
+    }
+
+    /// Exact digital silence: every sample is zero, as a muted or idle source sends.
+    pub fn is_silence(&self) -> bool {
+        self.samples.iter().all(|s| *s == 0.0)
+    }
 }
 
 /// Identity and timing shared by everything derived from one stretch of speech.

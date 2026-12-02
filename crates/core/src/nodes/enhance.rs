@@ -35,18 +35,15 @@ impl EnhanceNode {
         if samples.is_empty() {
             return Ok(());
         }
-        let format = self.enhancer.format();
-        let at = self.at.unwrap_or_default();
-        self.at = Some(
-            at + Duration::from_secs_f64(samples.len() as f64 / f64::from(format.sample_rate)),
-        );
-        started(&self.out)?.emit(Packet::Audio(Arc::new(AudioChunk {
-            format,
+        let chunk = AudioChunk {
+            format: self.enhancer.format(),
             samples,
-            at,
+            at: self.at.unwrap_or_default(),
             segment: None,
             speech: None,
-        })));
+        };
+        self.at = Some(chunk.end());
+        started(&self.out)?.emit(Packet::Audio(Arc::new(chunk)));
         Ok(())
     }
 

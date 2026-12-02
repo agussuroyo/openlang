@@ -77,10 +77,6 @@ impl MonoResampler {
             .map(move |f| f.iter().zip(weights).map(|(s, w)| s * w).sum::<f32>())
     }
 
-    fn seconds(samples: usize, rate: u32) -> Duration {
-        Duration::from_secs_f64(samples as f64 / f64::from(rate))
-    }
-
     fn convert(&mut self, flush: bool) -> Result<Vec<f32>> {
         let Some(fft) = &mut self.fft else {
             return Ok(std::mem::take(&mut self.pending));
@@ -119,15 +115,15 @@ impl MonoResampler {
         if samples.is_empty() {
             return None;
         }
-        let at = self.next_at.unwrap_or_default();
-        self.next_at = Some(at + Self::seconds(samples.len(), self.output.sample_rate));
-        Some(AudioChunk {
+        let chunk = AudioChunk {
             format: self.output,
             samples,
-            at,
+            at: self.next_at.unwrap_or_default(),
             segment: None,
             speech: None,
-        })
+        };
+        self.next_at = Some(chunk.end());
+        Some(chunk)
     }
 }
 
@@ -154,9 +150,14 @@ impl AudioTransform for MonoResampler {
                 )
             };
         }
+        // What waits is already mixed to mono.
+        let pending = AudioFormat {
+            sample_rate: self.input_rate,
+            channels: 1,
+        };
         let expected = self
             .next_at
-            .map(|at| at + Self::seconds(self.pending.len(), self.input_rate));
+            .map(|at| at + pending.duration(self.pending.len()));
         let mut flushed = None;
         if expected.is_some_and(|e| chunk.at > e + GAP) {
             // What is waiting keeps its own times; this chunk waits for the next call.
@@ -183,6 +184,7 @@ impl AudioTransform for MonoResampler {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use openlang_core::{domain::SPEECH_RATE, voice::level};
 
     fn tone(rate: u32, channels: u16, hz: f64) -> AudioChunk {
         let samples = (0..rate)
@@ -212,10 +214,6 @@ mod tests {
         first
     }
 
-    fn rms(s: &[f32]) -> f32 {
-        (s.iter().map(|x| x * x).sum::<f32>() / s.len() as f32).sqrt()
-    }
-
     #[test]
     fn keeps_speech_and_length_at_common_rates() {
         for (rate, channels) in [(48_000, 2), (44_100, 2), (24_000, 1), (16_000, 1)] {
@@ -223,15 +221,15 @@ mod tests {
             assert_eq!(out.format, AudioFormat::SPEECH);
             assert_eq!(out.at, Duration::from_secs(5));
             assert!(
-                (out.samples.len() as i64 - 16_000).abs() < 1_200,
+                (out.samples.len() as i64 - SPEECH_RATE as i64).abs() < 1_200,
                 "{rate}: {}",
                 out.samples.len()
             );
             let middle = &out.samples[4_000..12_000];
             assert!(
-                (rms(middle) - 0.707).abs() < 0.02,
+                (level(middle) - 0.707).abs() < 0.02,
                 "{rate}: {}",
-                rms(middle)
+                level(middle)
             );
         }
     }
@@ -243,7 +241,7 @@ mod tests {
             frame[1..].fill(0.0);
         }
         let out = convert(&chunk);
-        assert!((rms(&out.samples[4_000..12_000]) - 0.707).abs() < 0.02);
+        assert!((level(&out.samples[4_000..12_000]) - 0.707).abs() < 0.02);
     }
 
     #[test]
@@ -263,8 +261,7 @@ mod tests {
         let mut late = first.clone();
         late.at = Duration::from_secs(8);
         let tail = t.process(&late).unwrap().unwrap();
-        let seconds = |n: usize| Duration::from_secs_f64(n as f64 / 16_000.0);
-        assert_eq!(tail.at, out.at + seconds(out.samples.len()));
+        assert_eq!(tail.at, out.end());
         let next = t.flush().unwrap().unwrap();
         assert_eq!(next.at, Duration::from_secs(8));
 
@@ -274,12 +271,12 @@ mod tests {
         let mut on_time = tone(16_000, 1, 440.0);
         on_time.at = Duration::from_millis(6_050);
         let next = t.process(&on_time).unwrap().unwrap();
-        assert_eq!(next.at, out.at + seconds(out.samples.len()));
+        assert_eq!(next.at, out.end());
     }
 
     #[test]
     fn removes_what_would_alias() {
         let out = convert(&tone(48_000, 1, 15_000.0));
-        assert!(rms(&out.samples[4_000..12_000]) < 0.01);
+        assert!(level(&out.samples[4_000..12_000]) < 0.01);
     }
 }

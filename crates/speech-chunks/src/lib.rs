@@ -10,7 +10,7 @@ use std::{
 
 use openlang_core::{
     Error, Result,
-    domain::{AudioChunk, SPEECH_RATE, Speaker, speech_duration},
+    domain::{AudioChunk, Speaker, speech_duration, speech_samples},
     ports::{SttOutput, SttSession, SttUpdate},
     voice::{FRAME, Framer, Heard as Voiced, Speaking, level},
 };
@@ -26,23 +26,24 @@ pub trait Recognizer: Send + 'static {
     fn recognize(&mut self, samples: &[f32], is_final: bool) -> Result<Heard>;
 }
 
-/// Frames covering `ms` milliseconds, rounded up.
-const fn frames(ms: usize) -> usize {
-    (ms * SPEECH_RATE / 1000).div_ceil(FRAME)
+/// Samples in `ms` milliseconds. Every length here is in samples.
+const fn ms(ms: u64) -> usize {
+    speech_samples(Duration::from_millis(ms))
 }
 
-const PRE_ROLL: usize = SPEECH_RATE * 3 / 10;
+/// Sound kept from before speech is heard: every utterance starts this much before its voice.
+pub const PRE_ROLL: usize = ms(300);
 /// A pause this long ends an utterance.
-const PAUSE: usize = frames(600);
+const PAUSE: usize = ms(600);
 /// Once someone has talked this long, a shorter pause ends the utterance too: turns in a
 /// conversation are farther apart than the pauses inside one speaker's sentences.
-const TALKING: usize = SPEECH_RATE * 3 / 2;
-const TURN_PAUSE: usize = frames(300);
-const MIN_SPEECH: usize = frames(160);
-const LONGEST: usize = SPEECH_RATE * 12;
+const TALKING: usize = ms(1500);
+const TURN_PAUSE: usize = ms(300);
+const MIN_SPEECH: usize = ms(160);
+const LONGEST: usize = ms(12_000);
 /// A long utterance is cut at the least speech-like frame of its last stretch, so words stay
 /// whole.
-const LOOK_BACK: usize = frames(1500);
+const LOOK_BACK: usize = ms(1500);
 
 /// Samples that end at `end` samples into the stream.
 #[derive(Debug, PartialEq)]
@@ -72,7 +73,9 @@ struct Cutter {
     speech: Vec<f32>,
     /// The frames `speech` is made of.
     frames: Vec<Frame>,
+    /// Samples since speech was last heard.
     quiet: usize,
+    /// Samples of speech in `speech`.
     voiced: usize,
     partial_every: Option<usize>,
     /// Samples since the last partial; `None` before the utterance's first, which is asked as
@@ -95,7 +98,7 @@ impl Cutter {
             frames: Vec::new(),
             quiet: 0,
             voiced: 0,
-            partial_every: partial_every.map(|d| (d.as_secs_f64() * SPEECH_RATE as f64) as usize),
+            partial_every: partial_every.map(speech_samples),
             since_partial: None,
             position: 0,
             speaker: None,
@@ -204,8 +207,12 @@ impl Cutter {
         if let Some(since) = &mut self.since_partial {
             *since += samples.len();
         }
-        self.voiced += usize::from(speaking);
-        self.quiet = if speaking { 0 } else { self.quiet + 1 };
+        if speaking {
+            self.voiced += samples.len();
+            self.quiet = 0;
+        } else {
+            self.quiet += samples.len();
+        }
         let pause = if self.speech.len() >= TALKING {
             TURN_PAUSE
         } else {
@@ -253,7 +260,7 @@ impl Cutter {
     /// what follows starts the next one.
     fn cut_long(&mut self) -> Option<Cut> {
         let count = self.frames.len();
-        let quietest = (count.saturating_sub(LOOK_BACK)..count)
+        let quietest = (count.saturating_sub(LOOK_BACK.div_ceil(FRAME))..count)
             .min_by(|&a, &b| {
                 let (a, b) = (&self.frames[a], &self.frames[b]);
                 a.chance
@@ -269,9 +276,13 @@ impl Cutter {
         let rest_frames = self.frames.split_off(last + 1);
         let rest_len: usize = rest_frames.iter().map(|f| f.len).sum();
         let rest = self.speech.split_off(self.speech.len() - rest_len);
-        let rest_voiced = rest_frames.iter().filter(|f| f.speaking).count();
+        let rest_voiced = rest_frames
+            .iter()
+            .filter(|f| f.speaking)
+            .map(|f| f.len)
+            .sum();
         let end = self.position - rest_len;
-        let quiet = self.quiet.min(rest_frames.len());
+        let quiet = self.quiet.min(rest_len);
         self.voiced = self.voiced.saturating_sub(rest_voiced);
         let mut cut = self.finish();
         if let Some(cut) = &mut cut {
@@ -344,7 +355,7 @@ fn merge(finals: Vec<Cut>) -> Vec<Job> {
         let speaker = cut.speaker;
         match jobs.last_mut() {
             Some((said_by, job)) if *said_by == speaker => {
-                job.samples.extend(std::iter::repeat_n(0.0, PAUSE * FRAME));
+                job.samples.extend(std::iter::repeat_n(0.0, PAUSE));
                 job.samples.extend(cut.samples);
                 job.end = cut.end;
             }
@@ -413,8 +424,7 @@ impl SttSession for ChunkedSession {
     }
 
     fn talker(&mut self, at: Duration, speaker: Speaker) {
-        let at = (at.as_secs_f64() * SPEECH_RATE as f64) as usize;
-        if let Some(cut) = self.cutter.talker(at, speaker) {
+        if let Some(cut) = self.cutter.talker(speech_samples(at), speaker) {
             // A stopped recognizer is reported by the next push.
             let _ = self.send(cut);
         }
@@ -437,7 +447,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use super::*;
-    use openlang_core::domain::AudioFormat;
+    use openlang_core::domain::{AudioFormat, SPEECH_RATE};
 
     fn voice(ms: usize) -> Vec<f32> {
         (0..SPEECH_RATE * ms / 1000)
@@ -538,7 +548,7 @@ mod tests {
         assert_eq!(finals(&cuts), 2);
         for cut in &cuts {
             assert!(cut.samples.len() <= LONGEST);
-            assert!(cut.samples.len() > LONGEST - LOOK_BACK * FRAME);
+            assert!(cut.samples.len() > LONGEST - LOOK_BACK.next_multiple_of(FRAME));
             let last = &cut.samples[cut.samples.len() - FRAME..];
             assert!(level(last) < 0.004, "cut inside a word");
         }
@@ -667,12 +677,8 @@ mod tests {
         };
         assert_eq!(job.start, 0);
         assert_eq!(job.end, 1000);
-        assert_eq!(job.samples.len(), 200 + PAUSE * FRAME);
-        assert!(
-            job.samples[100..100 + PAUSE * FRAME]
-                .iter()
-                .all(|s| *s == 0.0)
-        );
+        assert_eq!(job.samples.len(), 200 + PAUSE);
+        assert!(job.samples[100..100 + PAUSE].iter().all(|s| *s == 0.0));
         assert_eq!(merge(vec![]), []);
     }
 

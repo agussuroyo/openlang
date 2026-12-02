@@ -95,7 +95,9 @@ fn hear(stt: &dyn SpeechToText, job: &Job) -> Vec<SttUpdate> {
     let mut s = stt
         .open(job, Arc::new(move |u| log.lock().unwrap().push(u.unwrap())))
         .unwrap();
-    let samples = (0..16_000).map(|i| (i as f32 * 0.2).sin() * 0.3).collect();
+    let samples = (0..SPEECH_RATE)
+        .map(|i| (i as f32 * 0.2).sin() * 0.3)
+        .collect();
     s.push(&AudioChunk {
         format: AudioFormat::SPEECH,
         samples,

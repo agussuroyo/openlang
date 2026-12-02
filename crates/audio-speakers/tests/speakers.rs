@@ -103,7 +103,7 @@ fn fixture() -> &'static Fixture {
 }
 
 fn seconds(samples: usize) -> f64 {
-    samples as f64 / RATE as f64
+    openlang_core::domain::speech_duration(samples).as_secs_f64()
 }
 
 fn report(what: &str, started: Instant, audio: usize) {
