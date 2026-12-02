@@ -252,6 +252,7 @@ impl Engine {
         for needed in needs.iter().filter(|n| n.need != Need::Later) {
             match self.prepare(needed.provider.clone(), &needed.job, halt) {
                 Err(error @ (Error::Paused(_) | Error::Cancelled(_))) => return Err(error),
+                // The stage that uses it reports it when it fails to open, then runs without it.
                 Err(_) if needed.need == Need::Optional => {}
                 prepared => prepared?,
             }

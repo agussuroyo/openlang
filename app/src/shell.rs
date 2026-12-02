@@ -12,6 +12,7 @@ use crate::{
     history::{Entry, Saved},
     hotkey,
     settings::{Changes, Settings},
+    unattended,
     windows::{self, Floating, HISTORY},
 };
 
@@ -19,11 +20,12 @@ pub struct Desktop(pub AppHandle);
 
 impl Shell for Desktop {
     fn status(&self, status: &Status) {
-        let _ = events::STATUS.emit(&self.0, status);
+        unattended::report("status", events::STATUS.emit(&self.0, status));
     }
 
     fn download(&self, download: &Option<Download>) {
-        let _ = events::DOWNLOAD.emit_to(&self.0, Floating::Island.label(), download);
+        let sent = events::DOWNLOAD.emit_to(&self.0, Floating::Island.label(), download);
+        unattended::report("download", sent);
     }
 
     /// Words go to the caption, the rest to the island.
@@ -43,7 +45,8 @@ impl Shell for Desktop {
             session: file.to_string(),
             line: line.clone(),
         };
-        let _ = events::HISTORY_LINE.emit_to(&self.0, HISTORY.label, &saved);
+        let sent = events::HISTORY_LINE.emit_to(&self.0, HISTORY.label, &saved);
+        unattended::report("history line", sent);
     }
 
     fn replace_hotkey(&self, old: &str, new: &str) -> Result<()> {
@@ -51,7 +54,7 @@ impl Shell for Desktop {
     }
 
     fn settings_saved(&self, settings: &Settings) {
-        let _ = events::SETTINGS.emit(&self.0, settings);
+        unattended::report("settings", events::SETTINGS.emit(&self.0, settings));
     }
 
     fn settings_changed(&self, settings: &Settings, changes: Changes) {

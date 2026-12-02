@@ -6,6 +6,8 @@ use openlang_core::{Error, Result};
 use tauri::{AppHandle, Manager, menu::MenuItem};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Modifiers, Shortcut};
 
+use crate::unattended;
+
 /// Taken by nothing on macOS, Windows, GNOME, KDE, XFCE or Cinnamon. Ctrl+Alt+L locks the
 /// screen on several Linux desktops and is AltGr+L (a letter) on Windows, Alt+Shift switches
 /// the keyboard layout, Ctrl+Shift+letter belongs to apps, and Option+Shift+letter types on Mac.
@@ -35,18 +37,18 @@ pub fn replace(app: &AppHandle, old: Option<&str>, new: &str) -> Result<()> {
         .and_then(|o| parse(o).ok())
         .filter(|o| keys.is_registered(*o));
     if let Some(o) = old {
-        let _ = keys.unregister(o);
+        unattended::report("old shortcut", keys.unregister(o));
     }
     if let Err(e) = keys.register(wanted) {
         if let Some(o) = old {
-            let _ = keys.register(o);
+            unattended::report("old shortcut", keys.register(o));
         }
         return Err(Error::Config(format!(
             "{new} could not be used, another app may own it: {e}"
         )));
     }
     if let Some(entry) = app.try_state::<TrayEntry>() {
-        let _ = entry.0.set_accelerator(Some(new));
+        unattended::report("tray shortcut", entry.0.set_accelerator(Some(new)));
     }
     Ok(())
 }

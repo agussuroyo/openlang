@@ -14,6 +14,7 @@ use crate::{
     lock::lock,
     placement::{self, Edge, Monitor, Place, Rect},
     settings::Settings,
+    unattended,
 };
 
 /// The caption's size before people resize it, in points: the twin of its width and height in
@@ -99,6 +100,8 @@ fn monitors(app: &AppHandle) -> Vec<Monitor> {
         .flatten()
         .and_then(|m| m.name().cloned());
     let mut all: Vec<Monitor> = Vec::new();
+    // An error reads as no display, as while every display sleeps: nothing is placed until the
+    // next look.
     for m in app.available_monitors().unwrap_or_default() {
         let (area, scale) = (m.work_area(), m.scale_factor());
         let per = scale / units(scale);
@@ -146,16 +149,17 @@ fn rect(w: &WebviewWindow) -> Option<Rect> {
 }
 
 fn put(w: &WebviewWindow, r: Rect) {
-    let _ = if IN_PIXELS {
+    let sized = if IN_PIXELS {
         w.set_size(PhysicalSize::new(r.w.round() as u32, r.h.round() as u32))
     } else {
         w.set_size(LogicalSize::new(r.w, r.h))
     };
+    unattended::report("window size", sized);
     move_to(w, r);
 }
 
 fn move_to(w: &WebviewWindow, r: Rect) {
-    let _ = if IN_PIXELS {
+    let moved = if IN_PIXELS {
         w.set_position(PhysicalPosition::new(
             r.x.round() as i32,
             r.y.round() as i32,
@@ -163,6 +167,7 @@ fn move_to(w: &WebviewWindow, r: Rect) {
     } else {
         w.set_position(LogicalPosition::new(r.x, r.y))
     };
+    unattended::report("window place", moved);
 }
 
 pub fn arrange(app: &AppHandle, s: &Settings) {
@@ -174,7 +179,7 @@ pub fn arrange(app: &AppHandle, s: &Settings) {
         .caption_place
         .resolve(Floating::Caption.size(app, s), &screens);
     if let (Some(w), Some(r)) = (Floating::Caption.window(app), caption) {
-        let _ = w.set_ignore_cursor_events(s.click_through);
+        unattended::report("click through", w.set_ignore_cursor_events(s.click_through));
         put(&w, r);
     }
     if let (Some(w), Some(mut r)) = (
@@ -187,7 +192,8 @@ pub fn arrange(app: &AppHandle, s: &Settings) {
         }
         put(&w, r);
         let (h, v) = s.island_place.edges();
-        let _ = events::EDGES.emit_to(app, Floating::Island.label(), &(h, v));
+        let sent = events::EDGES.emit_to(app, Floating::Island.label(), &(h, v));
+        unattended::report("edges", sent);
     }
 }
 
@@ -217,7 +223,7 @@ pub fn resize_island(app: AppHandle, engine: State<'_, Shared>, width: f64, heig
 #[tauri::command]
 pub fn set_visible(app: AppHandle, window: Floating, visible: bool) {
     if let Some(w) = window.window(&app) {
-        let _ = if visible { w.show() } else { w.hide() };
+        unattended::report("window shown", if visible { w.show() } else { w.hide() });
     }
 }
 
@@ -265,8 +271,10 @@ pub fn fit_caption(app: &AppHandle, height: f64) {
         .and_then(|w| w.min_width)
         .unwrap_or_default();
     if let Some(w) = Floating::Caption.window(app) {
-        let _ = w.set_min_size(Some(LogicalSize::new(min_width, height)));
-        let _ = w.set_max_size(Some(LogicalSize::new(f64::from(u16::MAX), height)));
+        let least = w.set_min_size(Some(LogicalSize::new(min_width, height)));
+        unattended::report("caption height", least);
+        let most = w.set_max_size(Some(LogicalSize::new(f64::from(u16::MAX), height)));
+        unattended::report("caption height", most);
     }
 }
 
@@ -291,7 +299,7 @@ pub fn backdrop(app: &AppHandle, on: bool) {
             .radius(BACKDROP_RADIUS)
             .build()
     });
-    let _ = w.set_effects(effects);
+    unattended::report("backdrop", w.set_effects(effects));
 }
 
 /// The caption's width in points.
@@ -402,7 +410,8 @@ fn blend_title_bar(builder: Builder) -> Builder {
 /// Shows or removes the sample caption that lets people see where subtitles will be.
 #[tauri::command]
 pub fn preview(app: AppHandle, on: bool) {
-    let _ = events::PREVIEW.emit_to(&app, Floating::Caption.label(), &on);
+    let sent = events::PREVIEW.emit_to(&app, Floating::Caption.label(), &on);
+    unattended::report("preview", sent);
 }
 
 /// Keeps the floating windows above other apps, including their full-screen spaces.

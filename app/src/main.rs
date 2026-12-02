@@ -14,6 +14,7 @@ mod modules;
 mod placement;
 mod settings;
 mod shell;
+mod unattended;
 mod windows;
 
 use std::{
