@@ -511,9 +511,6 @@ mod tests {
         fn descriptor(&self) -> &Descriptor {
             unimplemented!()
         }
-        fn location(&self, _: &Options) -> Location {
-            Location::OnDevice
-        }
     }
     impl Translator for Counting {
         fn open(&self, _: &Job) -> Result<Box<dyn TranslatorSession>> {
@@ -550,9 +547,6 @@ mod tests {
     impl Provider for Panicking {
         fn descriptor(&self) -> &Descriptor {
             unimplemented!()
-        }
-        fn location(&self, _: &Options) -> Location {
-            Location::OnDevice
         }
     }
     impl Translator for Panicking {

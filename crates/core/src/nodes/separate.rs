@@ -1211,9 +1211,6 @@ mod tests {
         fn descriptor(&self) -> &Descriptor {
             unimplemented!()
         }
-        fn location(&self, _: &Options) -> Location {
-            Location::OnDevice
-        }
     }
     impl VoiceSeparator for Slow {
         fn open(&self, _: &[f32]) -> Result<Box<dyn SeparatorSession>> {
@@ -1433,9 +1430,6 @@ mod tests {
         fn descriptor(&self) -> &Descriptor {
             unimplemented!()
         }
-        fn location(&self, _: &Options) -> Location {
-            Location::OnDevice
-        }
     }
     impl VoiceSeparator for Paced {
         fn open(&self, _: &[f32]) -> Result<Box<dyn SeparatorSession>> {
@@ -1491,9 +1485,6 @@ mod tests {
         fn descriptor(&self) -> &Descriptor {
             unimplemented!()
         }
-        fn location(&self, _: &Options) -> Location {
-            Location::OnDevice
-        }
     }
     impl VoiceSeparator for Broken {
         fn open(&self, _: &[f32]) -> Result<Box<dyn SeparatorSession>> {
@@ -1523,9 +1514,6 @@ mod tests {
     impl Provider for Unopened {
         fn descriptor(&self) -> &Descriptor {
             unimplemented!()
-        }
-        fn location(&self, _: &Options) -> Location {
-            Location::OnDevice
         }
     }
     impl VoiceSeparator for Unopened {
@@ -1659,9 +1647,6 @@ mod tests {
     impl Provider for Counted {
         fn descriptor(&self) -> &Descriptor {
             unimplemented!()
-        }
-        fn location(&self, _: &Options) -> Location {
-            Location::OnDevice
         }
     }
     impl VoiceSeparator for Counted {

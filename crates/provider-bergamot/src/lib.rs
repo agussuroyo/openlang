@@ -267,9 +267,6 @@ impl Provider for Bergamot {
     fn descriptor(&self) -> &Descriptor {
         &self.descriptor
     }
-    fn location(&self, _: &Options) -> Location {
-        Location::OnDevice
-    }
     /// Languages it translates into.
     fn languages(&self) -> Languages {
         let mut tags: Vec<String> = catalog::ALL

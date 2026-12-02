@@ -129,9 +129,6 @@ impl<K: Kind> Provider for Module<K> {
     fn descriptor(&self) -> &Descriptor {
         &self.descriptor
     }
-    fn location(&self, _: &Options) -> Location {
-        Location::OnDevice
-    }
     fn readiness(&self, _: &Job) -> Readiness {
         self.files().readiness()
     }

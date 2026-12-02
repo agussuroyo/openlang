@@ -37,9 +37,6 @@ impl Provider for Silero {
     fn descriptor(&self) -> &Descriptor {
         &self.descriptor
     }
-    fn location(&self, _: &Options) -> Location {
-        Location::OnDevice
-    }
     fn readiness(&self, _: &Job) -> Readiness {
         SILERO.files(&self.models).readiness()
     }

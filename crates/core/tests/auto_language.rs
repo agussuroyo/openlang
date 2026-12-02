@@ -32,9 +32,6 @@ macro_rules! provider {
             fn descriptor(&self) -> &Descriptor {
                 &self.descriptor
             }
-            fn location(&self, _: &Options) -> Location {
-                Location::OnDevice
-            }
             fn languages(&self) -> Languages {
                 Languages {
                     tags: vec!["en-US".into(), "id-ID".into()],
@@ -58,9 +55,6 @@ struct Stt {
 impl Provider for Stt {
     fn descriptor(&self) -> &Descriptor {
         &self.descriptor
-    }
-    fn location(&self, _: &Options) -> Location {
-        Location::OnDevice
     }
     fn languages(&self) -> Languages {
         Languages {

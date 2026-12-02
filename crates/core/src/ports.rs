@@ -102,8 +102,11 @@ pub struct Languages {
 
 pub trait Provider: Send + Sync {
     fn descriptor(&self) -> &Descriptor;
-    /// Depends on the options: the same client may talk to localhost or to a cloud.
-    fn location(&self, options: &Options) -> Location;
+    /// Depends on the options: the same client may talk to localhost or to a cloud. A provider
+    /// that sends anything off this computer says so here, or consent is never asked.
+    fn location(&self, _options: &Options) -> Location {
+        Location::OnDevice
+    }
     /// None for a stage that does not work on words.
     fn languages(&self) -> Languages {
         Languages::default()

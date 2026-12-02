@@ -47,9 +47,6 @@ impl Provider for AppleSpeech {
     fn descriptor(&self) -> &Descriptor {
         &self.0
     }
-    fn location(&self, _: &Options) -> Location {
-        Location::OnDevice
-    }
     fn languages(&self) -> Languages {
         Languages {
             tags: speech::languages(),
@@ -168,9 +165,6 @@ impl Offers {
 impl Provider for AppleTranslator {
     fn descriptor(&self) -> &Descriptor {
         &self.descriptor
-    }
-    fn location(&self, _: &Options) -> Location {
-        Location::OnDevice
     }
     fn languages(&self) -> Languages {
         Languages {

@@ -10,6 +10,8 @@ use crate::{
 };
 
 /// Everything that was plugged in. An adapter crate adds itself with one `register` function.
+/// A list holds every module of its kind; an `Option` holds one, and a later `register`
+/// replaces it.
 #[derive(Default)]
 pub struct Registry {
     pub sources: Vec<Arc<dyn AudioSource>>,

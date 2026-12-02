@@ -632,9 +632,6 @@ mod tests {
         fn descriptor(&self) -> &Descriptor {
             unimplemented!()
         }
-        fn location(&self, _: &Options) -> Location {
-            Location::OnDevice
-        }
     }
     impl OverlapDetector for Models {
         fn open(&self) -> Result<Box<dyn OverlapSession>> {

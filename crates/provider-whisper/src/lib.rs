@@ -69,9 +69,6 @@ impl Provider for Whisper {
     fn descriptor(&self) -> &Descriptor {
         &self.descriptor
     }
-    fn location(&self, _: &Options) -> Location {
-        Location::OnDevice
-    }
     fn languages(&self) -> Languages {
         Languages {
             tags: language_ids()
