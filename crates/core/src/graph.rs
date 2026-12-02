@@ -454,3 +454,147 @@ impl Drop for Graph {
         self.close();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+
+    use super::*;
+    use crate::domain::{AudioChunk, AudioFormat};
+
+    /// A node that does what its fields say.
+    struct Fake {
+        name: &'static str,
+        accepts: &'static [PacketKind],
+        emits: &'static [PacketKind],
+        starts: bool,
+        handle: fn(),
+        finish: Box<dyn FnMut() + Send>,
+    }
+
+    impl Fake {
+        fn new(name: &'static str, accepts: &'static [PacketKind]) -> Self {
+            Self {
+                name,
+                accepts,
+                emits: &[],
+                starts: true,
+                handle: || {},
+                finish: Box::new(|| {}),
+            }
+        }
+    }
+
+    impl Node for Fake {
+        fn name(&self) -> String {
+            self.name.into()
+        }
+        fn accepts(&self) -> &'static [PacketKind] {
+            self.accepts
+        }
+        fn emits(&self) -> &'static [PacketKind] {
+            self.emits
+        }
+        fn start(&mut self, _: Emitter) -> Result<()> {
+            if !self.starts {
+                return Err(Error::Config("refused".into()));
+            }
+            Ok(())
+        }
+        fn handle(&mut self, _: Packet) -> Result<()> {
+            (self.handle)();
+            Ok(())
+        }
+        fn finish(&mut self) -> Result<()> {
+            (self.finish)();
+            Ok(())
+        }
+    }
+
+    fn audio() -> Packet {
+        Packet::Audio(Arc::new(AudioChunk {
+            format: AudioFormat::SPEECH,
+            samples: vec![],
+            at: Duration::ZERO,
+            speech: None,
+        }))
+    }
+
+    #[test]
+    fn incompatible_nodes_are_rejected() {
+        // Turns translations into audio, as speech synthesis would.
+        let voice = || Fake {
+            emits: &[PacketKind::Audio],
+            ..Fake::new("voice", &[PacketKind::Translation])
+        };
+        let mut g = GraphBuilder::default();
+        let root = g.root(Box::new(voice())).unwrap();
+        let err = g.add_from(Box::new(voice()), &[root.into()]);
+        assert!(matches!(err, Err(Error::Graph(_))));
+        let speaker = Fake::new("speaker", &[PacketKind::Audio]);
+        g.add_from(Box::new(speaker), &[root.into()]).unwrap();
+    }
+
+    #[test]
+    fn a_panicking_node_is_reported_and_contained() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        let mut g = GraphBuilder::default();
+        let panics = Fake {
+            handle: || panic!("boom"),
+            ..Fake::new("panics", &[PacketKind::Audio])
+        };
+        g.root(Box::new(panics)).unwrap();
+        let graph = g
+            .start(Arc::new(move |body| {
+                if let EventBody::Failed { node, .. } = body {
+                    lock(&log).push(node);
+                }
+            }))
+            .unwrap();
+        for _ in 0..300 {
+            graph.input().emit(audio());
+        }
+        drop(graph);
+        assert_eq!(*lock(&seen), ["panics"]);
+    }
+
+    #[test]
+    fn a_stuck_provider_cannot_block_stop() {
+        let mut g = GraphBuilder::default();
+        let stuck = Fake {
+            finish: Box::new(|| std::thread::sleep(Duration::from_secs(600))),
+            ..Fake::new("stuck", &[PacketKind::Audio])
+        };
+        g.root(Box::new(stuck)).unwrap();
+        let graph = g.start(Arc::new(|_| {})).unwrap();
+        let t = Instant::now();
+        assert_eq!(
+            graph.finish_by(Instant::now() + Duration::from_millis(20)),
+            ["stuck"]
+        );
+        // Guards against a hang: waiting for the node would take ten minutes.
+        assert!(t.elapsed() < Duration::from_secs(60));
+    }
+
+    #[test]
+    fn nodes_started_before_one_that_fails_to_start_are_finished() {
+        let (tx, finished) = mpsc::channel();
+        let mut g = GraphBuilder::default();
+        let tells_finish = Fake {
+            emits: &[PacketKind::Audio],
+            finish: Box::new(move || {
+                let _ = tx.send(());
+            }),
+            ..Fake::new("tells finish", &[PacketKind::Audio])
+        };
+        let root = g.root(Box::new(tells_finish)).unwrap();
+        let refuses = Fake {
+            starts: false,
+            ..Fake::new("refuses", &[PacketKind::Audio])
+        };
+        g.add_from(Box::new(refuses), &[root.into()]).unwrap();
+        assert!(g.start(Arc::new(|_| {})).is_err());
+        finished.recv_timeout(Duration::from_secs(10)).unwrap();
+    }
+}

@@ -16,6 +16,8 @@ pub mod registry;
 pub mod session;
 mod speakers;
 mod sync;
+#[cfg(test)]
+mod testing;
 mod timeline;
 pub mod utterance;
 pub mod voice;

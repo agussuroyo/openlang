@@ -4,7 +4,7 @@ use std::{
     sync::{
         Arc, Condvar, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering::Relaxed},
-        mpsc::{Receiver, RecvTimeoutError, Sender, channel},
+        mpsc::RecvTimeoutError,
     },
     time::{Duration, Instant},
 };
@@ -13,6 +13,7 @@ use super::{Lane, not_started, started};
 use crate::{
     Error, Result,
     clauses::{Clauses, RECENT_SEGMENTS},
+    clock::{Clock, Feed, Inbox},
     domain::*,
     graph::{Emitter, Node, QueuePolicy},
     language::{UNDETERMINED, same_language, spaced},
@@ -230,7 +231,7 @@ const ENDED_KEPT: usize = RECENT_SEGMENTS;
 /// Translates unfinished speech on its own thread with its own translators, so a final never
 /// waits for a partial. A busy worker skips to the newest partial.
 struct PartialWorker {
-    jobs: Sender<Arc<Transcript>>,
+    jobs: Feed<Arc<Transcript>>,
     delivery: Arc<(Mutex<Delivery>, Condvar)>,
 }
 
@@ -241,14 +242,15 @@ struct Partials {
     separator: &'static str,
     interval: Duration,
     out: Emitter,
+    clock: Clock,
 }
 
 impl PartialWorker {
     fn start(partials: Partials) -> Self {
-        let (jobs, queue) = channel::<Arc<Transcript>>();
+        let (jobs, queue) = partials.clock.channel::<Arc<Transcript>>();
         let delivery = Arc::new((Mutex::new(Delivery::default()), Condvar::new()));
         let shared = delivery.clone();
-        std::thread::spawn(move || {
+        partials.clock.clone().spawn(move || {
             let out = partials.out.clone();
             let work = || translate_partials(partials, &queue, &shared);
             if catch_unwind(AssertUnwindSafe(work)).is_err() {
@@ -303,7 +305,7 @@ impl Drop for FinalUnderway<'_> {
 
 fn translate_partials(
     partials: Partials,
-    queue: &Receiver<Arc<Transcript>>,
+    queue: &Inbox<Arc<Transcript>>,
     delivery: &(Mutex<Delivery>, Condvar),
 ) {
     let Partials {
@@ -312,6 +314,7 @@ fn translate_partials(
         separator,
         interval,
         out,
+        clock,
     } = partials;
     chain.warm_up();
     let target = chain.target.clone();
@@ -319,17 +322,17 @@ fn translate_partials(
     // When the next partial may start, and the finals ended by the last one: a final since then
     // lets a new segment's first partial start at once.
     let mut next: Option<(Instant, usize)> = None;
-    while let Ok(mut t) = queue.recv() {
+    while let Some(mut t) = queue.recv() {
         // A newer partial replaces the one that waits.
-        while let Some(wait) = next.and_then(|(at, ended)| {
+        while let Some(at) = next.and_then(|(at, ended)| {
             let d = lock(state);
             let final_since = d.finals > 0 || d.ended_total != ended;
             if final_since || d.closed {
                 return None;
             }
-            at.checked_duration_since(Instant::now())
+            (at > clock.now()).then_some(at)
         }) {
-            match queue.recv_timeout(wait) {
+            match queue.recv_until(at) {
                 Ok(newer) => t = newer,
                 Err(RecvTimeoutError::Timeout) => break,
                 Err(RecvTimeoutError::Disconnected) => return,
@@ -339,11 +342,11 @@ fn translate_partials(
             .wait_while(lock(state), |d| d.finals > 0 && !d.closed)
             .unwrap_or_else(PoisonError::into_inner)
             .ended_total;
-        while let Ok(newer) = queue.try_recv() {
+        while let Ok(newer) = queue.recv_until(clock.now()) {
             t = newer;
         }
         next = Some((
-            Instant::now() + partial_interval(interval, chain.online()),
+            clock.now() + partial_interval(interval, chain.online()),
             began_after,
         ));
         // Not reported: the final retries and reports it.
@@ -386,6 +389,7 @@ pub struct TranslateNode {
     translated: VecDeque<(Arc<Transcript>, String)>,
     interval: Duration,
     out: Option<Emitter>,
+    clock: Clock,
 }
 
 impl TranslateNode {
@@ -395,6 +399,16 @@ impl TranslateNode {
         target: String,
         interval: Duration,
         lane: Lane,
+    ) -> Self {
+        Self::timed(providers, target, interval, lane, Clock::default())
+    }
+
+    fn timed(
+        providers: Vec<(Arc<dyn Translator>, Job)>,
+        target: String,
+        interval: Duration,
+        lane: Lane,
+        clock: Clock,
     ) -> Self {
         Self {
             lane,
@@ -406,6 +420,7 @@ impl TranslateNode {
             translated: VecDeque::new(),
             interval,
             out: None,
+            clock,
         }
     }
 
@@ -417,6 +432,7 @@ impl TranslateNode {
             separator: self.separator,
             interval: self.interval,
             out: started(&self.out)?.clone(),
+            clock: self.clock.clone(),
         };
         self.partials = Some(PartialWorker::start(partials));
         Ok(())
@@ -475,11 +491,11 @@ impl Node for TranslateNode {
         let underway = partials.final_started(t.segment.id);
         let target = self.finals.target.clone();
         let whole = self.last_call < FAST_CALL;
-        let (finals, last_call) = (&mut self.finals, &mut self.last_call);
+        let (finals, last_call, clock) = (&mut self.finals, &mut self.last_call, &self.clock);
         let mut translate = |text: &str| {
-            let began = Instant::now();
+            let began = clock.now();
             let translated = finals.translate(text, source(&t), Some(out));
-            *last_call = began.elapsed();
+            *last_call = clock.now() - began;
             translated
         };
         let translated = if whole {
@@ -511,151 +527,4 @@ impl Node for TranslateNode {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    const PLANNED: Duration = Duration::from_millis(250);
-
-    /// Counts its calls; answers with the text in capitals.
-    struct Counting(Arc<std::sync::atomic::AtomicUsize>);
-    impl Provider for Counting {
-        fn descriptor(&self) -> &Descriptor {
-            unimplemented!()
-        }
-    }
-    impl Translator for Counting {
-        fn open(&self, _: &Job) -> Result<Box<dyn TranslatorSession>> {
-            Ok(Box::new(Counting(self.0.clone())))
-        }
-    }
-    impl TranslatorSession for Counting {
-        fn translate(&mut self, text: &str, _: &str) -> Result<String> {
-            self.0.fetch_add(1, Relaxed);
-            Ok(text.to_uppercase())
-        }
-    }
-
-    struct Translations(Arc<Mutex<Vec<Translation>>>);
-    impl Node for Translations {
-        fn name(&self) -> String {
-            "translations".into()
-        }
-        fn accepts(&self) -> &'static [PacketKind] {
-            &[PacketKind::Translation]
-        }
-        fn emits(&self) -> &'static [PacketKind] {
-            &[]
-        }
-        fn handle(&mut self, packet: Packet) -> Result<()> {
-            if let Packet::Translation(t) = packet {
-                lock(&self.0).push((*t).clone());
-            }
-            Ok(())
-        }
-    }
-
-    struct Panicking;
-    impl Provider for Panicking {
-        fn descriptor(&self) -> &Descriptor {
-            unimplemented!()
-        }
-    }
-    impl Translator for Panicking {
-        fn open(&self, _: &Job) -> Result<Box<dyn TranslatorSession>> {
-            Ok(Box::new(Panicking))
-        }
-    }
-    impl TranslatorSession for Panicking {
-        fn translate(&mut self, _: &str, _: &str) -> Result<String> {
-            panic!("broken translator")
-        }
-    }
-
-    #[test]
-    fn a_panic_while_translating_a_partial_is_reported() {
-        let translator: Arc<dyn Translator> = Arc::new(Panicking);
-        let node = TranslateNode::new(
-            vec![(translator, Job::default())],
-            "id".into(),
-            PLANNED,
-            Lane::A,
-        );
-        let mut graph = crate::graph::GraphBuilder::default();
-        graph.root(Box::new(node)).unwrap();
-        let reports = Arc::new(Mutex::new(Vec::new()));
-        let log = reports.clone();
-        let graph = graph
-            .start(Arc::new(move |body| {
-                if let EventBody::Failed { node, error } = body {
-                    lock(&log).push((node, error));
-                }
-            }))
-            .unwrap();
-        let partial = Transcript {
-            segment: Segment {
-                id: SegmentId::new(),
-                revision: 0,
-                origin: Origin::System,
-                speaker: None,
-                start: Duration::ZERO,
-                end: Duration::from_secs(1),
-                is_final: false,
-            },
-            language: Some("en".into()),
-            text: "hello".into(),
-        };
-        graph.input().emit(Packet::Transcript(Arc::new(partial)));
-        let waited = Instant::now();
-        while lock(&reports).is_empty() && waited.elapsed() < Duration::from_secs(5) {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        drop(graph);
-        let error = Error::Graph("partial translation panicked".into());
-        assert_eq!(*lock(&reports), [("translate".to_owned(), error)]);
-    }
-
-    #[test]
-    fn a_final_told_again_with_its_speaker_is_not_translated_twice() {
-        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let translator: Arc<dyn Translator> = Arc::new(Counting(calls.clone()));
-        let node = TranslateNode::new(
-            vec![(translator, Job::default())],
-            "id".into(),
-            PLANNED,
-            Lane::A,
-        );
-        let mut graph = crate::graph::GraphBuilder::default();
-        let translate = graph.root(Box::new(node)).unwrap();
-        let sink = Translations(Arc::default());
-        let got = sink.0.clone();
-        graph
-            .add_from(Box::new(sink), &[translate.output(0)])
-            .unwrap();
-        let graph = graph.start(Arc::new(|_| {})).unwrap();
-        let first = Transcript {
-            segment: Segment {
-                id: SegmentId::new(),
-                revision: 0,
-                origin: Origin::System,
-                speaker: None,
-                start: Duration::ZERO,
-                end: Duration::from_secs(1),
-                is_final: true,
-            },
-            language: Some("en".into()),
-            text: "hello there".into(),
-        };
-        let mut again = first.clone();
-        again.segment.revision = 1;
-        again.segment.speaker = Some(Speaker::Person { number: 2 });
-        for t in [&first, &again] {
-            graph.input().emit(Packet::Transcript(Arc::new(t.clone())));
-        }
-        drop(graph);
-        let got = lock(&got);
-        assert_eq!(calls.load(Relaxed), 1);
-        assert_eq!(got.len(), 2, "{got:?}");
-        assert_eq!(got[1].text, "HELLO THERE");
-        assert_eq!(got[1].segment, again.segment);
-    }
-}
+mod tests;

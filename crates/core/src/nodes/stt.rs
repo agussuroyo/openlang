@@ -291,36 +291,136 @@ impl Node for SttNode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::{Driven, fake_provider, job};
 
-    fn update(text: &str, from: u64, to: u64) -> SttUpdate {
+    fn said(text: &str, is_final: bool, from: u64, to: u64) -> SttUpdate {
         SttUpdate {
             text: text.into(),
             language: None,
             start: Duration::from_secs(from),
             end: Duration::from_secs(to),
-            is_final: true,
+            is_final,
         }
     }
 
-    fn talks(from: u64, to: u64, number: u8) -> Arc<Talkers> {
-        Arc::new(Talkers {
+    /// Says the updates scripted for each push, or fails a push scripted as `None`; says
+    /// "hello world" as its final at the end.
+    #[derive(Clone)]
+    struct Scripted(Vec<Option<Vec<SttUpdate>>>);
+    fake_provider!(Scripted, "scripted");
+    impl SpeechToText for Scripted {
+        fn open(&self, _: &Job, out: SttOutput) -> Result<Box<dyn SttSession>> {
+            Ok(Box::new(ScriptedSession {
+                script: self.0.clone().into_iter(),
+                out,
+            }))
+        }
+    }
+    struct ScriptedSession {
+        script: std::vec::IntoIter<Option<Vec<SttUpdate>>>,
+        out: SttOutput,
+    }
+    impl SttSession for ScriptedSession {
+        fn push(&mut self, _: &AudioChunk) -> Result<()> {
+            match self.script.next() {
+                Some(None) => return Err(Error::Provider("bad chunk".into())),
+                Some(Some(updates)) => updates.into_iter().for_each(|u| (self.out)(Ok(u))),
+                None => {}
+            }
+            Ok(())
+        }
+        fn finish(&mut self) -> Result<()> {
+            (self.out)(Ok(said("hello world", true, 0, 1)));
+            Ok(())
+        }
+    }
+
+    /// An `SttNode` over `script`, started on the test's thread.
+    fn recognizing(script: Vec<Option<Vec<SttUpdate>>>) -> Driven<SttNode> {
+        let stt: Arc<dyn SpeechToText> = Arc::new(Scripted(script));
+        Driven::start(SttNode::new(
+            vec![(stt, job())],
+            None,
+            Origin::System,
+            Lane::A,
+        ))
+    }
+
+    fn audio() -> Packet {
+        Packet::Audio(Arc::new(AudioChunk {
+            format: AudioFormat::SPEECH,
+            samples: vec![0.1; 160],
+            at: Duration::ZERO,
+            speech: None,
+        }))
+    }
+
+    #[test]
+    fn an_empty_final_closes_the_shown_line_and_the_next_one_starts_fresh() {
+        let mut stt = recognizing(vec![Some(vec![
+            said("hello", false, 0, 1),
+            said(" ", true, 0, 1),
+            said("", true, 0, 1),
+            said("again", false, 0, 1),
+        ])]);
+        stt.handle(audio());
+        stt.node.finish().unwrap();
+        let t = stt.transcripts();
+        let texts: Vec<_> = t
+            .iter()
+            .map(|t| (t.text.as_str(), t.segment.is_final))
+            .collect();
+        assert_eq!(
+            texts,
+            [
+                ("hello", false),
+                ("hello", true),
+                ("again", false),
+                ("hello world", true)
+            ]
+        );
+        assert_eq!(t[0].segment.id, t[1].segment.id);
+        assert_ne!(t[1].segment.id, t[2].segment.id);
+        assert_eq!(t[2].segment.id, t[3].segment.id);
+    }
+
+    #[test]
+    fn each_run_of_failed_pushes_is_reported_once_and_recognition_goes_on() {
+        let mut stt = recognizing(vec![None, None, Some(vec![]), None, Some(vec![])]);
+        for _ in 0..5 {
+            stt.handle(audio());
+        }
+        stt.node.finish().unwrap();
+        let bad = Error::Provider("bad chunk".into());
+        assert_eq!(stt.failures(), [bad.clone(), bad]);
+        let last = stt.transcripts().pop().map(|t| t.text);
+        assert_eq!(last.as_deref(), Some("hello world"));
+    }
+
+    fn talks(from: u64, to: u64, number: u8) -> Packet {
+        Packet::Talkers(Arc::new(Talkers {
             from: Duration::from_secs(from),
             to: Duration::from_secs(to),
             talkers: vec![Talker {
                 speaker: Speaker::Person { number },
                 enrollment: Arc::default(),
             }],
-        })
+        }))
     }
 
     #[test]
     fn a_final_is_told_again_once_its_voice_is_known() {
-        let mut s = Segmenter::new(Origin::System, Some("en".into()));
-        let old = s.transcript(update("long ago", 0, 1));
-        let first = s.transcript(update("hi", 10, 11));
+        let mut stt = recognizing(vec![Some(vec![
+            said("long ago", true, 0, 1),
+            said("hi", true, 10, 11),
+        ])]);
+        stt.handle(audio());
+        let [old, first] = &stt.transcripts()[..] else {
+            panic!("two finals")
+        };
         assert_eq!(first.segment.speaker, None);
-        s.talk.insert(talks(0, 12, 1));
-        let again = s.relabel(Duration::from_secs(12));
+        stt.handle(talks(0, 12, 1));
+        let again = stt.transcripts();
         let [again] = &again[..] else {
             panic!("{again:?}")
         };
@@ -329,9 +429,10 @@ mod tests {
         assert_eq!(again.segment.revision, first.segment.revision + 1);
         assert_eq!(again.segment.speaker, Some(Speaker::Person { number: 1 }));
         assert_eq!(again.text, "hi");
-        assert!(s.relabel(Duration::from_secs(12)).is_empty());
-        s.talk.insert(talks(9, 13, 2));
-        let changed = s.relabel(Duration::from_secs(13));
+        stt.handle(talks(0, 12, 1));
+        assert!(stt.transcripts().is_empty());
+        stt.handle(talks(9, 13, 2));
+        let changed = stt.transcripts();
         assert_eq!(
             changed[0].segment.speaker,
             Some(Speaker::Person { number: 2 })

@@ -47,7 +47,7 @@ impl Clock {
         let running = self.manual.as_ref().map(manual::Running::new);
         std::thread::spawn(move || {
             #[cfg(test)]
-            let _running = running;
+            let _running = running.inspect(|_| manual::helper());
             work();
         });
     }
@@ -130,6 +130,16 @@ impl<T> Inbox<T> {
         }
         self.from.recv().ok()
     }
+
+    /// Like `recv`, giving up at `deadline`.
+    pub(crate) fn recv_until(&self, deadline: Instant) -> Result<T, RecvTimeoutError> {
+        #[cfg(test)]
+        if let Some(watch) = &self.watch {
+            return watch.recv_until(&self.from, deadline);
+        }
+        self.from
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+    }
 }
 
 #[cfg(test)]
@@ -145,7 +155,8 @@ impl Clock {
         self.manual.as_ref().expect("a manual clock")
     }
 
-    /// A helper thread's work takes `length`.
+    /// A helper thread's work takes `length`. On the thread that drives the clock, time moves on
+    /// by `length`.
     pub(crate) fn sleep(&self, length: std::time::Duration) {
         self.manual_part().sleep(length);
     }
@@ -164,6 +175,7 @@ impl Clock {
 #[cfg(test)]
 mod manual {
     use std::{
+        cell::Cell,
         sync::{
             Arc, Condvar, Mutex, MutexGuard, PoisonError,
             atomic::{AtomicBool, Ordering::SeqCst},
@@ -178,6 +190,15 @@ mod manual {
     const HANG: Duration = Duration::from_secs(30);
 
     type Seen = Box<dyn FnMut(Instant) + Send>;
+
+    thread_local! {
+        /// This thread is a helper the clock waits for, not the one that drives it.
+        static HELPER: Cell<bool> = const { Cell::new(false) };
+    }
+
+    pub(super) fn helper() {
+        HELPER.set(true);
+    }
 
     pub(super) struct Manual {
         began: Instant,
@@ -254,6 +275,52 @@ mod manual {
         fn wake(&self, state: &mut State) {
             if self.waiting.swap(false, SeqCst) {
                 state.running += 1;
+                self.manual.changed.notify_all();
+            }
+        }
+
+        /// Idle until work comes or time reaches `deadline`, whichever is first.
+        pub(super) fn recv_until<T>(
+            &self,
+            from: &Receiver<T>,
+            deadline: Instant,
+        ) -> Result<T, RecvTimeoutError> {
+            let manual = &self.manual;
+            let deadline = deadline.saturating_duration_since(manual.began);
+            let mut state = manual.state();
+            loop {
+                match from.try_recv() {
+                    Ok(work) => return Ok(work),
+                    Err(TryRecvError::Disconnected) => return Err(RecvTimeoutError::Disconnected),
+                    Err(TryRecvError::Empty) => {}
+                }
+                if state.now >= deadline {
+                    return Err(RecvTimeoutError::Timeout);
+                }
+                self.waiting.store(true, SeqCst);
+                state.sleepers.push(deadline);
+                state.running -= 1;
+                manual.changed.notify_all();
+                // Work and time each count the helper running again as they wake it.
+                loop {
+                    state = manual
+                        .changed
+                        .wait(state)
+                        .unwrap_or_else(PoisonError::into_inner);
+                    let by_work = !self.waiting.load(SeqCst);
+                    let by_time = state.now >= deadline;
+                    if by_work && by_time {
+                        state.running -= 1;
+                    } else if by_work {
+                        let at = state.sleepers.iter().position(|wake| *wake == deadline);
+                        state.sleepers.swap_remove(at.expect("its own wake"));
+                    } else if by_time {
+                        self.waiting.store(false, SeqCst);
+                    } else {
+                        continue;
+                    }
+                    break;
+                }
             }
         }
 
@@ -285,6 +352,10 @@ mod manual {
         pub(super) fn sleep(&self, length: Duration) {
             if length.is_zero() {
                 return;
+            }
+            if !HELPER.get() {
+                let now = self.now();
+                return self.wait_until(now + length, || false);
             }
             let mut state = self.state();
             let wake = state.now + length;
