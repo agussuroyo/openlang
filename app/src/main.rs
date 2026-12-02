@@ -251,20 +251,55 @@ fn run(mut app: tauri::App) {
     app.set_activation_policy(tauri::ActivationPolicy::Accessory);
     let stopped = Arc::new(AtomicBool::new(false));
     app.run(move |app, event| {
-        // Quitting stops the session first, off the main thread, which Apple Translation needs
-        // meanwhile: its last words are kept, and no Whisper session still holds GPU memory at
-        // process exit, where ggml aborts on it.
-        if let RunEvent::ExitRequested { code, api, .. } = event
-            && !stopped.load(SeqCst)
-            && let Some(engine) = app.try_state::<engine::Shared>()
-        {
-            api.prevent_exit();
-            let (engine, app, stopped) = (engine.inner().clone(), app.clone(), stopped.clone());
-            std::thread::spawn(move || {
-                engine.stop();
+        if stopped.load(SeqCst) {
+            return;
+        }
+        let Some(engine) = app.try_state::<engine::Shared>() else {
+            return;
+        };
+        match event {
+            // Quitting stops the session first, off the main thread, which Apple Translation
+            // needs meanwhile: its last words are kept, and no Whisper session still holds GPU
+            // memory at process exit, where ggml aborts on it.
+            RunEvent::ExitRequested { code, api, .. } => {
+                api.prevent_exit();
+                let (engine, app, stopped) = (engine.inner().clone(), app.clone(), stopped.clone());
+                std::thread::spawn(move || {
+                    engine.stop();
+                    stopped.store(true, SeqCst);
+                    app.exit(code.unwrap_or(0));
+                });
+            }
+            // macOS quits through NSApplication's terminate: (Cmd+Q, an AppleEvent, logout)
+            // without ExitRequested, and the process exits right after this event.
+            RunEvent::Exit => {
                 stopped.store(true, SeqCst);
-                app.exit(code.unwrap_or(0));
-            });
+                stop_before_exit(engine.inner().clone());
+            }
+            _ => {}
         }
     });
+}
+
+/// Stops the engine on another thread while the main run loop keeps turning, so Apple
+/// Translation can still finish the last words. `Session::stop` bounds the wait.
+fn stop_before_exit(engine: engine::Shared) {
+    let stopping = std::thread::spawn(move || engine.stop());
+    #[cfg(target_os = "macos")]
+    while !stopping.is_finished() {
+        turn_run_loop(0.01);
+    }
+    let _ = stopping.join();
+}
+
+/// Runs the main thread's run loop for at most `seconds`.
+#[cfg(target_os = "macos")]
+fn turn_run_loop(seconds: f64) {
+    use std::ffi::c_void;
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        static kCFRunLoopDefaultMode: *const c_void;
+        fn CFRunLoopRunInMode(mode: *const c_void, seconds: f64, return_after_source: u8) -> i32;
+    }
+    unsafe { CFRunLoopRunInMode(kCFRunLoopDefaultMode, seconds, 1) };
 }
