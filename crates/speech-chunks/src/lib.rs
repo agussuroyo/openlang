@@ -318,6 +318,17 @@ impl ChunkedSession {
         }
     }
 
+    /// The engine hears what is queued, then its thread ends with it, so whatever the engine
+    /// holds is released before this returns: ggml aborts at process exit while a Whisper
+    /// session still holds GPU memory.
+    fn stop(&mut self) -> Result<()> {
+        self.jobs = None;
+        match self.worker.take().map(JoinHandle::join) {
+            Some(Err(_)) => Err(Error::Provider("recognizer crashed".into())),
+            _ => Ok(()),
+        }
+    }
+
     fn send(&self, cut: Cut) -> Result<()> {
         self.jobs
             .as_ref()
@@ -430,14 +441,19 @@ impl SttSession for ChunkedSession {
     }
 
     fn finish(&mut self) -> Result<()> {
-        for cut in self.cutter.end()? {
-            self.send(cut)?;
-        }
-        self.jobs = None;
-        match self.worker.take().map(JoinHandle::join) {
-            Some(Err(_)) => Err(Error::Provider("recognizer crashed".into())),
-            _ => Ok(()),
-        }
+        let heard = self
+            .cutter
+            .end()
+            .and_then(|cuts| cuts.into_iter().try_for_each(|cut| self.send(cut)));
+        heard.and(self.stop())
+    }
+}
+
+/// A session dropped without `finish` lets its engine go just the same.
+impl Drop for ChunkedSession {
+    fn drop(&mut self) {
+        // Nobody is left to hear that the recognizer crashed.
+        let _ = self.stop();
     }
 }
 
@@ -657,6 +673,28 @@ mod tests {
                 language: None,
             })
         }
+    }
+
+    /// Lets go of its engine only after a while, as a GPU model does.
+    struct Held(Arc<Mutex<bool>>);
+    impl Recognizer for Held {
+        fn recognize(&mut self, _: &[f32], _: bool) -> Result<Recognized> {
+            unreachable!("nothing was said")
+        }
+    }
+    impl Drop for Held {
+        fn drop(&mut self) {
+            std::thread::sleep(Duration::from_millis(100));
+            *self.0.lock().unwrap() = true;
+        }
+    }
+
+    #[test]
+    fn a_dropped_session_has_let_its_engine_go() {
+        let gone = Arc::new(Mutex::new(false));
+        let session = ChunkedSession::new(Held(gone.clone()), Arc::new(|_| {}), None);
+        drop(session);
+        assert!(*gone.lock().unwrap());
     }
 
     fn said(from: usize, to: usize, speaker: Option<Speaker>) -> Cut {

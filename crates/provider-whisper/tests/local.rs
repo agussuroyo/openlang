@@ -45,6 +45,37 @@ fn recognizes_speech_and_detects_the_language() {
     }
 }
 
+/// ggml aborts at process exit while a Whisper session still holds GPU memory, so a session
+/// dropped while it decodes, without `finish`, lets go of it as it is dropped. A failure aborts
+/// this test binary once its tests are done.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "real models: make test-models"]
+fn a_session_dropped_while_decoding_lets_go_of_the_gpu() {
+    use std::{sync::Arc, time::Duration};
+
+    use openlang_core::domain::{AudioChunk, AudioFormat};
+
+    let registry = registry();
+    let stt = registry.stt("whisper").unwrap();
+    contract::make_ready(stt.as_ref(), &Job::default());
+    let speech = contract::speak(
+        "Samantha",
+        "Good morning everyone. Today we review the budget.",
+    );
+    let mut session = stt.open(&Job::default(), Arc::new(|_| {})).unwrap();
+    for part in speech.chunks(800) {
+        let chunk = AudioChunk {
+            format: AudioFormat::SPEECH,
+            samples: part.to_vec(),
+            at: Duration::ZERO,
+            speech: None,
+        };
+        session.push(&chunk).unwrap();
+    }
+    drop(session);
+}
+
 #[test]
 #[ignore = "real models: make test-models"]
 fn voices_are_told_from_music() {
