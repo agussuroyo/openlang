@@ -6,10 +6,7 @@ use openlang_core::{ports::*, registry::Registry};
 
 fn registry() -> Registry {
     let mut registry = Registry::default();
-    openlang_provider_whisper::register(
-        &mut registry,
-        std::env::temp_dir().join("openlang-test-models"),
-    );
+    openlang_provider_whisper::register(&mut registry, contract::models());
     registry
 }
 
@@ -40,11 +37,11 @@ fn recognizes_speech_and_detects_the_language() {
             "id",
         ),
     ] {
-        let (heard, detected) =
-            contract::speech(stt, &Job::default(), &contract::speak(voice, text));
-        println!("{heard}");
-        assert!(heard.to_lowercase().contains(expect), "{heard}");
-        assert_eq!(detected.as_deref(), Some(language));
+        let speech = contract::speak(voice, text);
+        let heard = contract::speech(stt, &Job::default(), &speech, contract::Pace::Fast);
+        println!("{}", heard.text);
+        assert!(heard.text.to_lowercase().contains(expect), "{}", heard.text);
+        assert_eq!(heard.language.as_deref(), Some(language));
     }
 }
 

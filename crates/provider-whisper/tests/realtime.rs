@@ -185,7 +185,7 @@ fn realtime_captions_keep_up_with_speech() {
         println!("skipped on CI: needs a real machine");
         return;
     }
-    let models = std::env::temp_dir().join("openlang-test-models");
+    let models = contract::models();
     let mut registry = Registry::default();
     openlang_provider_whisper::register(&mut registry, models.clone());
     openlang_provider_bergamot::register(&mut registry, models);
@@ -257,6 +257,6 @@ fn realtime_captions_keep_up_with_speech() {
     }
     // Music alone is nobody talking.
     let music = contract::soundtrack(SPEECH_RATE * 12);
-    let heard = contract::transcribe(&engines, &job, &music);
+    let heard = contract::transcribe(&engines, &job, &music, contract::Pace::RealTime);
     assert!(heard.is_empty(), "music became {heard:?}");
 }

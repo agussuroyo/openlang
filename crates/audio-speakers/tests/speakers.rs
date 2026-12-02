@@ -3,7 +3,7 @@
 
 use std::{ops::Range, sync::OnceLock, time::Instant};
 
-use openlang_contract::{make_ready, speak};
+use openlang_contract::{make_ready, models, speak};
 use openlang_core::{ports::Job, registry::Registry};
 
 const RATE: usize = openlang_core::domain::SPEECH_RATE;
@@ -87,8 +87,7 @@ fn fixture() -> &'static Fixture {
     static FIXTURE: OnceLock<Fixture> = OnceLock::new();
     FIXTURE.get_or_init(|| {
         let mut registry = Registry::default();
-        let models = std::env::temp_dir().join("openlang-test-models");
-        openlang_audio_speakers::register(&mut registry, models);
+        openlang_audio_speakers::register(&mut registry, models());
         let job = Job::default();
         make_ready(registry.overlap.as_deref().unwrap(), &job);
         make_ready(registry.embedder.as_deref().unwrap(), &job);
