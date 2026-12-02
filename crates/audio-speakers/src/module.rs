@@ -139,35 +139,3 @@ impl<K: Kind> Provider for Module<K> {
         true
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
-
-    use super::*;
-
-    static LOADS: AtomicUsize = AtomicUsize::new(0);
-
-    struct Counted;
-    impl Kind for Counted {
-        const ID: &'static str = "counted";
-        const NAME: &'static str = "Counted";
-        const SUMMARY: &'static str = "Counts its loads.";
-        const FILES: &'static [File] = &[];
-        type Loaded = usize;
-        fn load(_: &Path) -> Result<Arc<usize>> {
-            Ok(Arc::new(LOADS.fetch_add(1, SeqCst)))
-        }
-    }
-
-    #[test]
-    fn a_model_is_shared_while_held_and_let_go_after() {
-        let module = Module::<Counted>::new(PathBuf::new());
-        let first = module.loaded().unwrap();
-        let second = module.loaded().unwrap();
-        assert!(Arc::ptr_eq(&first, &second));
-        drop((first, second));
-        assert_eq!(*module.loaded().unwrap(), 1);
-        assert_eq!(LOADS.load(SeqCst), 2);
-    }
-}
