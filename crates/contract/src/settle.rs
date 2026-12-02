@@ -25,15 +25,26 @@ struct Slot {
 }
 
 impl Slot {
+    /// Words settle where two revisions agree only when `agree`, as the original line does.
     /// `rewritten` tells that a solid word of the segment's original line changed.
-    fn write(&mut self, text: &str, is_final: bool, fixed: usize, rewritten: bool, at: Instant) {
+    fn write(
+        &mut self,
+        text: &str,
+        is_final: bool,
+        fixed: usize,
+        agree: bool,
+        rewritten: bool,
+        at: Instant,
+    ) {
         let again = !is_final && text == self.previous;
         let until = if is_final {
             text.len()
         } else if again {
             fixed.max(self.shown)
-        } else {
+        } else if agree {
             fixed.max(settled_length(&self.previous, text))
+        } else {
+            fixed
         };
         if again && until == self.shown {
             return;
@@ -87,6 +98,7 @@ impl Caption {
             text,
             segment.is_final,
             fixed,
+            kind == 0,
             rewritten,
             at,
         );

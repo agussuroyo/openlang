@@ -1,8 +1,9 @@
 // Writes one subtitle line so it reads steadily: words a partial may still rewrite are dimmed, so the eye rests
-// on the words that stay. A word is settled once two revisions in a row agree on it; a final settles them all,
-// and so does `fixed`, the length of the line's start the engine will not change.
+// on the words that stay. A word is settled once two revisions in a row agree on it, when `agree`; a final
+// settles them all, and so does `fixed`, the length of the line's start the engine will not change. A
+// translation does not settle by agreement: two partial translations may agree on words the next one rewrites.
 // Only the two text nodes that changed are written, and an empty line leaves its span :empty.
-export function steady(span: HTMLElement) {
+export function steady(span: HTMLElement, agree: boolean) {
   const settled = document.createTextNode('');
   const unsettled = document.createElement('span');
   unsettled.className = 'unsettled';
@@ -20,7 +21,8 @@ export function steady(span: HTMLElement) {
         return;
       }
       const again = !final && text === previous; // the same revision again, not a second one agreeing
-      const at = final ? text.length : Math.max(fixed, again ? shown : settledLength(previous, text));
+      const agreed = again ? shown : agree ? settledLength(previous, text) : 0;
+      const at = final ? text.length : Math.max(fixed, agreed);
       if (again && at === shown) return;
       previous = final ? '' : text;
       shown = at;
